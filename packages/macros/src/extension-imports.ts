@@ -846,8 +846,8 @@ export function extensionImportUses(
   const asFunction = new Set<ts.Identifier>();
   const own = new Set<ts.Symbol>();
   const candidates = new Set<string>();
-  for (const stmt of sourceFile.statements) {
-    if (!ts.isImportDeclaration(stmt) || !stmt.importClause) continue;
+  for (const stmt of writtenImportsOf(sourceFile)) {
+    if (!stmt.importClause) continue;
     for (const ident of importClauseBindings(stmt.importClause)) {
       candidates.add(ident.text);
       try {

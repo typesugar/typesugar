@@ -15,7 +15,12 @@
  */
 
 import * as ts from "typescript";
-import { getOperatorString, hasTypeclassTag, operatorTypeclassesIn } from "@typesugar/macros";
+import {
+  decidingArguments,
+  getOperatorString,
+  hasTypeclassTag,
+  operatorTypeclassesIn,
+} from "@typesugar/macros";
 import {
   type CheckWithDerivedCodeResult,
   withInstanceAdvice,
@@ -37,6 +42,8 @@ interface AboutArgument extends ts.Diagnostic {
   readonly called: string | undefined;
   /** The type that the argument has there. Undefined: the error is about how many there are. */
   readonly argumentType: string | undefined;
+  /** The argument's place in the call. */
+  readonly index: number | undefined;
 }
 
 const isAboutArgument = (d: ts.Diagnostic): d is AboutArgument => "argumentType" in d;
@@ -100,8 +107,43 @@ export function withArgumentType(d: ts.Diagnostic, checker: ts.TypeChecker): ts.
     ...d,
     called: functionCalled(checker, call),
     argumentType: argument && typeText(checker, argument),
+    index: argument && call.arguments?.indexOf(argument as ts.Expression),
   };
   return about;
+}
+
+type PlaceOf = CheckWithDerivedCodeResult["placeOf"];
+
+/** `node` of the source in the program with the derived code. In an expression, that can be longer. */
+function withDerivedCode<N extends ts.Expression>(node: N, placeOf: PlaceOf) {
+  const file = node.getSourceFile();
+  const { file: sf, start: from, program } = placeOf(file, node.getStart(file))!;
+  const to = placeOf(file, node.end)!.start;
+  let same = deepestNodeAt(sf, from);
+  while (same.end < to) same = same.parent;
+  return { node: same as N, program, checker: program.getTypeChecker() };
+}
+
+/**
+ * Is `d` of the expansion, at its place in the source, about an instance that typesugar wrote into
+ * the call there too? The source check has that one with all its types, and says what is wrong with
+ * it, at another place.
+ */
+export function isAboutWrittenInstance(d: ts.Diagnostic, placeOf: PlaceOf): boolean {
+  const { file, start } = d;
+  if (!file || start === undefined || !placeOf(file, start) || !isAboutArgument(d)) return false;
+  const { called, index = -1 } = d;
+  for (let n = deepestNodeAt(file, start); n.parent && !ts.isStatement(n); n = n.parent) {
+    if (!ts.isCallOrNewExpression(n)) continue;
+    const written = n.arguments?.[index];
+    if (!written || !decidingArguments(n).includes(written)) continue;
+    const { node: call, checker } = withDerivedCode(n, placeOf);
+    const { flags } = checker.getTypeAtLocation(call.arguments![index]);
+    // In the place of an instance that wasn't found yet.
+    if (flags & ts.TypeFlags.Undefined) continue;
+    if (functionCalled(checker, call) === called) return true;
+  }
+  return false;
 }
 
 /**
@@ -117,14 +159,7 @@ export function adviseOnWrongInstance(
   const { file, start } = d;
   if (!file || start === undefined || !placeOf(file, start)) return undefined;
 
-  /** `node` of the source in the program with the derived code. In an expression, that can be longer. */
-  const derived = <N extends ts.Expression>(node: N) => {
-    const { file: sf, start: from, program } = placeOf(file, node.getStart(file))!;
-    const to = placeOf(file, node.end)!.start;
-    let same = deepestNodeAt(sf, from);
-    while (same.end < to) same = same.parent;
-    return { node: same as N, program, checker: program.getTypeChecker() };
-  };
+  const derived = <N extends ts.Expression>(node: N) => withDerivedCode(node, placeOf);
   /** Did the macros see another type for `value`, or for what it is read from? */
   const sawAnother = (
     value: ts.Expression,

@@ -29,6 +29,18 @@ export function recordSourceOfText(file: ts.SourceFile, source: SourceOfText): v
   sources.set(file, source);
 }
 
+/** For `to`, which has the text of `from` and more in it: `placeOf` says where a place of `to` is in `from`. */
+export function moveSourceOfText(
+  from: ts.SourceFile,
+  to: ts.SourceFile,
+  placeOf: (offset: number) => number
+): void {
+  const source = sources.get(from);
+  if (!source) return;
+  const rangeOf = (start: number, end: number) => source.rangeOf(placeOf(start), placeOf(end));
+  recordSourceOfText(to, { ...source, rangeOf });
+}
+
 /** `node.getText(file)`, as it was written. Like that, it throws on a node with no source. */
 export function sourceTextOf(node: ts.Node, file: ts.SourceFile = node.getSourceFile()): string {
   const { pos, end } = sourceRangeOf(node, file);

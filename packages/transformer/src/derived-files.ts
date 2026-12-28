@@ -5,7 +5,7 @@
 
 import * as ts from "typescript";
 import * as path from "path";
-import { collectedFrom, isProjectSource } from "@typesugar/core";
+import { fileImportsOf, isProjectSource } from "@typesugar/core";
 import { usesDerivedValue } from "@typesugar/macros";
 
 /**
@@ -17,57 +17,14 @@ import { usesDerivedValue } from "@typesugar/macros";
  * All files, if one of these declares something that others see without an import.
  */
 export function filesWithDerivedValues(program: ts.Program): ReadonlySet<string> {
-  const project = program.getSourceFiles().filter((file) => isOfProject(program, file));
-  const found = new Set(project.filter((file) => usesDerivedValue(program, file)));
-  if (found.size === 0) return new Set();
-  const importers = importersOf(program.getTypeChecker(), project);
-  // Those added on the way are looked at as well.
-  for (const file of found) {
-    for (const importer of importers.get(file) ?? []) found.add(importer);
-  }
-  const files = [...found].some(declaresForOthers) ? project : [...found];
-  return new Set(files.map((file) => path.resolve(file.fileName)));
+  const { files, whoSee } = fileImportsOf(program);
+  const project = files.filter((file) => isOfProject(program, file));
+  const found = whoSee(project.filter((file) => usesDerivedValue(program, file)));
+  return new Set(project.filter((f) => found.has(f)).map((f) => path.resolve(f.fileName)));
 }
 
 /** Is `file` one of the project's own: also a `.d.ts`, which can import and declare what others use? */
 function isOfProject(program: ts.Program, file: ts.SourceFile): boolean {
   if (isProjectSource(program, file)) return true;
-  return (
-    file.isDeclarationFile &&
-    !program.isSourceFileFromExternalLibrary(file) &&
-    !program.isSourceFileDefaultLibrary(file)
-  );
-}
-
-/** Is there something in `file` for files that don't import it: a script, or a `declare global`? */
-function declaresForOthers(file: ts.SourceFile): boolean {
-  if (!ts.isExternalModule(file)) return true;
-  return file.statements.some(
-    (s) =>
-      ts.isModuleDeclaration(s) &&
-      // `declare module "./shapes.js"` too
-      (ts.isStringLiteral(s.name) || (s.flags & ts.NodeFlags.GlobalAugmentation) !== 0)
-  );
-}
-
-/** Of each file, those of `files` that import or export from it. */
-function importersOf(
-  checker: ts.TypeChecker,
-  files: readonly ts.SourceFile[]
-): Map<ts.SourceFile, Set<ts.SourceFile>> {
-  const importers = new Map<ts.SourceFile, Set<ts.SourceFile>>();
-  for (const file of files) {
-    for (const specifier of collectedFrom(file).imports ?? []) {
-      for (const module of modulesOf(checker, specifier)) {
-        const known = importers.get(module);
-        if (known) known.add(file);
-        else importers.set(module, new Set([file]));
-      }
-    }
-  }
-  return importers;
-}
-
-function modulesOf(checker: ts.TypeChecker, specifier: ts.Expression): ts.SourceFile[] {
-  return (checker.getSymbolAtLocation(specifier)?.declarations ?? []).filter(ts.isSourceFile);
+  return file.isDeclarationFile && !program.isSourceFileFromExternalLibrary(file);
 }

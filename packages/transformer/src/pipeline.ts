@@ -51,6 +51,7 @@ import {
   type ErasedReads,
   withKeptForms,
   typeScriptParentheses,
+  declaresForOthers,
   modulesNamedIn,
 } from "@typesugar/core";
 import { setCfgConfig, clearDerivationCaches } from "@typesugar/macros";
@@ -127,12 +128,7 @@ import {
   type ResolvedImport,
 } from "./result-record.js";
 import { ProjectFiles, type FileFacts } from "./project-files.js";
-import {
-  declaresForOthers,
-  jsxRuntimeOf,
-  filesForAll,
-  moduleSpecifiersIn,
-} from "./module-graph.js";
+import { jsxRuntimeOf, filesForAll, moduleSpecifiersIn } from "./module-graph.js";
 import type { PreprocessResult } from "./arrow-comprehension-preprocess.js";
 import {
   attachDiagnosticData,

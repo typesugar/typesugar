@@ -425,6 +425,7 @@ export function fixedIntegral<N extends number>(scale: N): Integral<FixedDecimal
 
 /**
  * Create an Eq typeclass instance for FixedDecimal<N>.
+ * @impl
  */
 export function fixedEq<N extends number>(): Eq<FixedDecimal<N>> {
   return {
@@ -435,6 +436,7 @@ export function fixedEq<N extends number>(): Eq<FixedDecimal<N>> {
 
 /**
  * Create an Ord typeclass instance for FixedDecimal<N>.
+ * @impl
  */
 export function fixedOrd<N extends number>(): Ord<FixedDecimal<N>> {
   return makeOrd(fixedCompare);

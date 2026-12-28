@@ -84,13 +84,13 @@ export function instanceForMethod(
 }
 
 function matchOfResult(ctx: AskingContext, result: ForArguments): Match | undefined {
-  if (result.kind === "found") return matchOf(result.found);
+  if (result.kind === "found") return matchOf(ctx, result.found);
   if (result.kind !== "none") return undefined;
   const { failure } = result;
   const [step] = failure.steps;
   const sought = step?.sought ?? failure.sought;
   const instance = step?.by ?? instanceOf(failure);
-  return instance && matchOf(fittingFor(ctx, sought, instance) ?? { instance, fit: EXACT });
+  return instance && matchOf(ctx, fittingFor(ctx, sought, instance) ?? { instance, fit: EXACT });
 }
 
 /** The instance that `failure` is about. */
@@ -119,7 +119,7 @@ function bestMethods(
 ): readonly MethodInstance[] {
   const fitting = all.filter((one) => one.match);
   if (fitting.length > 0) {
-    const best = bestOf(ctx, fitting, matchAmongTypeclasses);
+    const best = bestOf(fitting, matchAmongTypeclasses);
     return best.length > 1 ? withoutOverrides(ctx, withoutOutOfReach(ctx, best), method) : best;
   }
   // Instances that only a tag says the type of. Of errors about no instance, one is enough.

@@ -660,22 +660,23 @@ interface ResumedBuilder {
 
 /**
  * What makes the programs of a command, whose macros ask the checker that the project's config
- * names. Each is added to `made`. After the first, one is made of the last one and the full names of
- * the files that `host` has another text for.
+ * names. After the first, one is made of the last one and the full names of the files that `host`
+ * has another text for.
  */
 function createPrograms(
   files: readonly string[],
   options: ts.CompilerOptions,
-  host: ts.CompilerHost,
-  made: ts.Program[]
+  host: ts.CompilerHost
 ): (last?: ts.Program, changed?: Iterable<string>) => ts.Program {
   const lazy = withLazyFiles(host, options);
   const forget = keepParsedFiles(lazy, (f) => path.resolve(f));
   return (last, changed = []) => {
+    // `last` isn't asked again. To keep each until the end for this takes much memory: calls that
+    // wait for each other take many programs.
+    if (last) stopIfUnanswered(last);
     forget(changed);
     const program = ts.createProgram(files, options, lazy, last);
     useProjectChecker(program, { last });
-    made.push(program);
     return program;
   };
 }
@@ -832,8 +833,7 @@ function build(options: CliOptions): void {
 
   // Stage 2: Create program with preprocessed content and run macro transformer
   profiler.start("cli.build.createProgram");
-  const programs: ts.Program[] = [];
-  const createProgram = createPrograms(config.fileNames, compilerOptions, host, programs);
+  const createProgram = createPrograms(config.fileNames, compilerOptions, host);
   const programAsRead = createProgram();
   profiler.end("cli.build.createProgram");
 
@@ -857,6 +857,8 @@ function build(options: CliOptions): void {
     options.verbose
   );
   profiler.end("cli.build.rewriteTexts");
+  /** Those that can still be asked something. */
+  const programs = [program];
   // Everything is reported in the text as written.
   const texts = new WrittenTexts(rewrites, hktSources, (f) => path.resolve(f));
 
@@ -1877,8 +1879,7 @@ function expand(options: CliOptions): void {
 
     // VirtualCompilerHost preprocesses all files (including imports)
     const host = new VirtualCompilerHost({ compilerOptions });
-    const programs: ts.Program[] = [];
-    const createProgram = createPrograms([filePath], compilerOptions, host, programs);
+    const createProgram = createPrograms([filePath], compilerOptions, host);
     const { program } = rewriteProgramTexts(
       createProgram(),
       (f) => path.resolve(f),
@@ -1904,7 +1905,7 @@ function expand(options: CliOptions): void {
 
     const result = ts.transform(sourceFile, [transformerFactory]);
     const transformedSourceFile = result.transformed[0];
-    stopIfUnanswered(...programs);
+    stopIfUnanswered(program);
     reportDiagnostics(dedupeDiagnostics(result.diagnostics ?? []));
 
     const ast = JSON.stringify(syntaxTreeToJson(transformedSourceFile), null, 2);

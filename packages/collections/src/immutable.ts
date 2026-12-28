@@ -3,9 +3,6 @@
  *
  * A type has two, such as `immutableSetLike` and `immutablePersistentSetLike`, because an
  * instance isn't found for the typeclass that its own one extends (PEP-073's Wave 5 changes that).
- *
- * The functions have no `@impl` tag: one for a typeclass of several types can't be found (TS9012)
- * until PEP-076's Wave 2. Pass what they give by hand.
  */
 
 import { List, Map as ImmutableMap, OrderedMap, OrderedSet, Set as ImmutableSet } from "immutable";
@@ -18,6 +15,7 @@ const list: Seq<List<any>, any> = {
   nth: (s, index) => (index >= 0 ? s.get(index) : undefined),
 };
 
+/** @impl */
 export function listSeqOf<A>(): Seq<List<A>, A> {
   return list;
 }
@@ -38,18 +36,22 @@ const persistentSet = <S extends ImmutableSet<any>>(
 const set = persistentSet<ImmutableSet<any>>(ImmutableSet);
 const orderedSet = persistentSet<OrderedSet<any>>(OrderedSet);
 
+/** @impl */
 export function immutableSetLike<K>(): SetLike<ImmutableSet<K>, K> {
   return set;
 }
 
+/** @impl */
 export function immutablePersistentSetLike<K>(): PersistentSetLike<ImmutableSet<K>, K> {
   return set;
 }
 
+/** @impl */
 export function orderedSetLike<K>(): SetLike<OrderedSet<K>, K> {
   return orderedSet;
 }
 
+/** @impl */
 export function orderedPersistentSetLike<K>(): PersistentSetLike<OrderedSet<K>, K> {
   return orderedSet;
 }
@@ -68,10 +70,12 @@ const persistentMap = <M extends ImmutableMap<any, any>>(
 const map = persistentMap<ImmutableMap<any, any>>(ImmutableMap);
 const orderedMap = persistentMap<OrderedMap<any, any>>(OrderedMap);
 
+/** @impl */
 export function immutableMapLike<K, V>(): MapLike<ImmutableMap<K, V>, K, V> {
   return map;
 }
 
+/** @impl */
 export function immutablePersistentMapLike<K, V>(): PersistentMapLike<ImmutableMap<K, V>, K, V> {
   return map;
 }
@@ -81,6 +85,8 @@ export function immutablePersistentMapLike<K, V>(): PersistentMapLike<ImmutableM
  * map has, so there is no `PersistentMapLike` for it: `remove` would give a map whose type still
  * has the key. `filterEntries` can do that too, and `mapValues` can give a key a value of another
  * key's type: give the map the type `Map<K, V>` before using them.
+ *
+ * @impl
  */
 export function immutableMapOfLike<R extends { [key in PropertyKey]: unknown }>(): MapLike<
   MapOf<R>,
@@ -90,10 +96,12 @@ export function immutableMapOfLike<R extends { [key in PropertyKey]: unknown }>(
   return map as unknown as MapLike<MapOf<R>, keyof R, R[keyof R]>;
 }
 
+/** @impl */
 export function orderedMapLike<K, V>(): MapLike<OrderedMap<K, V>, K, V> {
   return orderedMap;
 }
 
+/** @impl */
 export function orderedPersistentMapLike<K, V>(): PersistentMapLike<OrderedMap<K, V>, K, V> {
   return orderedMap;
 }

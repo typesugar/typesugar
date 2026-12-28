@@ -286,6 +286,12 @@ function map`) and a bundled one (rollup-plugin-dts, which tsup's `dts` uses:
    `S: Implicit<Show<A>> = implicit()`. Without it a user's call leaves the instance out, and
    `implicit()` throws.
 
+7. **Make an old overload generic when you add one for any type.** With
+   `connect(pool: Pool): Db` before `connect<C>(c: C, on?: Implicit<Connection<C>>): Db`,
+   TypeScript doesn't simply take the first that fits. It first looks for one whose parameter is
+   a strict supertype, and only the second is that for a pool whose type lacks an optional member or
+   has an `any` in it, so the call is TS9001. `connect<P extends Pool>(pool: P): Db` keeps the calls that it had.
+
 ### What is erased
 
 An `@opaque` type is erased only in the JavaScript (`Some(3)` is `3`):
