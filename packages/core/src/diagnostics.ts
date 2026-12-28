@@ -2142,7 +2142,11 @@ or an operator is left as it is.
 \`typesugar build\` and \`typesugar watch\` read all tags. To stay with a ts-patched \`tsc\`:
 - if you added the plugin to tsconfig.json while \`--watch\` was running, start the watch again
 - with \`tsc -b\`, add the plugin to the tsconfig.json of every project in the build. A project
-  without it that is built first leaves its packages' \`.d.ts\` files without tags for the next`,
+  without it that is built first leaves its packages' \`.d.ts\` files without tags for the next
+
+TypeScript keeps the error and the wrong output in its \`.tsbuildinfo\` file, and comes back with
+them. So also build once with \`tspc -b --force\` (\`tsc -b --force\` after \`ts-patch install\`).
+Without \`-b\`, in a project with \`incremental\` or \`composite\`, delete the \`.tsbuildinfo\` file.`,
   seeAlso: "https://typesugar.org/errors/TS9709",
 };
 

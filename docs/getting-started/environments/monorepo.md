@@ -244,7 +244,8 @@ The typesugar CLI does not support project references (`--build`) or
 transformer when it emits, but it type-checks the unexpanded source (see
 [tsc Setup](./tsc.md#typechecking)), so keep `typesugar check` as the type-check. Every project in the build
 needs the `transform` plugin, also one that has no macros, or the build can fail with
-[TS9709](../../errors/TS9709.md). A shared base config that they extend can have it.
+[TS9709](../../errors/TS9709.md). A shared base config that they extend can have it. After you add it,
+build once with `tspc -b --force`: TypeScript keeps the error in its `.tsbuildinfo` files.
 
 ### tsconfig.json (root)
 

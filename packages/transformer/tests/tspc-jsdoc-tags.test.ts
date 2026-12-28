@@ -148,7 +148,7 @@ describe.skipIf(!hasBuild || !fs.existsSync(tspc))(
     });
 
     it("are an error in a watch that read the files before it had the plugin", async () => {
-      const { dir, write, results } = project("plugin-added", {});
+      const { dir, write, compile, results } = project("plugin-added", { incremental: true });
       const config = JSON.parse(fs.readFileSync(path.join(dir, "tsconfig.json"), "utf-8"));
       const watch = watching(dir, "-p", ".", "--watch");
       try {
@@ -170,6 +170,11 @@ describe.skipIf(!hasBuild || !fs.existsSync(tspc))(
       } finally {
         watch.stop();
       }
+      // TypeScript has kept the error, so its page says to delete the file.
+      expect(await compile("-p", ".")).toContain("TS9709");
+      fs.rmSync(path.join(dir, "out/tsconfig.tsbuildinfo"));
+      expect(await compile("-p", ".")).toBe("");
+      expect(await results()).toEqual(ALL_WORK);
     });
 
     it("are an error with -b in the `.d.ts` files that a project without the plugin read first", async () => {
@@ -190,6 +195,15 @@ describe.skipIf(!hasBuild || !fs.existsSync(tspc))(
       expect(output).toMatch(/\.d\.ts\(\d+,\d+\): error TS9709: .*`typesugar build`/);
       // The project's own tags are read. The package's aren't, so `===` compares references.
       expect(await results()).toMatchObject({ derive: true, extension: 4, operator: false });
+
+      // What TS9709's page says to do. TypeScript has kept the error, so the plugin isn't enough.
+      write(path.join(plain, "tsconfig.json"), {
+        compilerOptions: config.compilerOptions,
+        files: ["index.ts"],
+      });
+      expect(await compile("-b")).toContain("TS9709");
+      expect(await compile("-b", "--force")).toBe("");
+      expect(await results()).toEqual(ALL_WORK);
     });
   }
 );

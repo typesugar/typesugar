@@ -273,6 +273,9 @@ them all in a project that has the `transform` plugin. In two cases that comes t
 - you add the plugin to `tsconfig.json` while `--watch` is running: start the watch again;
 - `tsc -b` builds a project without the plugin first: add the plugin to every project of the build.
 
+A `.tsbuildinfo` file keeps the error and the wrong output. With `-b`, build once with `tspc -b --force` after
+either step. Without `-b`, in a project with `incremental` or `composite`, delete the `.tsbuildinfo` file.
+
 If a patched build reports "Transform not found", check with `npx ts-patch check`,
 re-run `npx ts-patch install`, and make sure `@typesugar/transformer` is in
 `node_modules`.
