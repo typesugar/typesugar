@@ -50,7 +50,7 @@ console.log("quarter of 12:", Option.getOrElse(quarter, () => "none"));
 // seq: over STM is one transaction
 // ============================================================================
 
-const moveAll = (from: TRef.TRef<number>, to: TRef.TRef<number>) =>
+const moveAll = (from: TRef.TRef<number>, to: TRef.TRef<number>): STM.STM<number> =>
 seq: {
   amount << TRef.get(from);
   _      << TRef.set(from, 0);
