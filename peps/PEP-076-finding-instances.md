@@ -1,15 +1,15 @@
 # PEP-076: Finding Instances, and the Types They Decide
 
-**Status:** Draft
+**Status:** Implemented (Waves 1–4, December 2026)
 **Date:** 2026-12-27
 **Author:** Claude (with Dean Povey)
-**Related:** [PEP-073](PEP-073-generic-instances.md) (generic instances, which this builds on), PEP-077 (sql), PEP-078 (validate) and PEP-079 (graph and collections), which wait for it; [PEP-070](PEP-070-one-form-per-feature.md) (one form per feature), [PEP-071](PEP-071-typescript-7.md) (`typesugar lsp`)
+**Related:** [PEP-073](PEP-073-generic-instances.md) (generic instances, which this builds on), [PEP-077](PEP-077-sql-connection.md) (sql), [PEP-078](PEP-078-schemas-of-other-libraries.md) (validate) and [PEP-079](PEP-079-graph-and-collections.md) (graph and collections), which build on it; [PEP-080](https://github.com/typesugar/typesugar/pull/376) (desugared files, and functions used as values); [PEP-070](PEP-070-one-form-per-feature.md) (one form per feature), [PEP-071](PEP-071-typescript-7.md) (`typesugar lsp`)
 **Diagram:** [flow](PEP-076-finding-instances-flow.html) (open in a browser; click a step)
 **Evidence:** [programs, prototypes and results](reviews/2026-12-finding-instances/README.md)
 
 ## Summary
 
-We support another library by writing instances of a generic package's typeclasses for its types. Often such an instance is there and typesugar doesn't use it. After this PEP, this works:
+We support another library by writing instances of a generic package's typeclasses for its types. Often such an instance was there and typesugar didn't use it. With this PEP, this works:
 
 ```typescript
 import "typesugar/required";
@@ -21,9 +21,9 @@ const cities = nodeList(roads); // City[]
 cities.map((city) => city.name);
 ```
 
-Today `cities` is `unknown[]`, so the last line is an error, even where the instance is found. TypeScript works out the types of a call first, and typesugar adds the instance afterwards. Nothing in `nodeList(roads)` says `City`; only the instance does.
+Before it, `cities` was `unknown[]`, so the last line was an error, even where the instance was found. TypeScript worked out the types of a call first, and typesugar added the instance afterwards. Nothing in `nodeList(roads)` says `City`; only the instance does.
 
-**The answer:** typesugar picks the instance first, and TypeScript checks the call with it: `nodeList(roads, roadsGraph)`. TypeScript then infers `City` itself. typesugar already does this for extension methods, where `p.same(q)` is checked as `same(p, q)`.
+**The answer:** typesugar picks the instance first, and TypeScript checks the call with it: `nodeList(roads, roadsGraph)`. TypeScript then infers `City` itself. typesugar already did this for extension methods, where `p.same(q)` is checked as `same(p, q)`.
 
 Four more changes let the other instances be found:
 
@@ -32,9 +32,9 @@ Four more changes let the other instances be found:
 - `new` fills `= implicit()` in as a call does;
 - when an instance exists and isn't used, the error says which and why.
 
-## Why an instance isn't found
+## Why an instance wasn't found
 
-Each row is a program in the evidence directory, run on `main` (91bbef742) and on [#332](https://github.com/typesugar/typesugar/pull/332), which builds PEP-073's Wave 1. In all of them the instance exists, and calling the function with it by hand works.
+Each row is a program in the evidence directory, run before this PEP: on `main` (91bbef742) and on [#332](https://github.com/typesugar/typesugar/pull/332), which built PEP-073's Wave 1. In all of them the instance exists, and calling the function with it by hand works.
 
 ### Nothing looks for it
 
@@ -81,7 +81,7 @@ This is the one that needs a design. A **deciding instance** is one that says a 
 | `const user: { nope: number } = parse(User, data)`                                 | No error: TypeScript takes the result's type from the annotation                              |
 | `run(db, "…")`, where one database answers with a value and another with a promise | The result is `unknown`, so a missing `await` isn't seen                                      |
 
-typesugar's order today:
+typesugar's order was:
 
 1. TypeScript infers `G`, `N` and `E` from the arguments. For `nodeList(links)` that gives `G = Links`, and `unknown` for the others.
 2. typesugar looks for a `GraphLike<Links, …>`, and finds `linksGraph: GraphLike<Links, number, Link>`.
@@ -251,9 +251,9 @@ For an `@impl` in the middle of a sentence (`/** The nodes of a Links. @impl */`
 
 ## Plan
 
-A prototype on #332 has waves 1 to 3 without their messages. It gives the right types for every row of "found, but too late" that isn't about a message ([results](reviews/2026-12-finding-instances/README.md)).
+A prototype on #332 had waves 1 to 3 without their messages. It gave the right types for every row of "found, but too late" that isn't about a message ([results](reviews/2026-12-finding-instances/README.md)).
 
-Each wave is a pull request with its tests, docs, examples, playground and changeset. All build on #332.
+Each wave is a pull request with its tests, docs, examples, playground and changeset: [#353](https://github.com/typesugar/typesugar/pull/353), [#355](https://github.com/typesugar/typesugar/pull/355), [#356](https://github.com/typesugar/typesugar/pull/356) and [#386](https://github.com/typesugar/typesugar/pull/386), all merged on 28 December 2026.
 
 | Wave | What                                                                               | Size | Done when                                                                                                                            |
 | ---- | ---------------------------------------------------------------------------------- | ---- | ------------------------------------------------------------------------------------------------------------------------------------ |
@@ -282,7 +282,7 @@ Wave 2 changes the first two in its text, and Wave 3 the third.
 
 - **Fields of `@derive(Ord)` and `@derive(Hash)`**: PEP-073 Wave 2 has all derives look for their fields' instances, as `Eq` and `Clone` do.
 - **An instance that also counts for the typeclass that its own extends** (`WeightedGraphLike` for `GraphLike`): PEP-073 Wave 5.
-- **Function values** (`graphs.map(topoSort)`): the instance would have to be bound first. TypeScript accepts one where the parameter can be left out, as in `const make: (p: Pool) => Transactor = Transactor.fromPool`, and the call then throws. Wave 4 reports it.
+- **Function values** (`graphs.map(topoSort)`): the instance would have to be bound first. TypeScript accepts one where the parameter can be left out, as in `const make: (p: Pool) => Transactor = Transactor.fromPool`, and the call then throws. Wave 4 reports it, and [PEP-080](https://github.com/typesugar/typesugar/pull/376) goes on from there.
 - **Instances of requirements with several types** (`<K>(m: MapLike<…>) => …` as a requirement of a generic instance): refused with TS9012 until something needs it.
 
 ## Decisions
