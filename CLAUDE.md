@@ -146,6 +146,11 @@ approve-macros` (PEP-055) CLI command's `typesugar.config.ts` writer. When
   TypeScript makes another one of a generic instance than the call asks for, its types are written too:
   `setSink<number>()`. It finds the calls in the AST and types of the program before. A macro that
   shows its argument to the user asks for `sourceTextOf(node)`, not `node.getText()`.
+- `packages/transformer-core/src/derived-code.ts` — for the check of the source, what the derives made
+  is printed and put into the user's text below each type, as someone would write it by hand
+  (`derived-check.ts`). TypeScript has to judge the source, with its places, and only a program can
+  hold what is checked; a printed whole file is what `--strict` checks, and its judgement of code that
+  a macro rewrote is another one. Nothing is generated from the text: it is parsed, checked and dropped.
 
 ## Guard every file the transformer must run on
 

@@ -1107,6 +1107,155 @@ export const is = [row.label(), extend(row).label()];`,
   });
 });
 
+describe("a method that is called on `this`", () => {
+  const CONSTANTS = `/** @impl */ const showMoney: Show<Money> = { show: (m) => "constant " + m.cents };
+/** @impl */ const eqMoney: Eq<Money> = { equals: (a, b) => a.cents === b.cents, notEquals: () => false };`;
+  const main = (tag: string, own: string, rest: string, ...uses: string[]): Files => ({
+    "main.ts": `import { extend } from "typesugar";
+import type { Eq, Show } from "@typesugar/std";
+import "@typesugar/std/syntax/show";
+import "@typesugar/std/syntax/eq";
+void extend;
+${tag}
+class Money {
+  constructor(readonly cents: number) {}
+  ${own}
+  next(): this | undefined { return this; }
+  uses(other: this) { return [${uses.join(", ")}]; }
+}
+${rest}
+export const is = new Money(5).uses(new Money(5));`,
+  });
+
+  it.each([
+    ["a derive", "/** @derive(Show, Eq) */", "", "Money(cents = 5)"],
+    ["a constant", "", CONSTANTS, "constant 5"],
+  ])("runs the instance of the class: %s", (_name, tag, rest, shown) => {
+    const forms = [
+      "this.show()",
+      "extend(this).show()",
+      "this?.show()",
+      "this.next()?.show()",
+      "other.show()",
+      "((self: this) => self.show())(this)",
+      "[this][0].show()",
+    ];
+    const equal = ["this.equals(other)", "extend(this).equals(other)"];
+    expect(shows(main(tag, "", rest, ...forms, ...equal))).toEqual([
+      ...forms.map(() => shown),
+      true,
+      true,
+    ]);
+  });
+
+  it("runs the class's own method, and `extend` the instance", () => {
+    const own = "show() { return 'own'; }";
+    const uses = ["this.show()", "extend(this).show()"];
+    const is = ["own", "Money(cents = 5)"];
+    expect(shows(main("/** @derive(Show) */", own, "", ...uses))).toEqual(is);
+
+    // remove-in 0.7.0: the message
+    const constant = transformAll(main("", own, CONSTANTS, ...uses));
+    expect(run(constant.code, "main.ts", PACKAGES).is).toEqual(["own", "constant 5"]);
+    expect(constant.diagnostics["main.ts"]).toEqual([
+      expect.stringContaining("now uses showMoney. typesugar 0.5 called the value's own"),
+    ]);
+  });
+
+  // remove-in 0.7.0: this, with TS9054
+  it("says that `extend` called an extension before what the class derives", () => {
+    const show = `/** @extension */ function show(x: { cents: number }) { return "ext " + x.cents; }`;
+    const derived = transformAll(main("/** @derive(Show) */", "", show, "extend(this).show()"));
+    expect(run(derived.code, "main.ts", PACKAGES).is).toEqual(["Money(cents = 5)"]);
+    expect(derived.diagnostics["main.ts"]).toEqual([
+      expect.stringContaining("now uses Money.Show. typesugar 0.5 called the function show"),
+    ]);
+  });
+
+  // remove-in 0.7.0: this, with TS9054
+  it("says so beside a member of type `Function` too, which 0.5 took for no method", () => {
+    const rest = `/** @impl */ const eqFunction: Eq<Function> = { equals: () => true, notEquals: () => false };
+/** @extension */ function equals(a: { cents: number }, b: unknown) { return "ext"; }`;
+    const own = `equals: Function = () => "own";`;
+    const uses = ["extend(this).equals(other)", "this.equals(other)"];
+    const { code, diagnostics } = transformAll(main("/** @derive(Eq) */", own, rest, ...uses));
+    expect(run(code, "main.ts", PACKAGES).is).toEqual([true, "own"]);
+    expect(diagnostics["main.ts"]).toEqual([
+      expect.stringContaining("now uses Money.Eq. typesugar 0.5 called the function equals"),
+      expect.stringContaining(
+        "now calls the value's own. typesugar 0.5 called the function equals"
+      ),
+    ]);
+  });
+
+  it("runs a generic instance, which can lack its part", () => {
+    const box = (instance: string): Files => ({
+      "main.ts": `import type { Show } from "@typesugar/std";
+import "@typesugar/std/syntax/show";
+class Box<T> { constructor(readonly value: T) {} label() { return this.show(); } }
+/** @impl */ ${instance}
+export const is = new Box(5).label();`,
+    });
+    const whole = "function showBox<A>(): Show<Box<A>> { return { show: () => 'box' }; }";
+    expect(shows(box(whole))).toBe("box");
+    const ofPart =
+      "function showBox<A>(A: Show<A>): Show<Box<A>> { return { show: (b) => A.show(b.value) }; }";
+    expect(saidIn(box(ofPart))).toEqual([
+      expect.stringContaining("[TS9001] No instance found for `Show<Box<T>>`"),
+    ]);
+  });
+});
+
+describe.skipIf(!hasBuild)("TypeScript's error about a method", () => {
+  const project = cliProjects();
+  const HEAD_OF = `import "typesugar/required";
+import type { Show } from "@typesugar/std";
+import "@typesugar/std/syntax/show";
+`;
+
+  it(
+    "is hidden where an instance has it, for a class and its `this` too",
+    { timeout: CLI_TIMEOUT },
+    async () => {
+      const { cli, dir } = project("hidden", {
+        "main.ts": `${HEAD_OF}/** @derive(Show) */
+class Money { constructor(readonly cents: number) {} label() { return this.show(); } }
+class Coin { constructor(readonly cents: number) {} label() { return this.show(); } }
+/** @impl */ const showCoin: Show<Coin> = { show: (c) => "coin " + c.cents };
+const Same = Money;
+console.log([new Money(1).label(), new Coin(2).label(), Same.show(new Money(3)), Coin.show(new Coin(4))].join());
+`,
+      });
+      const { failed, output } = await cli("build");
+      expect(foundLines(output)).toEqual([]);
+      expect(failed, output).toBe(false);
+      const file = path.join(dir, "out", "main.js");
+      expect(execFileSync(process.execPath, [file], { encoding: "utf-8" }).trim()).toBe(
+        "Money(cents = 1),coin 2,Money(cents = 3),coin 4"
+      );
+    }
+  );
+
+  it(
+    "stands where a type has the tag of a derive, and no companion",
+    { timeout: CLI_TIMEOUT },
+    async () => {
+      const { cli } = project("stands", {
+        "main.ts": `${HEAD_OF}declare namespace Far {
+  /** @derive(Show) */
+  interface Point { x: number }
+}
+const p: Far.Point = { x: 1 };
+p.show();
+`,
+      });
+      for (const command of ["check", "build"]) {
+        expect(foundLines((await cli(command)).output)).toEqual(["main.ts:9 TS2339"]);
+      }
+    }
+  );
+});
+
 describe.skipIf(!hasBuild)("TypeScript knows what a method of the instance that runs gives", () => {
   const project = cliProjects();
   const TAGS = [

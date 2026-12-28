@@ -35,8 +35,12 @@ User.Debug.debug(alice); // 'User { id: 1, name: "Alice" }'
 ```typescript
 namespace User {
   export const Eq = {
-    equals: (a: User, b: User): boolean => a.id === b.id && a.name === b.name,
-    notEquals: (a: User, b: User): boolean => !(a.id === b.id && a.name === b.name),
+    equals(a: User, b: User): boolean {
+      return a.id === b.id && a.name === b.name;
+    },
+    notEquals(a: User, b: User): boolean {
+      return !(a.id === b.id && a.name === b.name);
+    },
   };
 }
 ```

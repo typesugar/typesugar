@@ -31,9 +31,9 @@ import * as path from "path";
 import * as ts from "typescript";
 import type { ExpandedCheckFile } from "@typesugar/transformer-core";
 import {
-  expandedCheckRegions,
   type BlindSpots,
   mapExpandedDiagnostics,
+  type SourceErrors,
   typecheckExpandedProgram,
 } from "./strict-check.js";
 
@@ -151,7 +151,7 @@ function serializeB(
     if (failed) extra.mappingFailure = true;
     if (generated.has(d)) extra.generated = true;
     // `d` is positioned in A's text, which the regions refer to.
-    if (params.regions.covers(d)) extra.blindSpot = true;
+    if (params.regions.reported(d, generated.has(d))) extra.blindSpot = true;
     out.push(serializeDiagnostic(site, params.projectDir, extra));
   }
   for (const d of unmapped) out.push(serializeDiagnostic(d, params.projectDir, { unmapped: true }));
@@ -167,13 +167,13 @@ export function collectDiagnosticSets(params: {
   program: ts.Program;
   expanded: ReadonlyMap<string, ExpandedCheckFile>;
   aRaw: readonly ts.Diagnostic[];
-  aAfterRules: readonly ts.Diagnostic[];
-  aSuppressed: ReadonlyArray<{ diagnostic: ts.Diagnostic; rule: string }>;
+  /** What the check of the source left and hid, and where the expanded check reports. */
+  source: SourceErrors;
   reported: readonly ts.Diagnostic[];
   toWritten: (d: ts.Diagnostic) => ts.Diagnostic | undefined;
 }): DiagnosticSets {
   const projectDir = path.dirname(path.resolve(params.projectPath));
-  const regions = expandedCheckRegions(params.aSuppressed, params.program);
+  const { diagnostics, suppressed, blindSpots: regions } = params.source;
   const ser = (ds: readonly ts.Diagnostic[]) =>
     ds.map((d) => serializeDiagnostic(params.toWritten(d) ?? d, projectDir));
   const b = (suppress: boolean) =>
@@ -199,8 +199,8 @@ export function collectDiagnosticSets(params: {
       .map((f) => path.relative(projectDir, f).split(path.sep).join("/"))
       .sort(),
     aRaw: ser(params.aRaw),
-    aAfterRules: ser(params.aAfterRules),
-    aSuppressed: params.aSuppressed.map(({ diagnostic, rule }) =>
+    aAfterRules: ser(diagnostics),
+    aSuppressed: suppressed.map(({ diagnostic, rule }) =>
       serializeDiagnostic(params.toWritten(diagnostic) ?? diagnostic, projectDir, { rule })
     ),
     bRaw,
