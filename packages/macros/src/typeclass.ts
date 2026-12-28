@@ -1126,7 +1126,7 @@ function companionAnnotation(
   if (!host.name || isSyntheticNode(host.name)) return undefined;
   try {
     const checker = ctx.typeChecker;
-    // An annotation the HKT expansion wrote is an object type, never a union.
+    // The checker can't be asked about an annotation that a macro wrote.
     if (!isSyntheticNode(type) && checker.getTypeFromTypeNode(type).isUnion()) return undefined;
     const inside = checker.getSymbolAtLocation(host.name)?.exports;
     const typeLike = ts.SymbolFlags.Type | ts.SymbolFlags.Namespace;
@@ -1680,7 +1680,7 @@ export const implAttribute = defineAttributeMacro({
 
     // For HKT typeclasses, try implicit resolution then generate expanded type
     let updatedTarget: ts.Node = target;
-    let annotation = decl?.type;
+    const annotation = decl?.type;
     if (isHKTInstance && decl) {
       // Tier 1 implicit resolution: if the type constructor (the first argument, `OptionF` of
       // `MonadError<OptionF, string>`) isn't a known type function, try to resolve it via
@@ -1732,9 +1732,13 @@ export const implAttribute = defineAttributeMacro({
         ctx.diagnostic(TS9305).at(target).withArgs({ type: typeConstructor }).emit();
       }
 
+      // An annotated instance keeps its annotation: `Functor<OptionF>` is a type to TypeScript, and
+      // it is what a function that asks for a `Functor<F>` finds `F` by, also in the `.d.ts`.
       const expandedType =
-        expandable && tcRef ? generateHKTExpandedType(ctx, tcRef, typeName) : undefined;
-      if (expandedType) {
+        expandable && tcRef && !decl.type
+          ? generateHKTExpandedType(ctx, tcRef, typeName)
+          : undefined;
+      if (expandedType && decl.initializer) {
         // An unannotated instance keeps the type of its own initializer and
         // `satisfies` the expanded type instead of being annotated with it
         // (turf case study, round 2): as an annotation it dropped every member
@@ -1748,28 +1752,17 @@ export const implAttribute = defineAttributeMacro({
         // error at the instance, as it was with the annotation (review 8: an
         // all-optional target reported `mapp` for `map` nowhere, and made
         // `this.map(...)` "possibly undefined"). Erased, like the annotation:
-        // zero-cost. A user's own annotation is replaced as before.
-        const newDecl =
-          !decl.type && decl.initializer
-            ? factory.updateVariableDeclaration(
-                decl,
-                decl.name,
-                decl.exclamationToken,
-                undefined,
-                factory.createSatisfiesExpression(
-                  parenthesizeForSatisfies(factory, decl.initializer),
-                  asOpenSatisfiesTarget(factory, expandedType)
-                )
-              )
-            : factory.updateVariableDeclaration(
-                decl,
-                decl.name,
-                decl.exclamationToken,
-                expandedType,
-                decl.initializer
-              );
-
-        annotation = newDecl.type;
+        // zero-cost.
+        const newDecl = factory.updateVariableDeclaration(
+          decl,
+          decl.name,
+          decl.exclamationToken,
+          undefined,
+          factory.createSatisfiesExpression(
+            parenthesizeForSatisfies(factory, decl.initializer),
+            asOpenSatisfiesTarget(factory, expandedType)
+          )
+        );
 
         if (ts.isVariableStatement(target)) {
           const newDeclList = factory.updateVariableDeclarationList(target.declarationList, [

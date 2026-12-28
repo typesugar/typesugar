@@ -9,7 +9,8 @@
  * typeclass doesn't declare (`_tag`, `orElse` in @typesugar/fp's
  * instances.ts), and the declaration emitted from the expansion dropped them:
  * a consumer couldn't call `inst.orElse`. The instance now keeps the type of
- * its own initializer, which `satisfies` the expanded type.
+ * its own initializer, which `satisfies` the expanded type. An annotated one
+ * keeps its annotation.
  *
  * Spawns the BUILT CLI (`pnpm --filter @typesugar/transformer build`).
  */
@@ -320,6 +321,57 @@ console.log(JSON.stringify(flatMapEither.orElse({ left: "e" }, () => ({ right: 1
       // (`orElse` uses the module-private `isRight`: the call isn't inlined,
       // and says so with TS9602.)
       expect(check.out).not.toMatch(/error/);
+      expect(check.status).toBe(0);
+    }
+  );
+});
+
+describe("@impl on an annotated HKT instance", () => {
+  it.skipIf(!fs.existsSync(cliPath))(
+    "keeps the annotation in the .d.ts, where a generic function and summon read it",
+    () => {
+      const typeclasses = `
+import type { HigherKinded, Kind } from "@typesugar/type-system";
+/** @typeclass */
+export interface Functor<F> extends HigherKinded<F> {
+  readonly map: <A, B>(fa: Kind<F, A>, f: (a: A) => B) => Kind<F, B>;
+}
+/** @typeclass */
+export interface Pointed<F> extends Functor<F> {
+  readonly point: <A>(a: A) => Kind<F, A>;
+}
+`;
+      const lib = project({
+        "src/tc.ts": typeclasses,
+        "src/instances.ts": `import type { ArrayF } from "@typesugar/type-system";
+import type { Pointed } from "./tc.js";
+/** @impl */
+export const pointedArray: Pointed<ArrayF> = { map: (xs, f) => xs.map(f), point: (a) => [a] };
+`,
+      });
+      const build = cli(lib, "build");
+      expect(build.out).toBe("");
+      const published = (file: string) => fs.readFileSync(path.join(lib, "out", file), "utf-8");
+      expect(published("instances.d.ts")).toContain("pointedArray: Pointed<ArrayF>");
+
+      const app = project({
+        "src/lib/tc.d.ts": published("tc.d.ts"),
+        "src/lib/tc.js": published("tc.js"),
+        "src/lib/instances.d.ts": published("instances.d.ts"),
+        "src/lib/instances.js": published("instances.js"),
+        "src/main.ts": `import { summon } from "typesugar";
+import type { ArrayF, Kind } from "@typesugar/type-system";
+import type { Functor, Pointed } from "./lib/tc.js";
+import { pointedArray } from "./lib/instances.js";
+function next<F>(F: Functor<F>, fa: Kind<F, number>): Kind<F, number> {
+  return F.map(fa, (n) => n + 1);
+}
+const xs: number[] = next(pointedArray, [1]);
+console.log(xs, summon<Pointed<ArrayF>>().point(3));
+`,
+      });
+      const check = cli(app, "check", "--strict");
+      expect(check.out).toBe("");
       expect(check.status).toBe(0);
     }
   );

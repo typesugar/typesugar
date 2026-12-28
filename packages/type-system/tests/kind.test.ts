@@ -75,6 +75,7 @@ describe("a mistake is an error", () => {
       "'string'",
     ],
     "something that is no type function": [`const x: Kind<string, number> = "a";`, "__kind__"],
+    "a union with one of those": [`const x: Kind<ArrayF | string, number> = [1];`, "'number'"],
     "an instance of another one": [`const m: Monad<ArrayF> = promises;`, "Monad<PromiseF>"],
     "an open F taken for a type": [
       `export function f<F>(M: Monad<F>): number[] { return M.pure(1); }`,

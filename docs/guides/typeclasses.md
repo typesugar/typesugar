@@ -1026,6 +1026,8 @@ interface Monad<F> extends Functor<F> {
 
 The typeclasses of `@typesugar/fp` extend it.
 
+In a function that is generic in `F`, leave `F` without a bound, or write `F extends TypeFunction`. With a type-level function as the bound (`F extends ArrayF`), TypeScript 5.9 and 6.0 report TS2589.
+
 ### When You Need More Control
 
 For types you don't own or edge cases where implicit resolution can't work, typesugar offers explicit tiers:
