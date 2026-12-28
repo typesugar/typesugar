@@ -340,7 +340,7 @@ One specific exception (Dean, 2026-12-27): `@typesugar/std/globals` (`packages/s
 for std's functions, for a ts-patched `tsc` only. That checks the source before typesugar runs, so it can't be given the
 function call. Nothing that std exports loads the file; a project lists it in its tsconfig. The transformer reports each
 `n.clamp` that it didn't rewrite (TS9062, `transformer-core/src/std-globals.ts`), by the declaration that the name
-resolves to. The methods of std's own `Range` are there too, in the global interface `RangeExtensions` that `Range`
+resolves to. The methods of std's own `Range` are there too, in the global interface `TypesugarRangeMethods` that `Range`
 extends (`packages/std/src/data/range.ts`), empty without that file. If ts-patch support goes, all of this goes with it.
 
 ## One spelling for each job

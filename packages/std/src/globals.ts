@@ -472,7 +472,7 @@ declare global {
   // ==========================================================================
 
   /** The methods of std's `Range`, which extends this. */
-  interface RangeExtensions {
+  interface TypesugarRangeMethods {
     step(s: number): Range;
     reversed(): Range;
     toArray(): number[];

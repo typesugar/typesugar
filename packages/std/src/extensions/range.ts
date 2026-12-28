@@ -15,6 +15,7 @@
  */
 
 import type { Range } from "../data/range.js";
+import { to, until } from "./number.js";
 
 // ============================================================================
 // Range Transformations (return new Range)
@@ -42,14 +43,8 @@ export function step(r: Range, s: number): Range {
  */
 export function reversed(r: Range): Range {
   const n = size(r);
-  if (n === 0)
-    return { start: r.start, end: r.start, stride: -r.stride, inclusive: false } as Range;
-  return {
-    start: r.start + (n - 1) * r.stride,
-    end: r.start,
-    stride: -r.stride,
-    inclusive: true,
-  } as Range;
+  const elements = n === 0 ? until(r.start, r.start) : to(r.start + (n - 1) * r.stride, r.start);
+  return step(elements, -r.stride);
 }
 
 // ============================================================================

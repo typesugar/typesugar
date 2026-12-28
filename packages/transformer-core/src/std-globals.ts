@@ -33,7 +33,7 @@ const isOfStd = (node: ts.Node): boolean => packageNameOfSourceFile(node.getSour
 
 const declaresMethods = new WeakMap<ts.Program, boolean>();
 
-/** Does `statement` declare a global interface with members? (std's `RangeExtensions` can be empty.) */
+/** Does `statement` declare a global interface with members? (std's `TypesugarRangeMethods` can be empty.) */
 const declaresGlobalMembers = (statement: ts.Statement): boolean =>
   ts.isModuleDeclaration(statement) &&
   (statement.flags & ts.NodeFlags.GlobalAugmentation) !== 0 &&
@@ -47,7 +47,12 @@ function hasStdGlobals(program: ts.Program): boolean {
   if (answer === undefined) {
     answer = program
       .getSourceFiles()
-      .some((f) => f.statements.some(declaresGlobalMembers) && isOfStd(f));
+      .some(
+        (f) =>
+          f.text.includes("declare global") &&
+          isOfStd(f) &&
+          f.statements.some(declaresGlobalMembers)
+      );
     declaresMethods.set(program, answer);
   }
   return answer;

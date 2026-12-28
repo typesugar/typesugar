@@ -17,15 +17,16 @@
 declare global {
   /**
    * Empty, but for a ts-patched tsc: `globals.ts` declares the methods here. It can't add them to
-   * `Range` itself, because the build puts that in a file whose name changes.
+   * `Range` itself: the package has that twice, for `import` and for `require`, and a module's
+   * augmentation reaches one of them.
    *
    * An object literal lacks those methods, so where `globals.ts` is in the program, as it is in std's
    * own, one needs `as Range`.
    */
-  interface RangeExtensions {}
+  interface TypesugarRangeMethods {}
 }
 
-export interface Range extends RangeExtensions {
+export interface Range extends TypesugarRangeMethods {
   readonly start: number;
   readonly end: number;
   /** The distance between elements, set with the `step` extension (`(0).to(10).step(2)`). */
