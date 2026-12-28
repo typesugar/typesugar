@@ -309,6 +309,7 @@ describe("a macro's tag with arguments after other text on its line", () => {
     ["a sentence", `/** Dev only. @cfgAttr("nope") */`, "cfgAttr"],
     ["another tag", `/** @pure @effect("io") */`, "effect"],
     ["a bullet", `/**\n * - @effect("io") writes\n */`, "effect"],
+    ["a bullet that is a star", `/**\n * * @effect("io") writes\n */`, "effect"],
     ["a sentence above a reference", `/**\n * Like @effect("io")\n * @see f\n */`, "effect"],
     ["the text of a parameter", `/** @param x like @effect("io") */`, "effect"],
     ["code in backticks", `/** Like \`g\`: @effect("io") */`, "effect"],
@@ -343,6 +344,7 @@ describe("a macro's tag with arguments after other text on its line", () => {
     ["an example's code", `/**\n * @example\n * const a = 1; // @effect("io")\n */`],
     ["a reference", `/** @see @effect("io") */`],
     ["a comment in a comment", `/**\n * /** @cfgAttr("x") *\\/\n */`],
+    ["a line of such a comment", `/**\n * /**\n *  * @cfgAttr("x")\n *  *\\/\n */`],
   ])("is no warning for %s", (_, comment) => {
     expect(warnings(`${SUGAR}${TYPES}${comment}\nexport function f() {}\n`)).toEqual([]);
   });
