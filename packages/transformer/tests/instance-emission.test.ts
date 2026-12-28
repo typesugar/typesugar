@@ -272,6 +272,22 @@ console.log(name === wrong as unknown);
     expect(printed(code, ["main.js"])).toEqual(["cat\ncat\ntrue"]);
   });
 
+  it("a derive writes such a type with `any` in it", () => {
+    const { code, diagnostics } = transformAll({
+      "main.ts": `import { derived, type Clone } from "typesugar";
+class List<T> { constructor(readonly of: T) {} }
+const cat = { name: "cat", get kittens() { return new List(cat); } };
+interface Box<A> { n: number; tag?: A }
+type CloneBox<A> = Clone<Box<A>>;
+const cloneCat = derived<CloneBox<typeof cat>>();
+console.log(cloneCat.clone({ n: 1 }).n);
+`,
+    });
+    expect(diagnostics["main.ts"]).toEqual([expect.stringContaining("copied by reference")]);
+    expect(typecheck(code)).toEqual([]);
+    expect(printed(code, ["main.js"])).toEqual(["1"]);
+  });
+
   it("isn't there in JavaScript, where no type can be written", () => {
     const { code, diagnostics } = transformAll(
       {
