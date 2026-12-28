@@ -2904,7 +2904,8 @@ export function boundByComprehension(
   id: ts.Identifier,
   program: ts.Program
 ): { step: ts.BinaryExpression; hides: boolean } | undefined {
-  if (!isValueReference(id)) return undefined;
+  // Asked first, because reading a name's declaration parses the file it is in.
+  if (!isValueReference(id) || !namesBoundAround(id, program).has(id.text)) return undefined;
   const decl = declarationNamedBy(id, program.getTypeChecker());
   const step = comprehensionStepFor(id, decl, program);
   return step && { step, hides: decl !== undefined };
