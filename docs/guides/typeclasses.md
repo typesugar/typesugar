@@ -305,7 +305,7 @@ error TS9001: No instance found for `Eq<Map<string, Set<Money>>>`
 `summon`, `= implicit()`, an instance's method (`a.equals(b)`) and the fields of a derived `Eq` or `Clone` choose by one rule. For a method it also holds [between typeclasses](./extension-methods.md#two-typeclasses-with-a-method-of-one-name) that both have one of that name.
 
 1. **The best match for the type.** One for the type itself comes before one for a wider type. A more specific one comes before a more general one. With several types, `Convert<A, B>`, one is better if it is at least as good for every type and better for one.
-2. **Then the nearest**: one in the file, one that the file imports by name (a default import too), one that comes with another import, and last those of the package that declares the typeclass. A type's own `Money.Eq` is as near as the name `Money` is. If `Money` is declared in a function, `Money.Eq` is used only where that name can be read.
+2. **Then the nearest**: one in the file, one that the file imports by name (a default import too), one that comes with another import, and last those of the package that declares the typeclass. A type's own `Money.Eq` is as near as the name `Money` is. Importing a typeclass or any other namespace, `Get`, doesn't import its members by name: `Get.string` is one of the package's. If `Money` is declared in a function, `Money.Eq` is used only where that name can be read.
 3. **Two that are equal in both are an error**, [TS9052](/errors/TS9052), which names them.
 
 The one that wins is final. If it needs another instance that is missing, that is an error, and the next one isn't tried.
@@ -357,12 +357,13 @@ summon<Eq<string[]>>(); // eqArray(caseless)
 
 ### Getting the Instance You Want {#choosing-an-instance}
 
-| To                                       | Do this                                                       |
-| ---------------------------------------- | ------------------------------------------------------------- |
-| Settle it for one type                   | Declare the instance for that type in the file                |
-| Choose between two that are equally good | Import one of them by name                                    |
-| Keep one from being used                 | Leave off the tag                                             |
-| Decide for one use only                  | Call the instance, or pass it to the `= implicit()` parameter |
+| To                                       | Do this                                                             |
+| ---------------------------------------- | ------------------------------------------------------------------- |
+| Settle it for one type                   | Declare the instance for that type in the file                      |
+| Choose between two that are equally good | Import one of them by name                                          |
+| Choose one in a namespace, `Get.string`  | Give it a name: `/** @impl */ const text: Get<string> = Get.string` |
+| Keep one from being used                 | Leave off the tag                                                   |
+| Decide for one use only                  | Call the instance, or pass it to the `= implicit()` parameter       |
 
 To settle it for one type, build the instance from the one that you want. `caseless` has no tag here, so only `eqNames` uses it:
 

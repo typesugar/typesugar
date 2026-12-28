@@ -19,6 +19,7 @@ import { expect } from "vitest";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as std from "@typesugar/std";
+import { registerProgramHost } from "@typesugar/core";
 import { transformCode } from "@typesugar/transformer-core";
 // Registers the built-in macros (summon, implicit, @derive, ...).
 import "@typesugar/macros";
@@ -97,11 +98,13 @@ function createProgram(files: Files, options: ts.CompilerOptions = compilerOptio
   host.readFile = (f) => byAbs[f] ?? ts.sys.readFile(f);
   host.directoryExists = (d) =>
     Object.keys(byAbs).some((k) => k.startsWith(d + path.sep)) || ts.sys.directoryExists(d);
-  return ts.createProgram(
+  const program = ts.createProgram(
     Object.keys(files).map((f) => path.join(ROOT, f)),
     options,
     host
   );
+  registerProgramHost(program, host); // It has the package.json files of `files`.
+  return program;
 }
 
 /**

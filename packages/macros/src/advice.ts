@@ -237,11 +237,11 @@ function namesIn(
   const read = (part: Part | Target): boolean => {
     if (isTakenApart(part)) return false;
     const { instance, needs } = part;
-    const { resolved, place } = instance;
+    const { resolved } = instance;
     if (!isReadable(ctx, resolved, undefined)) return false;
     const [name] = nameOf(instance).split(".");
     all.add(name);
-    if (place > 2) {
+    if (resolved.source === "module-scan") {
       const imported = importedName(instance);
       if (!imported || imported.isDefault || inFile.has(name)) return false;
       imports.set(name, imported);

@@ -635,6 +635,7 @@ To choose one:
   for something else
 - Or declare it in the file, which is nearer than any import:
   /** @impl */ const eqNames: Eq<string[]> = eqBag;
+  That is also the way for a member of a namespace, \`Get.string\`, which no import names
 - For two in the file itself, remove the \`@impl\` tag from one`,
   seeAlso: "https://typesugar.org/errors/TS9052",
 };

@@ -45,6 +45,7 @@ import {
   foundText,
   instancesForWhole,
   isFound,
+  isNamedByImport,
   lookUp,
   nameOf,
   newSearch,
@@ -137,23 +138,32 @@ export function reportAmbiguous(
   const areFor = types.some((t) => t.length > 1)
     ? `for ${listed([...new Set(types.map((t) => `${typeclass.name}<${t.join(", ")}>`))])}`
     : `${all} for ${listed([...new Set(types.flat())])}`;
-  const { place } = candidates[0];
-  const value = nameOf(candidates[0]);
+  const [first] = candidates;
   const isGeneric = candidates.some((c) => c.resolved.generic);
   const declared = (as: string): string => declarationOf(ctx, typeclass, type, as);
-  const declare = `Declare the one to use in this file, such as ${declared(isGeneric ? `${value}(…)` : value)}`;
+  const declare = (one: PlacedInstance): string => {
+    const value = one.resolved.generic ? `${nameOf(one)}(…)` : nameOf(one);
+    return `eclare the one to use in this file, such as ${declared(value)}`;
+  };
   const forWhole = covers
-    ? `, or declare one for ${typeclass.name}<${type}>, such as ${declared(value)}`
+    ? `, or declare one for ${typeclass.name}<${type}>, such as ${declared(nameOf(first))}`
     : "";
   const untag = `Remove the @impl tag from all but the one to use${forWhole}`;
-  const importIt = "Import the one to use by name";
+  // No import names what is in a namespace, but the file can give it a name.
+  const [member] = candidates.filter((c) => !isNamedByImport(ctx, c.resolved));
+  const named = candidates.filter((c) => isNamedByImport(ctx, c.resolved)).map(nameOf);
+  const importIt = !member
+    ? "Import the one to use by name"
+    : named.length === 0
+      ? `D${declare(member)}`
+      : `Import ${listed(named, "or")} by name to use it, or d${declare(member)}`;
   const cameAndHelp = {
-    1: ["are in this file", isGeneric ? declare : untag],
-    2: ["are imported by name", declare],
+    1: ["are in this file", isGeneric ? `D${declare(first)}` : untag],
+    2: ["are imported by name", `D${declare(first)}`],
     3: ["came with an import of something else", importIt],
-    4: [`come from ${placeOf(candidates[0])}`, importIt],
+    4: [`come from ${placeOf(first)}`, importIt],
   } as const;
-  const [came, help] = cameAndHelp[place];
+  const [came, help] = cameAndHelp[first.place];
   const builder = ctx
     .diagnostic(TS9052)
     .at(at)

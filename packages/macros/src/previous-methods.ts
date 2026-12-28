@@ -531,7 +531,8 @@ function reportOtherMethod(
       : typeof now === "object" && "extension" in now);
   if (isFixed) {
     // Of what the file can't name there is nothing to write.
-    const call = previous.place > 2 ? undefined : callText(asked, `${name}.${method}`);
+    const call =
+      resolved.source === "module-scan" ? undefined : callText(asked, `${name}.${method}`);
     reportCall(before, `use ${name}`, call);
     return;
   }

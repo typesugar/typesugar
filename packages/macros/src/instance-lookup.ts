@@ -51,6 +51,7 @@ import {
   instanceScanner,
   isAutomatic,
   isExportedAsType,
+  isTypeDeclaration,
   type ScannedInstance,
 } from "./instance-scanner.js";
 import type { InstanceType, OtherTypes } from "./generic-instance.js";
@@ -77,7 +78,10 @@ import { sameTypeclassRef, typeclassCacheKey, type TypeclassRef } from "./typecl
 // Instances, and how near they are
 // ============================================================================
 
-/** 1: the file. 2: a name it imports. 3: another export of a module it imports. 4: the typeclass's package. */
+/**
+ * 1: the file. 2: imported by name ({@link isNamedByImport}). 3: another export of a module that the
+ * file imports. 4: the typeclass's package.
+ */
 export type Place = 1 | 2 | 3 | 4;
 
 /** An instance, as a file has it. */
@@ -146,14 +150,32 @@ function isOfPackage(node: ts.Node | string | undefined, name: string | undefine
   return !!name && !!file && packageNameOfSourceFile(file) === name;
 }
 
-function placeIn(
-  ctx: AskingContext,
-  tc: TypeclassRef,
-  { source, origin }: ResolvedInstance
-): Place {
+function placeIn(ctx: AskingContext, tc: TypeclassRef, resolved: ScopeInstance): Place {
+  const { source, origin } = resolved;
   if (source === "local-scope") return 1;
-  if (source === "explicit-import") return 2;
+  if (source === "explicit-import" && isNamedByImport(ctx, resolved)) return 2;
   return isOfPackage(origin, homeOf(ctx, tc)) ? 4 : 3;
+}
+
+/**
+ * Does the import name the instance itself, or the type that it is for, whose companion it is
+ * (`Money` for `Money.Eq`, `Option` for an `Option.functor`)? An import of the typeclass `Get`
+ * names no `Get.string`, nor does one of a namespace `Instances` what is in it.
+ */
+export function isNamedByImport(
+  { typeChecker: checker }: AskingContext,
+  { exportName, origin, forType }: ScopeInstance
+): boolean {
+  const [, ...members] = exportName.split(".");
+  if (members.length === 0) return true;
+  if (members.length > 1 || !origin) return false;
+  if (isTypeDeclaration(origin)) return true; // It derives the instance.
+  const holder = ts.findAncestor(origin, ts.isModuleDeclaration);
+  // `interface OptionF extends TypeFunction { _: Option<this["__kind__"]> }`
+  const made = forType?.getProperty("__kind__") && forType.getProperty("_");
+  return [forType, made && checker.getTypeOfSymbol(made)]
+    .flatMap((type) => [type?.aliasSymbol, type?.symbol])
+    .some((symbol) => !!holder && !!symbol?.declarations?.includes(holder));
 }
 
 /** `resolved` with what decides between it and others. */
@@ -287,10 +309,15 @@ export function instanceDeclaredAt(
 }
 
 // remove-in 0.7.0: this, with TS9054
-/** Has the file no instance of `tc` that is nearer than `instance`, for whatever type? */
+/**
+ * Had the file no instance of `tc` that was nearer to 0.5 than `instance`, for whatever type? To 0.5,
+ * an import of `Get` named `Get.string` too ({@link isNamedByImport}).
+ */
 export function isNearest(ctx: MacroContext, tc: TypeclassRef, instance: PlacedInstance): boolean {
   const { all } = poolsOf(ctx, tc).near;
-  return !all.some((i) => i.place < instance.place && !i.resolved.generic);
+  const wasNamed = (i: PlacedInstance): boolean =>
+    i !== instance && instance.place > 1 && i.place > 2 && i.resolved.source === "explicit-import";
+  return !all.some((i) => (i.place < instance.place || wasNamed(i)) && !i.resolved.generic);
 }
 
 /** The companions that the file's `@derive` tags will make, and haven't yet: in its functions too. */
