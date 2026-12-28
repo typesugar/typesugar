@@ -1732,18 +1732,13 @@ export const implAttribute = defineAttributeMacro({
         ctx.diagnostic(TS9305).at(target).withArgs({ type: typeConstructor }).emit();
       }
 
-      // An annotated instance keeps its annotation: `Functor<OptionF>` is a type to TypeScript, and
-      // it is what a function that asks for a `Functor<F>` finds `F` by, also in the `.d.ts`.
       const expandedType =
-        expandable && tcRef && !decl.type
-          ? generateHKTExpandedType(ctx, tcRef, typeName)
-          : undefined;
+        expandable && tcRef ? generateHKTExpandedType(ctx, tcRef, typeName) : undefined;
       if (expandedType && decl.initializer) {
-        // An unannotated instance keeps the type of its own initializer and
-        // `satisfies` the expanded type instead of being annotated with it
-        // (turf case study, round 2): as an annotation it dropped every member
-        // the typeclass doesn't declare (`_tag`, `orElse` on fp's
-        // `flatMapOption`) from the instance's type and .d.ts, and the
+        // An instance keeps its own type, and its initializer `satisfies` the
+        // expanded type (turf case study, round 2): as an annotation, that
+        // dropped every member the typeclass doesn't declare (`_tag`, `orElse`
+        // on fp's `flatMapOption`) from the instance's type and .d.ts, and the
         // expansion's check reported them as excess properties. `satisfies`
         // still contextually types unannotated method parameters (and `this`
         // in an object-literal method) and checks the instance's members; the
@@ -1753,11 +1748,14 @@ export const implAttribute = defineAttributeMacro({
         // all-optional target reported `mapp` for `map` nowhere, and made
         // `this.map(...)` "possibly undefined"). Erased, like the annotation:
         // zero-cost.
+        // The user's annotation stays: a function that asks for a `Functor<F>`
+        // finds `F` by `Functor<OptionF>`, also in the `.d.ts`. It can be
+        // another type than the tag's, so it isn't the check.
         const newDecl = factory.updateVariableDeclaration(
           decl,
           decl.name,
           decl.exclamationToken,
-          undefined,
+          decl.type,
           factory.createSatisfiesExpression(
             parenthesizeForSatisfies(factory, decl.initializer),
             asOpenSatisfiesTarget(factory, expandedType)

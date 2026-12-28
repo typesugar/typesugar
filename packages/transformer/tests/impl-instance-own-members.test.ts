@@ -10,7 +10,7 @@
  * instances.ts), and the declaration emitted from the expansion dropped them:
  * a consumer couldn't call `inst.orElse`. The instance now keeps the type of
  * its own initializer, which `satisfies` the expanded type. An annotated one
- * keeps its annotation.
+ * keeps its annotation, and is checked in the same way.
  *
  * Spawns the BUILT CLI (`pnpm --filter @typesugar/transformer build`).
  */
@@ -375,4 +375,30 @@ console.log(xs, summon<Pointed<ArrayF>>().point(3));
       expect(check.status).toBe(0);
     }
   );
+
+  it.skipIf(!fs.existsSync(cliPath))("is checked against the tag, not only its annotation", () => {
+    const dir = project({
+      "src/tc.ts": TYPECLASSES,
+      "src/right.ts": `import type { Functor, Option, OptionF } from "./tc.js";
+/** @impl Functor<OptionF> */
+export const more: Functor<OptionF> & { readonly tag: string } = {
+  map: (fa, f) => (fa !== null ? f(fa) : null),
+  tag: "Option",
+};
+export const none: Option<number> = null;
+`,
+      "src/wrong.ts": `import type { Functor, Option, OptionF } from "./tc.js";
+/** @impl Functor<OptionF> */
+export const typo: { mapp: number } = { mapp: 1 };
+/** @impl Functor<OptionF> */
+export const loose: any = { mapp: 1 };
+export const none: Option<number> = null;
+`,
+    });
+    const { out, status } = cli(dir, "check");
+    expect(out).toMatch(/wrong\.ts\(3,\d+\): error/);
+    expect(out).toMatch(/wrong\.ts\(5,\d+\): error/);
+    expect(out.match(/error TS/g)).toHaveLength(2);
+    expect(status).not.toBe(0);
+  });
 });
