@@ -85,8 +85,7 @@ by declaration through the checker, so a third-party `Result` such as neverthrow
 left alone. The global registries and `ResultAlgebra` itself remain until Wave 4.
 
 Row 10, 2026-12-28 (Dean): the registries, `ResultAlgebra` and the rewrite are removed ahead of
-Wave 4. No package registered a source, so it did nothing in a project. Wave 4 builds the form
-it was meant to have: the return type picks the instance, and a missing one is an error.
+Wave 4. No package registered a source, so it did nothing in a project.
 
 Also wrong, but not in the table:
 
@@ -174,8 +173,8 @@ not get worse.
    - Fix the `bigint` crashes and nested `fromJson` validation.
    - Fix the companion fallback's `getBaseType`.
 4. **Return-type specialization** (row 10): `ok`/`err` through `ApplicativeError`
-   instances (see Decisions). `ResultAlgebra` and its registry are gone (2026-12-28). Remove the
-   by-name intrinsic fallback. Add `MonadThrow<F>` = `MonadError<F, unknown>` and
+   instances (see Decisions); delete `ResultAlgebra` and its registry; remove the by-name
+   intrinsic fallback. Add `MonadThrow<F>` = `MonadError<F, unknown>` and
    `ApplicativeThrow<F>`, the aliases cats uses, which drop the error type argument for
    the exceptions and Promise instances. Test that instance resolution sees through
    aliases (it must, by the principle above).

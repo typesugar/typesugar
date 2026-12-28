@@ -279,8 +279,7 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      host-dependent cases marked (`comptime` is unexpanded in the editor unless
      `comptimeInEditor` is on; `cfg` reads per-host configuration until item 14). F21
      joins it as an `it.fails` case: a class-based `Result` registered with
-     `registerResultSource`, no neverthrow dependency (re-pointed when PEP-062 Wave 4
-     replaces `registerResultSource` with `ApplicativeError` instances). (The case and
+     `registerResultSource`, no neverthrow dependency. (The case and
      `registerResultSource` were removed on 2026-12-28; see PEP-062 row 10.)
      _Success:_ the report gives per-project time and memory for each mode and a class for
      every difference; the corpus passes on today's model apart from its `it.fails`
