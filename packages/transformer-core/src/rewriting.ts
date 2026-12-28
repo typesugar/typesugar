@@ -710,11 +710,20 @@ export function reportNothingExtends(
   }
   // That something else is no function is an error of TypeScript's. A `declare global` stub is only
   // there for the types, and `null` and `undefined`, which `mayHaveMethodEntry` leaves out, have nothing.
-  const own = type.getProperty(method);
-  const isMaybe = checker.getNonNullableType(type) !== type;
-  if (
-    own ? !isGlobalAugmentationStub(own) : !isMaybe && mayHaveMethodEntry(checker, type, method)
-  ) {
+  const present = checker.getNonNullableType(type);
+  const isMaybe = present !== type;
+  const ownOf = (t: ts.Type): boolean => {
+    const own = t.getProperty(method);
+    return own ? !isGlobalAugmentationStub(own) : mayHaveMethodEntry(checker, t, method);
+  };
+  if (!isMaybe && ownOf(type)) return;
+  if (ownOf(present)) {
+    ctx.reportError(
+      at,
+      `${call}: the value has a '${method}' itself, and may be null or undefined. extend() is for what ` +
+        `a typeclass or an extension gives: write \`${text}?.${method}()\` for the value's own, or ` +
+        `\`${method}(${text})\` for a function '${method}'.`
+    );
     return;
   }
   const typeText = checker.typeToString(type);

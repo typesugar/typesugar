@@ -88,7 +88,7 @@ export function typesugarDecoratorName(
 }
 
 /**
- * The macro that `T.derive` names, with a namespace import `T`, or `config.when`, with an import of
+ * The macro that `T.derive` names, with an import of the namespace `T`, or `config.when`, with an import of
  * the object `config`. The second is registered as `config.when`.
  */
 function memberMacro(
@@ -98,7 +98,11 @@ function memberMacro(
   const binding = isSyntheticNode(object) ? undefined : checker.getSymbolAtLocation(object);
   if (!binding || !(binding.flags & ts.SymbolFlags.Alias)) return undefined;
   const file = object.getSourceFile();
-  if (!binding.getDeclarations()?.some(ts.isNamespaceImport)) {
+  // Also one that another file passes on: `export * as T from "typesugar"`.
+  const isNamespace =
+    binding.getDeclarations()?.some(ts.isNamespaceImport) || // its module may not resolve
+    (checker.getAliasedSymbol(binding).flags & ts.SymbolFlags.ValueModule) !== 0;
+  if (!isNamespace) {
     const steps = importSteps(checker, file, binding);
     return macroAmong(steps, (exported) => `${exported}.${member}`);
   }

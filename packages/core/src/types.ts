@@ -342,6 +342,16 @@ export interface MacroDefinitionBase {
   optOutFeature?: OptOutFeature;
 
   /**
+   * The exported function does nothing useful when it runs: it throws, or returns without a word.
+   * Then only a use that expands is right, and one as a value (`const f = myMacro`, `run(myMacro)`)
+   * is an error, TS9236. Leave it out for a function that does the macro's job at run time too.
+   *
+   * Where one export is both an expression and an attribute macro, each has to say it. A member of
+   * an exported object (`config.when`) is not looked at.
+   */
+  mustExpand?: boolean;
+
+  /**
    * Names of macros that must expand before this one on the same node.
    *
    * When multiple attribute/derive macros decorate the same declaration,

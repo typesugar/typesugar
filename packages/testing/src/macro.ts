@@ -949,6 +949,7 @@ export const mockAttribute = defineRetiredDecorator({
 export const mockExpressionMacro = defineExpressionMacro({
   name: "mock",
   module: "@typesugar/testing",
+  mustExpand: true,
   description: "Create a mock implementation of a type with call tracking and stubbing support",
 
   expand(

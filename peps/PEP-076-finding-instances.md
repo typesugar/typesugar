@@ -230,7 +230,7 @@ PEP-077 to 079 apply them to sql, validate, graph and collections.
 
 Every exported value of a package of ours that is an instance has `/** @impl */`, or a reason in `tests/untagged-instances.test.ts` why it is only passed by hand (fp's `getOptionFirstMonoid` is a second `Monoid` for `Option`). That test checks constants, functions and the members of exported namespaces, in the source and in the built packages, also for typeclasses with several types.
 
-A second test there uses the built packages as a user does, from their `.d.ts`. It asks for the instance of every tagged constant that std, sql, effect, fp, math, validate and collections export, and for a listed type for generic instances of fp, math and sql.
+A second test there uses the built packages as a user does, from their `.d.ts`. It asks for the instance of every tagged constant that std, sql, effect, fp, math and collections export, and for a listed type for generic instances of fp, math and sql.
 
 ## Messages
 

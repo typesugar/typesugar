@@ -151,6 +151,8 @@ export class Account { constructor(public balance: number) {} take(n: number) { 
   it("derives the instance, with the error that says to write the tag", () => {
     const of = (written: string, binding: string) => {
       const t = transformAll({
+        "star.ts": `export * as T from "typesugar";\n`,
+        "import.ts": `import * as N from "typesugar";\nexport { N as T };\n`,
         "main.ts": `import { summon } from "typesugar";
 import { Eq } from "@typesugar/std";
 import "@typesugar/std/syntax/eq/ops";
@@ -168,6 +170,10 @@ export const same = [summon<Eq<P>>().equals(new P(1), new P(1)), new P(1) === ne
     const through = of("T.derive", `import * as T from "typesugar";`);
     expect(through).toBe(of("derive", `import { derive } from "typesugar";`));
     expect(through).not.toContain("summon");
+    for (const file of ["star", "import"]) {
+      expect(of("T.derive", `import { T } from "./${file}";`)).toBe(through);
+      expect(of("U.derive", `import { T as U } from "./${file}";`)).toBe(through);
+    }
   });
 
   it("is TypeScript's own for a member that has a macro's name", () => {
@@ -278,6 +284,14 @@ export const r = [F.pipe(1), F.pipe(1, (n) => n + 1), pipe(2)];
     });
     expect(t.diagnostics["main.ts"]).toEqual([]);
     expect(t.code["main.ts"]).toContain("[F.pipe(1), F.pipe(1, (n) => n + 1), pipe(2)]");
+  });
+
+  it("a function that a project file exports under a macro's name", () => {
+    const t = transformAll({
+      "own.ts": `export { parse as is } from "@typesugar/validate";\n`,
+      "main.ts": `import { is } from "./own";\nexport const r = is((v: unknown): v is string => true, "a");\n`,
+    });
+    expect(t.code["main.ts"]).toMatch(/\bis\(/);
   });
 
   it("a function imported under a macro's name", () => {

@@ -15,6 +15,7 @@ const packageName = "my-typesugar-macros";
 export const loggedMacro = defineExpressionMacro({
   name: "logged",
   module: packageName,
+  mustExpand: true,
   expand(ctx, callExpr, [fn]) {
     if (!fn) {
       ctx.reportError(callExpr, "logged() requires a function");
@@ -32,6 +33,7 @@ export const loggedMacro = defineExpressionMacro({
 export const memoMacro = defineExpressionMacro({
   name: "memo",
   module: packageName,
+  mustExpand: true,
   expand(ctx, callExpr, [fn]) {
     if (!fn) {
       ctx.reportError(callExpr, "memo() requires a function");
