@@ -4,16 +4,13 @@
  * Demonstrates compile-time type introspection:
  * - typeInfo<T>() — get complete type structure
  * - fieldNames<T>() — get tuple of field names
- * - validator<T>() — generate runtime validators
  */
 
 import {
   reflect,
   typeInfo,
   fieldNames,
-  validator,
   TypeInfo,
-  ValidationResult,
 } from "@typesugar/reflect";
 
 console.log("=== Type Reflection Example ===\n");
@@ -64,55 +61,13 @@ console.log("User fields:", userFields);
 const postFields = fieldNames<Post>();
 console.log("Post fields:", postFields);
 
-// --- validator<T>() ---
-
-console.log("\n--- validator<T>() ---");
-
-const validateUser = validator<User>();
-
-const validUser = {
+const alice: User = {
   id: 1,
   name: "Alice",
   email: "alice@example.com",
   age: 30,
   roles: ["admin", "user"],
 };
-
-const invalidUser = {
-  id: "not-a-number", // should be number
-  name: 123,          // should be string
-  email: "alice@example.com",
-  roles: "admin",     // should be array
-};
-
-console.log("Valid user:", validateUser(validUser));
-console.log("Invalid user:", validateUser(invalidUser as any));
-
-// --- Validation with Details ---
-
-console.log("\n--- Detailed Validation ---");
-
-function validateWithDetails<T>(
-  data: unknown,
-  validate: (data: unknown) => ValidationResult<T>
-): void {
-  const result = validate(data);
-
-  if (result.success) {
-    console.log("✓ Valid");
-  } else {
-    console.log("✗ Invalid:");
-    result.errors.forEach((error) => {
-      console.log(`  - ${error}`);
-    });
-  }
-}
-
-console.log("Checking valid user:");
-validateWithDetails(validUser, validateUser);
-
-console.log("\nChecking invalid user:");
-validateWithDetails(invalidUser, validateUser);
 
 // --- Using Type Info for Dynamic Operations ---
 
@@ -129,7 +84,7 @@ function printFields<T>(obj: T, info: TypeInfo): void {
   });
 }
 
-printFields(validUser, userInfo);
+printFields(alice, userInfo);
 
 // --- Method Reflection ---
 

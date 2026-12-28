@@ -219,7 +219,7 @@ console.log(query.params); // [42, "active"]
 Get type information at compile time:
 
 ```typescript
-import { typeInfo, fieldNames, validator } from "typesugar";
+import { typeInfo, fieldNames } from "typesugar";
 
 interface User {
   id: number;
@@ -228,14 +228,7 @@ interface User {
 }
 
 const fields = fieldNames<User>(); // ["id", "name", "email"]
-const validate = validator<User>(); // Runtime validator generated from the type
-
-const r = validate(unknownData);
-if (r.success) {
-  r.value; // typed as User
-} else {
-  r.errors; // e.g. ["Expected object, got number"]
-}
+const user = typeInfo<User>(); // { name: "User", kind: "interface", fields: [...], ... }
 ```
 
 ## See Macro Expansion
@@ -267,7 +260,7 @@ npx typesugar doctor
 | ---------------------- | ---------------------------------------------------------------------------------------------------------- |
 | `typesugar`            | `comptime()`, `derive`, derive markers, `summon`, `derived` (umbrella; authoring APIs at `typesugar/core`) |
 | `@typesugar/derive`    | `@derive()`, `Eq`, `Ord`, `Clone`, `Debug`, `Hash`, `Default`, `Json`, `TypeGuard`                         |
-| `@typesugar/reflect`   | `typeInfo<T>()`, `fieldNames<T>()`, `validator<T>()`, `@reflect`                                           |
+| `@typesugar/reflect`   | `typeInfo<T>()`, `fieldNames<T>()`, `@reflect`                                                             |
 | `@typesugar/sql`       | `sql` tagged template                                                                                      |
 | `@typesugar/typeclass` | `@typeclass`, `@impl`, `@derive`, `summon<T>()`, `derived<T>()`                                            |
 | `@typesugar/contracts` | `requires:`, `ensures:`, `assert:`, `@invariant`                                                           |

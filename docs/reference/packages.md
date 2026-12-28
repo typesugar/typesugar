@@ -323,7 +323,6 @@ npm install @typesugar/reflect
 reflect(); // the /** @reflect */ tag
 typeInfo<T>();
 fieldNames<T>();
-validator<T>();
 ```
 
 **Inspired by:** Zig @typeInfo, Rust proc_macro

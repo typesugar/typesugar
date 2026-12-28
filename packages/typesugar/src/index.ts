@@ -90,8 +90,6 @@ export {
   reflect,
   typeInfo,
   fieldNames,
-  validator,
-  type ValidationResult,
   // Conditional compilation
   cfg,
   cfgAttr,

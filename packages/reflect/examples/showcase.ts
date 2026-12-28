@@ -2,11 +2,11 @@
  * @typesugar/reflect Showcase
  *
  * Self-documenting examples of compile-time reflection: @reflect,
- * typeInfo<T>(), fieldNames<T>(), validator<T>(), and the
+ * typeInfo<T>(), fieldNames<T>(), and the
  * TypeInfo/FieldInfo/MethodInfo metadata structures.
  *
  * NOTE: This showcase requires the typesugar transformer to run.
- * The macros (typeInfo, fieldNames, validator) are compile-time
+ * The macros (typeInfo, fieldNames) are compile-time
  * constructs that get replaced with literal values by the transformer.
  * Running with plain tsx/ts-node will throw runtime errors.
  *
@@ -26,12 +26,10 @@ import {
   reflect,
   typeInfo,
   fieldNames,
-  validator,
   type TypeInfo,
   type FieldInfo,
   type MethodInfo,
   type ParameterInfo,
-  type ValidationResult,
 } from "@typesugar/reflect";
 
 // ============================================================================
@@ -151,54 +149,7 @@ const payloadFields = fieldNames<ApiPayload>();
 assert(payloadFields.length === 3);
 
 // ============================================================================
-// 5. validator<T>() — Generate runtime validators
-// ============================================================================
-
-// validator<T>() generates a function that validates unknown data
-// against the type's structure, returning a ValidationResult.
-
-const validateUser = validator<User>();
-
-// Valid data passes
-const validResult = validateUser({
-  id: 1,
-  name: "Alice",
-  email: "alice@example.com",
-  age: 30,
-});
-assert(validResult.success === true);
-if (validResult.success) {
-  assert(validResult.value.name === "Alice");
-  typeAssert<Equal<typeof validResult.value, User>>();
-}
-
-// Invalid data fails with error messages
-const invalidResult = validateUser({
-  id: "not-a-number",
-  name: 123,
-  email: "alice@example.com",
-});
-assert(invalidResult.success === false);
-if (!invalidResult.success) {
-  assert(invalidResult.errors.length > 0);
-  typeAssert<Extends<typeof invalidResult.errors, string[]>>();
-}
-
-// Non-objects fail immediately
-const nullResult = validateUser(null);
-assert(nullResult.success === false);
-
-const primitiveResult = validateUser(42);
-assert(primitiveResult.success === false);
-
-// ValidationResult is a discriminated union
-typeAssert<Equal<
-  ValidationResult<User>,
-  { success: true; value: User } | { success: false; errors: string[] }
->>();
-
-// ============================================================================
-// 6. METADATA STRUCTURES — TypeInfo, FieldInfo, MethodInfo
+// 5. METADATA STRUCTURES — TypeInfo, FieldInfo, MethodInfo
 // ============================================================================
 
 // The reflection types form a complete metadata model.
@@ -235,7 +186,7 @@ typeAssert<Equal<ParameterInfo, {
 }>>();
 
 // ============================================================================
-// 7. REAL-WORLD EXAMPLE — Generic form generator
+// 6. REAL-WORLD EXAMPLE — Generic form generator
 // ============================================================================
 
 // Reflection enables metaprogramming patterns like form generation,
@@ -266,55 +217,7 @@ assert(fields[0].type === "text");
 assert(fields[0].required === true);
 
 // ============================================================================
-// 8. REAL-WORLD EXAMPLE — API response validation pipeline
-// ============================================================================
-
-// Combine validator with type info for a complete validation pipeline.
-
-interface OrderResponse {
-  orderId: string;
-  total: number;
-  items: number;
-}
-
-const validateOrder = validator<OrderResponse>();
-const orderInfo = typeInfo<OrderResponse>();
-
-function validateApiResponse<T>(
-  data: unknown,
-  validate: (data: unknown) => ValidationResult<T>,
-  info: TypeInfo
-): { valid: boolean; typeName: string; fieldCount: number; data?: T; errors?: string[] } {
-  const result = validate(data);
-  return {
-    valid: result.success,
-    typeName: info.name,
-    fieldCount: info.fields?.length ?? 0,
-    ...(result.success ? { data: result.value } : { errors: result.errors }),
-  };
-}
-
-const goodResponse = validateApiResponse(
-  { orderId: "ORD-123", total: 99.99, items: 3 },
-  validateOrder,
-  orderInfo
-);
-assert(goodResponse.valid === true);
-assert(goodResponse.typeName === "OrderResponse");
-assert(goodResponse.fieldCount === 3);
-assert(goodResponse.data!.orderId === "ORD-123");
-
-const badResponse = validateApiResponse(
-  { orderId: 123, total: "free" },
-  validateOrder,
-  orderInfo
-);
-assert(badResponse.valid === false);
-assert(badResponse.errors !== undefined);
-assert(badResponse.errors!.length > 0);
-
-// ============================================================================
-// 9. REAL-WORLD EXAMPLE — diff two objects using reflection
+// 7. REAL-WORLD EXAMPLE — diff two objects using reflection
 // ============================================================================
 
 function diff<T>(a: T, b: T, info: TypeInfo): Array<{ field: string; from: unknown; to: unknown }> {

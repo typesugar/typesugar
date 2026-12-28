@@ -309,13 +309,6 @@ const defaultExports: ExportedSymbol[] = [
     description: "A type's field names as a value",
   },
   {
-    name: "validator",
-    module: "typesugar",
-    kind: "macro",
-    isReexport: false,
-    description: "Generate a runtime validator for a type",
-  },
-  {
     name: "includeBytes",
     module: "typesugar",
     kind: "macro",

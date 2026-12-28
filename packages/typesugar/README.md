@@ -81,7 +81,7 @@ Auto-generate implementations: Eq, Ord, Clone, Debug, Hash, Default, Json, TypeG
 
 ### Type Reflection (`@typesugar/reflect`)
 
-Compile-time type introspection: `typeInfo<T>()`, `fieldNames<T>()`, `validator<T>()`.
+Compile-time type introspection: `typeInfo<T>()`, `fieldNames<T>()`.
 
 ### Operator Overloading
 
@@ -163,7 +163,7 @@ npx typesugar expand src/file.ts
 
 - Placeholders for the built-in macros: `comptime`, `derive`, `pipe`, `compose`, `flow`,
   `typeclass`, `impl`, `summon`, `summonAll`, `derived`, `extend`, `implicit`,
-  `extension`, `reflect`, `typeInfo`, `fieldNames`, `validator`, `cfg`, `cfgAttr`, `forward`,
+  `extension`, `reflect`, `typeInfo`, `fieldNames`, `cfg`, `cfgAttr`, `forward`,
   `includeStr`, `includeBytes`, `includeJson`, `staticAssert`,
   `compileError`, `compileWarning`, `tailrec`, `hkt`. These are runtime stubs the
   transformer replaces; they are functions, not namespaces.

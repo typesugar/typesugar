@@ -1,6 +1,6 @@
 # Type Reflection
 
-Compile-time type introspection with zero runtime overhead. Examine types, extract metadata, and generate validators and other code from type information — all at compile time.
+Compile-time type introspection with zero runtime overhead. Examine types and extract metadata — all at compile time.
 
 Inspired by Rust's `proc_macro`, Zig's `@typeInfo`, and Java/C# reflection, but without the runtime cost.
 
@@ -11,7 +11,7 @@ npm install @typesugar/reflect
 ```
 
 ```typescript
-import { typeInfo, fieldNames, validator } from "@typesugar/reflect";
+import { typeInfo, fieldNames } from "@typesugar/reflect";
 
 interface User {
   id: number;
@@ -21,9 +21,6 @@ interface User {
 
 const fields = fieldNames<User>();
 // Compiles to: ["id", "name", "email"]
-
-const validateUser = validator<User>();
-// Generates a runtime validator from the type
 ```
 
 ## Features
@@ -90,27 +87,6 @@ const fields = fieldNames<User>();
 The names of the fields `typeInfo<T>().fields` lists: a class's methods and
 an interface's method signatures are not included (a function-valued
 property is).
-
-### validator\<T\>() — Generate Runtime Validator
-
-```typescript
-import { validator, ValidationResult } from "@typesugar/reflect";
-
-interface User {
-  id: number;
-  name: string;
-  active?: boolean;
-}
-
-const validateUser = validator<User>();
-
-const result = validateUser(unknownData);
-if (result.success) {
-  console.log(result.value.name); // Type-safe access
-} else {
-  console.log(result.errors); // ["Invalid type for field 'id': expected number"]
-}
-```
 
 ### @reflect — Enable Reflection Metadata
 
@@ -186,50 +162,19 @@ interface MethodInfo {
 }
 ```
 
-### ValidationResult
-
-```typescript
-type ValidationResult<T> = { success: true; value: T } | { success: false; errors: string[] };
-```
-
 ## API Reference
 
 ### Expression Macros
 
 - `typeInfo<T>()` — Get compile-time type information
 - `fieldNames<T>()` — Get field names as an array
-- `validator<T>()` — Generate a runtime validator function
 
 ### Attribute Macros
 
 - `@reflect` — Enable compile-time reflection metadata generation
 
-## Limitations
-
-### validator\<T\>()
-
-- The generated function returns a `ValidationResult<T>` object — it is **not** a type guard. The
-  result is always truthy; check `result.success`.
-- A `T` made only of primitives and literals (`string | number`, `"a" | "b"`,
-  `boolean | undefined`, an enum) is checked as a whole: `validator<string | number>()`
-  accepts any string or number and fails anything else with
-  `Expected string | number, got object`.
-- For an object type, only the **top level** of `T` is checked. Per field:
-  - `string`, `number`, `boolean`, `bigint`, `symbol` — `typeof` check;
-  - string/number/boolean literal types, literal unions and enums — `===` against each allowed value;
-  - `null` / `undefined` members of a union (e.g. `string | null`) are accepted;
-  - arrays and tuples — `Array.isArray` only (elements are not checked);
-  - methods and function-typed fields — `typeof === "function"`;
-  - nested objects/interfaces — non-null object only (their fields are not checked);
-  - `any` / `unknown` — anything.
-- Fields whose type cannot be checked at runtime (type parameters, intersections, ...) are not
-  validated, and the macro reports a **warning** naming each one.
-- Keys that are not identifiers (e.g. `"first-name"`) are handled.
-- For deep validation (nested objects, array elements, branded types), use
-  [`@typesugar/validate`](/guides/validate) instead.
-
 ## Learn More
 
 - [API Reference](/reference/packages#reflect)
-- [Validation guide](/guides/validate) — richer runtime validation, and `parse` for the schemas of other libraries
+- [Validation guide](/guides/validate) — run-time checks made from a type, and `parse` for the schemas of other libraries
 - [Package README](https://github.com/typesugar/typesugar/tree/main/packages/reflect)

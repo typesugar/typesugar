@@ -7,7 +7,7 @@
  * - Edge cases: empty fields, empty methods in TypeInfo
  */
 import { describe, it, expect } from "vitest";
-import { reflect, typeInfo, fieldNames, validator, type TypeInfo } from "../src/index";
+import { reflect, typeInfo, fieldNames, type TypeInfo } from "../src/index";
 
 describe("runtime stub behavior", () => {
   describe("typeInfo", () => {
@@ -22,14 +22,6 @@ describe("runtime stub behavior", () => {
     it("throws with expected message when called at runtime (macro not expanded)", () => {
       expect(() => fieldNames()).toThrow(
         "fieldNames() must be processed by the typesugar transformer at compile time"
-      );
-    });
-  });
-
-  describe("validator", () => {
-    it("throws with expected message when called at runtime (macro not expanded)", () => {
-      expect(() => validator()).toThrow(
-        "validator() must be processed by the typesugar transformer at compile time"
       );
     });
   });

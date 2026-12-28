@@ -144,7 +144,6 @@ describe("Built-in macros have module field", () => {
       composeMacro,
       typeInfoMacro,
       fieldNamesMacro,
-      validatorMacro,
       summonMacro,
       extendMacro,
     } = await import("@typesugar/macros");
@@ -155,7 +154,6 @@ describe("Built-in macros have module field", () => {
       composeMacro,
       typeInfoMacro,
       fieldNamesMacro,
-      validatorMacro,
       summonMacro,
       extendMacro,
     ]) {

@@ -600,7 +600,6 @@ interface User {
 
 const info = typeInfo<User>(); // inline type metadata object
 const names = fieldNames<User>(); // ["name", "age"]
-const guard = validator<User>(); // runtime type guard function
 ```
 
 ### Tail-Call Optimization (`packages/macros/src/tailrec.ts`)

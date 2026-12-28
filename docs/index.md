@@ -229,7 +229,7 @@ Batteries included for everyday TypeScript:
 
 - **Extension methods** — `(42).clamp(0, 100)`, `"hello".capitalize()`, `[1,2,3].chunk(2)`
 - **Pattern matching** — exhaustive `match()` with discriminated unions, guards, OR patterns, extractors, and a statement form (`match: switch`)
-- **Reflection** — `typeInfo<T>()`, `fieldNames<T>()`, `validator<T>()` at compile time
+- **Reflection** — `typeInfo<T>()`, `fieldNames<T>()` at compile time
 - **Object mapping** — `transformInto()` for zero-cost struct-to-struct conversion
 - **Derive macros** — `@derive(Eq, Ord, Clone, Debug, Hash, Json, Default, TypeGuard)`
 - **Tagged templates** — `sql` with compile-time validation, and your own via tagged-template macros
@@ -424,7 +424,7 @@ comptime(() => 1 + 1); // @ts-no-typesugar  // one line
 | ----------------------------------------------------- | ---------------------------------------------------- |
 | [@typesugar/typeclass](/reference/packages#typeclass) | `@typeclass`, `@impl`, `summon()`                    |
 | [@typesugar/derive](/reference/packages#derive)       | `@derive(Eq, Clone, Debug, Json, ...)`               |
-| [@typesugar/reflect](/reference/packages#reflect)     | `typeInfo<T>()`, `fieldNames<T>()`, `validator<T>()` |
+| [@typesugar/reflect](/reference/packages#reflect)     | `typeInfo<T>()`, `fieldNames<T>()`                   |
 
 ### Type Safety & Contracts
 

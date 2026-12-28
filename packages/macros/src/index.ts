@@ -95,12 +95,10 @@ export {
   reflectAttribute,
   typeInfoMacro,
   fieldNamesMacro,
-  validatorMacro,
   type TypeInfo,
   type FieldInfo,
   type MethodInfo,
   type ParameterInfo,
-  type ValidationResult,
 } from "./reflect.js";
 export {
   typeclassAttribute,
@@ -602,7 +600,6 @@ export {
   reflect,
   typeInfo,
   fieldNames,
-  validator,
   // Conditional compilation
   cfg,
   cfgAttr,

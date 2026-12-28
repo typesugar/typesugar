@@ -22,7 +22,7 @@ This package provides implementations for:
 - **Derivation**: `@derive()`, built-in derives (Eq, Ord, Clone, Debug, Hash, Default, Json, TypeGuard, Show, Semigroup, Monoid), and `derived<TC<T>>()` for types you don't own
 - **Specialization**: always-on compile-time dictionary inlining (no API — `// @no-specialize` to opt out)
 - **Compile-time evaluation**: `comptime()`
-- **Reflection**: `@reflect`, `typeInfo<T>()`, `fieldNames<T>()`, `validator<T>()`
+- **Reflection**: `@reflect`, `typeInfo<T>()`, `fieldNames<T>()`
 - **Operators**: `@op` JSDoc on typeclass methods, `pipe()`, `compose()`
 - **HKT support**: `@hkt`, HKT parameter transformation
 - **Conditional compilation**: `cfg()`, `@cfgAttr`

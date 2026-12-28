@@ -12,12 +12,10 @@ import {
   reflect,
   typeInfo,
   fieldNames,
-  validator,
   type TypeInfo,
   type FieldInfo,
   type MethodInfo,
   type ParameterInfo,
-  type ValidationResult,
 } from "../src/index";
 
 describe("@typesugar/reflect exports", () => {
@@ -35,11 +33,6 @@ describe("@typesugar/reflect exports", () => {
     it("exports fieldNames stub", () => {
       expect(fieldNames).toBeDefined();
       expect(typeof fieldNames).toBe("function");
-    });
-
-    it("exports validator stub", () => {
-      expect(validator).toBeDefined();
-      expect(typeof validator).toBe("function");
     });
   });
 });
@@ -260,32 +253,6 @@ describe("ParameterInfo structure", () => {
   });
 });
 
-describe("ValidationResult type", () => {
-  it("represents success", () => {
-    const result: ValidationResult<{ name: string }> = {
-      success: true,
-      value: { name: "test" },
-    };
-
-    expect(result.success).toBe(true);
-    if (result.success) {
-      expect(result.value.name).toBe("test");
-    }
-  });
-
-  it("represents failure", () => {
-    const result: ValidationResult<unknown> = {
-      success: false,
-      errors: ["Invalid type for field 'id': expected number"],
-    };
-
-    expect(result.success).toBe(false);
-    if (!result.success) {
-      expect(result.errors).toHaveLength(1);
-    }
-  });
-});
-
 describe("fieldNames utility pattern", () => {
   it("extracts field names from TypeInfo", () => {
     const info: TypeInfo = {
@@ -300,37 +267,5 @@ describe("fieldNames utility pattern", () => {
 
     const names = info.fields!.map((f) => f.name);
     expect(names).toEqual(["id", "name", "email"]);
-  });
-});
-
-describe("validator utility pattern", () => {
-  it("validates objects against TypeInfo", () => {
-    const userInfo: TypeInfo = {
-      name: "User",
-      kind: "interface",
-      fields: [
-        { name: "id", type: "number", optional: false, readonly: false },
-        { name: "name", type: "string", optional: false, readonly: false },
-      ],
-    };
-
-    const validate = (obj: Record<string, unknown>, info: TypeInfo): boolean => {
-      for (const field of info.fields ?? []) {
-        if (!field.optional && !(field.name in obj)) {
-          return false;
-        }
-
-        const value = obj[field.name];
-        if (value !== undefined) {
-          if (field.type === "number" && typeof value !== "number") return false;
-          if (field.type === "string" && typeof value !== "string") return false;
-        }
-      }
-      return true;
-    };
-
-    expect(validate({ id: 1, name: "John" }, userInfo)).toBe(true);
-    expect(validate({ id: "1", name: "John" }, userInfo)).toBe(false);
-    expect(validate({ name: "John" }, userInfo)).toBe(false);
   });
 });

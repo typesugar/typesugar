@@ -102,19 +102,6 @@ if (isUser(data)) {
 }
 ```
 
-`validator<T>()` from `typesugar` is a different shape: it returns a result
-object, `{ success: true, value } | { success: false, errors }`, so don't use it
-directly in an `if` (the object is always truthy, so invalid data would pass):
-
-```typescript
-import { validator } from "typesugar";
-
-const r = validator<User>()(data);
-if (r.success) {
-  console.log(r.value.name);
-}
-```
-
 ### With Error Details
 
 ```typescript

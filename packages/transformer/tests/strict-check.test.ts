@@ -45,8 +45,8 @@ describe("--strict: the expanded program's diagnostics", () => {
       const file = path.join(dir, "main.ts");
       fs.writeFileSync(
         file,
-        `import { validator } from "typesugar";
-export const a = validator<{ b: number }>();
+        `import { fieldNames } from "typesugar";
+export const a = fieldNames<{ b: number }>();
 export const bad: string = 1;
 `
       );
@@ -83,8 +83,8 @@ export const bad: string = 1;
         expanded,
       });
       expect(seen).toHaveLength(1);
-      expect(seen[0]).not.toContain("validator<");
-      expect(seen[0]).toContain("Invalid type for field 'b'");
+      expect(seen[0]).not.toContain("fieldNames<");
+      expect(seen[0]).toContain('["b"]');
       expect(diagnostics.map((d) => d.code)).toEqual([]);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });

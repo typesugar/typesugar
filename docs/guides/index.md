@@ -30,7 +30,7 @@ The framework for ad-hoc polymorphism:
 | [Typeclasses](./typeclasses.md)   | Scala 3-style implicit resolution                    |
 | [Derive Macros](./derive.md)      | Auto-generate implementations with `@derive`         |
 | [Specialization](./specialize.md) | Zero-cost typeclass inlining                         |
-| [Reflection](./reflect.md)        | `typeInfo<T>()`, `fieldNames<T>()`, `validator<T>()` |
+| [Reflection](./reflect.md)        | `typeInfo<T>()`, `fieldNames<T>()`                   |
 
 ## Syntax Sugar
 

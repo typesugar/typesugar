@@ -47,7 +47,7 @@ alice.toJson(); // JSON-ready plain object (compiles to: User.Json.toJson(alice)
 | **Type-aware**           | Yes — reads the type checker           | No                      | No           |
 | **Compile-time eval**    | Full JS via `vm` sandbox               | `$comptime` (similar)   | No           |
 | **Tagged templates**     | First-class macro category             | Via expression macros   | No           |
-| **Reflection**           | `typeInfo<T>()`, `validator<T>()`      | No                      | No           |
+| **Reflection**           | `typeInfo<T>()`, `fieldNames<T>()`     | No                      | No           |
 | **Operator overloading** | `+`, `*`, etc. via typeclass instances | No                      | No           |
 | **Safety**               | IO off by default, timeout, loud fails | `$raw` runs unsandboxed | N/A          |
 
@@ -82,7 +82,7 @@ evaluates ~6M simple expressions/sec. See [docs/PERFORMANCE.md](docs/PERFORMANCE
 | ------------------------------------------ | ---------------------------------------------------- |
 | [@typesugar/typeclass](packages/typeclass) | `@typeclass`, `@impl`, `summon()`                    |
 | [@typesugar/derive](packages/derive)       | `@derive(Eq, Clone, Debug, Json, ...)`               |
-| [@typesugar/reflect](packages/reflect)     | `typeInfo<T>()`, `fieldNames<T>()`, `validator<T>()` |
+| [@typesugar/reflect](packages/reflect)     | `typeInfo<T>()`, `fieldNames<T>()`                   |
 
 ### Type Safety & Contracts
 
@@ -197,11 +197,10 @@ that module where it's used.
 ### Type Reflection
 
 ```typescript
-import { typeInfo, fieldNames, validator } from "@typesugar/reflect";
+import { typeInfo, fieldNames } from "@typesugar/reflect";
 
 const fields = fieldNames<User>(); // ["id", "name", "email"]
-const validate = validator<User>(); // Runtime validator from types
-validate(data); // { success: true, value } or { success: false, errors }
+const user = typeInfo<User>(); // { name: "User", kind: "interface", fields: [...], ... }
 ```
 
 ### Extension Methods
