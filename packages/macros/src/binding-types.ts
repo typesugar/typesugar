@@ -165,7 +165,8 @@ export class BindingTypes {
 
   /**
    * The first answer of `find` for a part of `node`, or itself, that the checker's type of `node` rests on.
-   * Of a function that doesn't state its type, `partsOf` says where to look.
+   * Of a function that doesn't state its type, `partsOf` says where to look: by default in all of its body,
+   * as what it returns may be a local variable, made from a bound name.
    */
   private inTypeOf<T extends ts.Node | true>(
     node: ts.Node,
