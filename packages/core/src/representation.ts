@@ -29,10 +29,7 @@ import {
 } from "./representation-probe.js";
 import { typeInTag } from "./tag-type.js";
 import { canonicalSymbol } from "./type-node-scope.js";
-import {
-  forEachTypeWithin,
-  getTypeRewriteForType,
-} from "./type-rewrite-registry.js";
+import { forEachTypeWithin, getTypeRewriteForType } from "./type-rewrite-registry.js";
 
 /** On a constructor of an `@opaque` type: its author's word that it only returns its argument. */
 export const OPAQUE_IDENTITY_TAG = "opaque-identity";

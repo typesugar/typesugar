@@ -1398,11 +1398,7 @@ export enum §Vec { A }
 export const isVec = typeInfo<§Vec>().name === "Vec";
 `,
     ],
-    [
-      "as part of a generated name",
-      false,
-      `${WITH_TYPE_FUNCTION}export type F = BoxF;\n`,
-    ],
+    ["as part of a generated name", false, `${WITH_TYPE_FUNCTION}export type F = BoxF;\n`],
   ])("%s: %s", async (_, isRenamed, main, others = {}) => {
     const marked = Object.entries({ main, ...others }).map(
       ([name, text]) => [path.join(DIR, `${name}.ts`), text] as const
@@ -1435,11 +1431,7 @@ describe("a rename of a type that generated code names", () => {
 
   it.each<[string, string, number | undefined]>([
     ["renames it", "", 4],
-    [
-      "is refused where that package uses a generated name",
-      "export type F = BoxF;\n",
-      undefined,
-    ],
+    ["is refused where that package uses a generated name", "export type F = BoxF;\n", undefined],
   ])("in a package linked into node_modules %s", (_, rest, count) => {
     const main = `import type { Box } from "@ws/shapes";\nexport const c: Box<string> = { value: "" };\n`;
     const files = sources(main);

@@ -44,10 +44,7 @@ import {
   keepWithTags,
   mentions,
 } from "@typesugar/core";
-import {
-  deriveOpaqueInterfaceRewrite,
-  opaqueTagType,
-} from "@typesugar/macros";
+import { deriveOpaqueInterfaceRewrite, opaqueTagType } from "@typesugar/macros";
 import { jsDocTagMacroName } from "./macro-helpers.js";
 
 // ---------------------------------------------------------------------------

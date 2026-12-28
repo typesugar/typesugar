@@ -517,7 +517,6 @@ export {
   opaqueTagType,
 } from "./opaque.js";
 
-
 // --- Diagnostic Suppression Rules ---
 export {
   createExtensionMethodCallRule,
