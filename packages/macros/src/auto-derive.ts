@@ -163,6 +163,7 @@ import {
   isBuiltinObjectSymbol,
   isBuiltinObjectType,
   suggestedInstanceName,
+  withThisInArrows,
 } from "./derived-in-place.js";
 
 /**
@@ -684,6 +685,7 @@ export function tryDeriveViaGeneric(
     const how = { apart: takesApartFor(ref), within };
     const { result, uses, changes } = withFieldUses(derive, how);
     if (result.expression) {
+      result.expression = withThisInArrows(result.expression);
       const again = (): DerivationResult | undefined => {
         const args = [typeclass, typeName, node, concreteType, knownSymbol, within] as const;
         const then = tryDeriveViaGeneric(unheard(ctx), ...args);
@@ -2560,6 +2562,7 @@ export function makePrimitiveChecker(
 // The functions of each instance are written as methods, `show(a: T) { ... }`. TypeScript compares a
 // method's parameters both ways, as those of `Show<T>` itself, but those of a function in a property one
 // way: with those, `class Dog extends Animal` with a derived `Eq` on both would be an error (TS2417).
+// `withThisInArrows` makes arrow functions of those that have the type `this`.
 
 // Show derivation via Generic
 registerBuiltinDerivation("Show", {

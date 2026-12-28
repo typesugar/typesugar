@@ -5,7 +5,7 @@
 
 import * as ts from "typescript";
 import * as path from "path";
-import { isProjectSource } from "@typesugar/core";
+import { collectedFrom, isProjectSource } from "@typesugar/core";
 import { usesDerivedValue } from "@typesugar/macros";
 
 /**
@@ -57,7 +57,7 @@ function importersOf(
 ): Map<ts.SourceFile, Set<ts.SourceFile>> {
   const importers = new Map<ts.SourceFile, Set<ts.SourceFile>>();
   for (const file of files) {
-    for (const specifier of specifiersIn(file)) {
+    for (const specifier of collectedFrom(file).imports ?? []) {
       for (const module of modulesOf(checker, specifier)) {
         const known = importers.get(module);
         if (known) known.add(file);
@@ -66,11 +66,6 @@ function importersOf(
     }
   }
   return importers;
-}
-
-/** The module names in `file`, as the program collected them: that of `import("./a.js")` too. */
-function specifiersIn(file: ts.SourceFile): readonly ts.StringLiteralLike[] {
-  return (file as { imports?: readonly ts.StringLiteralLike[] }).imports ?? [];
 }
 
 function modulesOf(checker: ts.TypeChecker, specifier: ts.Expression): ts.SourceFile[] {
