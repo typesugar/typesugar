@@ -393,6 +393,7 @@ export function nullable<A>(meta: Meta<A>): Meta<A | null> {
 /**
  * Create a Meta for arrays.
  * Maps to SQL ARRAY types.
+ * @impl
  */
 export function arrayMeta<A>(elementMeta: Meta<A>): Meta<A[]> {
   return makeMeta(

@@ -847,6 +847,7 @@ class Kinds { kind<A, R>(a: A, K: Kind<A, R> = implicit()): R { return K.kind(a)
 /** @impl */ function nextAny<A>(): Next<Box<A>, string> { return { next: () => "any" }; }
 function next<A, R>(ctx: unknown, a: A, N: Next<A, R> = implicit()): R { return N.next(a); }
 function nextIn<A, R>(o: { ctx: unknown; a: A }, N: Next<A, R> = implicit()): R { return N.next(o.a); }
+/** @extension */ function nextOf<A, R>(a: A, N: Next<A, R> = implicit()): R { return N.next(a); }
 const box = <A>(a: A) => ({ ctx, a: new Box(a) });
 function kindOf<A, R>(ctx: unknown, a: A[], f: (r: R) => void, K: Kind<Box<A>, R> = implicit()): R { return K.kind(new Box(a[0]!)); }
 /** @impl */ const kindOfNum: Kind<Box<"num">, "num"> = { kind: () => "num" };
@@ -913,6 +914,55 @@ export const used = [kindNum, kindAny, arrFirst, nextNum, nextSum, nextAny, kind
       ),
       "nested(); function nested() { { var xs = []; } xs.push(first(nums)); { xs.push(next(ctx, new Box(xs[0]!))); } return kind(new Box(xs[1]!)); }",
       "byHand(); function byHand() { const xs = []; xs.push(first(nums, arrFirst())); xs.push(next(ctx, new Box(xs[0]!), nextNum)); return kind(new Box(xs[1]!)); }",
+      // What a call in a loop gives is in its own argument at the next turn.
+      ...[
+        "const xs = []; for (const n of nums) { xs.push(n); xs.push(next(ctx, new Box(xs[0]!))); } return kind(new Box(xs[1]!));",
+        "const xs = []; for (const n of nums) { xs.push(n); xs.push(1 + first([next(ctx, new Box(xs[0]!))])); } return kind(new Box(xs[1]!));",
+        "const xs = []; for (const n of nums) { xs.push(n); xs.push(new Box(xs[0]!).nextOf()); } return kind(new Box(xs[1]!));",
+        "let x = null; for (const n of nums) x = x === null ? n : next(ctx, new Box(x)); return x === null ? 'num' : kind(new Box(x));",
+        "let x; do { x = x === undefined ? 1 : next(ctx, new Box(x)); } while (x < 5); return kind(new Box(x));",
+        "const xs = []\nfor (const n of nums) { xs.push(n)\nnext(ctx, new Box(xs[0]!)).toFixed()\nxs.push(next(ctx, new Box(xs[0]!))) }\nreturn kind(new Box(xs[1]!))",
+        // Or something that is read from it.
+        "const xs = []; for (const n of nums) { xs.push(n); xs.push(next(ctx, new Box(xs[0]!)).valueOf()); } return kind(new Box(xs[1]!));",
+        "const xs = []; for (const n of nums) { xs.push(n); xs.push(new Box(next(ctx, new Box(xs[0]!))).v); } return kind(new Box(xs[1]!));",
+        "class Later<A, R> { r: R; constructor(a: A, N: Next<A, R> = implicit()) { this.r = N.next(a); } } const xs = []; for (const n of nums) { xs.push(n); xs.push(new Later(new Box(xs[0]!)).r); } return kind(new Box(xs[1]!));",
+        "let x; x = nums[0]!; for (const n of nums) ({ v: x } = { v: n > 1 ? n : next(ctx, new Box(x)) }); return kind(new Box(x));",
+        "const xs = []; for (const n of nums) { xs.push(n); xs.push(...[next(ctx, new Box(xs[0]!))]); } return kind(new Box(xs[1]!));",
+        ...[
+          "idOf(NEXT).valueOf()",
+          "(n > 1 ? NEXT : NEXT).valueOf()",
+          "(NEXT satisfies unknown).valueOf()",
+          "[NEXT][0]!.valueOf()",
+          "{ v: NEXT }.v.valueOf()",
+          "...(n > 1 ? [NEXT] : [NEXT])",
+        ].map(
+          (value) =>
+            `const idOf = <T>(x: T) => x; const xs = []; for (const n of nums) { xs.push(n); xs.push(${value.replaceAll("NEXT", "next(ctx, new Box(xs[0]!))")}); } return kind(new Box(xs[1]!));`
+        ),
+        // While another value has a variable in it, and says the type itself.
+        "const xs = []; for (const n of nums) { xs.push({ at: xs.length, n }); xs.push({ at: n, n: next(ctx, new Box(xs[0]!.n)) }); } return kind(new Box(xs[1]!.n));",
+        "const xs = []; for (const n of nums) { xs.push({ at: xs.length, n }.n); xs.push(next(ctx, new Box(xs[0]!))); } return kind(new Box(xs[1]!));",
+        "const xs = []; let v; for (const n of nums) { xs.push(n); v = next(ctx, new Box(xs[0]!)); xs.push(v as NonNullable<typeof v>); } return kind(new Box(xs[1]!));",
+        "let x; x = nums[0]!; for (const n of nums) ({ x = next(ctx, new Box(x)) } = n > 1 ? { x: n } : {}); return kind(new Box(x));",
+        "const xs = []; let v; for (const n of nums) { xs.push({ v, n }); v = next(ctx, new Box(xs[0]!.n)); } return v === undefined ? 'num' : kind(new Box(v));",
+        "const xs = [], ys = []; for (const n of nums) { xs.push(Math.max(n, ys.length).valueOf()); ys.push(next(ctx, new Box(xs[0]!))); } return kind(new Box(ys[0]!));",
+        "const xs = []; let v; for (const n of nums) { xs.push({ v: n }.v); xs.push(n + (v ? 1 : 0)); v = next(ctx, new Box(xs[0]!)); } return v === undefined ? 'num' : kind(new Box(v));",
+        // By way of another variable.
+        "const xs = [], ys = []; xs.push(nums[0]!); for (const n of nums) { if (n > 5) break; ys.push({ v: next(ctx, new Box(xs[0]!)) }); xs.push(ys[0]!.v); } return kind(new Box(xs[1]!));",
+        "let a, b = []; a = nums[0]!; for (const n of nums) { b.push(next(ctx, new Box(a))); a = b[0]! + n; b = []; } return kind(new Box(a));",
+        "let level = []; level.push(nums[0]!); while (level.length < 3) { const deeper = []; for (const x of level) deeper.push(x, next(ctx, new Box(x))); level = deeper; } return kind(new Box(level[1]!));",
+        "let x, y; x = nums[0]!; for (const n of nums) { y = next(ctx, new Box(x)); x = y === undefined ? n : y; } return kind(new Box(x));",
+        ...["next(ctx, new Box(xs[0]!))", "Number(next(ctx, new Box(xs[0]!)))"].flatMap((call) =>
+          [
+            "xs.push(ys[0]!);",
+            "for (const y of ys) xs.push(y);",
+            "xs.push(new Box(ys[0]!).v);",
+          ].map(
+            (use) =>
+              `const xs = [], ys = []; xs.push(nums[0]!); for (const n of nums) { if (n > 5) break; ys.push(${call}); ${use} } return kind(new Box(xs[1]!));`
+          )
+        ),
+      ].map((code) => `looped(); function looped() { ${code} }`),
       // `unknown` without `null` and `undefined` is `{}`, and `object` where its `typeof` is.
       ...[
         "const a = first(first([[1]]))!; const b = first([a])!;",
@@ -951,6 +1001,16 @@ export const used = [kindNum, kindAny, arrFirst, nextNum, nextSum, nextAny, kind
       expect(
         errorsOf(`${KINDS}${rest}\nexport const r_ = ${call}; export const r: "num" = r_;`)
       ).toEqual([]);
+    });
+    it("in a loop, where what a call gives does change what it needs", () => {
+      const main = `${KINDS}
+/** @impl */ const kindEither: Kind<Box<number | "num">, "either"> = { kind: () => "either" };
+/** @typeclass */ interface Turn<A, R> { turn(a: A): R }
+/** @impl */ function turnAny<A>(): Turn<Box<A>, "num"> { return { turn: () => "num" }; }
+function turn<A, R>(a: A, T: Turn<A, R> = implicit()): R { return T.turn(a); }
+function looped() { let x; for (const n of nums) x = x === undefined ? n : turn(new Box(x)); return x!; }
+export { turnAny }; export const r: "either" = kind(new Box(looped())); export { kindEither };`;
+      expect(errorsOf(main)).toEqual([]);
     });
     it("an array in a file without such calls", () => {
       const plain = `interface Reader<C, R> { read(from: C): R }

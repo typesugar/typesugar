@@ -144,6 +144,8 @@ export {
   typeclassModuleOf,
   isDeclaredOnlyInDefaultLib,
   packageNameOfSourceFile,
+  packageEntriesOf,
+  packageFolderOf,
   packageVersionOfSourceFile,
   registerProgramHost,
   resolveModuleFileName,
@@ -327,6 +329,7 @@ export {
   isDeriveName,
   typesugarDecoratorName,
   deriveMacroAt,
+  hasDeriveMacro,
   type DecoratorMacro,
 } from "./decorator-macro.js";
 export { isImportUsedByJSDocTag, jsDocTagSpelledNames } from "./jsdoc-tag-imports.js";
