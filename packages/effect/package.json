@@ -72,6 +72,7 @@
     "monads"
   ],
   "dependencies": {
+    "@typesugar/collections": "workspace:*",
     "@typesugar/core": "workspace:*",
     "@typesugar/graph": "workspace:*",
     "@typesugar/std": "workspace:*",

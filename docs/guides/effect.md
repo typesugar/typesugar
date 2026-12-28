@@ -11,7 +11,7 @@ Effect-TS provides structured concurrency, typed errors, and dependency injectio
 - **`layerMake` / `resolveLayer`** — ZIO-style layer composition with clear errors when something's missing
 - **`@compiled`** _(experimental)_ — Eliminate generator overhead in `Effect.gen` at compile time
 - **`specializeSchema`** _(experimental)_ — Compile Effect Schema to direct validation
-- **Typeclass instances** — `+`, `<` and `===` on `BigDecimal`, `Duration` and `DateTime`, and `seq:` over `Option`, `Either`, `Stream` and `STM`
+- **Typeclass instances** — `+`, `<` and `===` on `BigDecimal`, `Duration` and `DateTime`, `seq:` over `Option`, `Either`, `Stream` and `STM`, and `union`, `filterEntries` and others on `HashSet`, `HashMap` and `Chunk`
 
 Effect's abstractions are powerful but have overhead:
 
@@ -527,6 +527,34 @@ Duration.millis(1) === Duration.nanos(1000000n); // true
 
 For code written against `@typesugar/fp`'s typeclasses, `summon<Monad<EffectOptionF>>()`,
 `summon<Functor<ChunkF>>()` and `summon<Foldable<ChunkF>>()` find Effect's `Option` and `Chunk`.
+
+### Collections
+
+The functions of [`@typesugar/collections`](/reference/packages#collections) work on Effect's `HashSet`, `HashMap`
+and `Chunk`. Install that package, and import `@typesugar/effect` for the instances:
+
+```typescript
+import "@typesugar/effect";
+import { filterEntries, head, union } from "@typesugar/collections";
+import { Chunk, HashMap, HashSet } from "effect";
+
+union(HashSet.make(1, 2), HashSet.make(2, 3)); // a HashSet of 1, 2 and 3
+
+const scores = HashMap.make(["ann", 3], ["bob", 5]);
+filterEntries(scores, (name, score) => score > 4); // a HashMap with "bob"
+
+head(Chunk.make(3, 1, 2)); // 3
+```
+
+| Type      | Instances                      |
+| --------- | ------------------------------ |
+| `HashSet` | `SetLike`, `PersistentSetLike` |
+| `HashMap` | `MapLike`, `PersistentMapLike` |
+| `Chunk`   | `Seq`                          |
+
+Elements and keys are compared by Effect's `Equal`, as in Effect's own functions: two `Data.struct({ x: 1 })` are one
+element, two `{ x: 1 }` are two. For one library alone, Effect's `HashSet.union` does the same job. These functions are for
+code that takes any library's collection.
 
 ---
 
