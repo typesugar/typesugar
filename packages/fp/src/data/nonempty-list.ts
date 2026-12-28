@@ -428,6 +428,7 @@ export function sequence<A>(nel: NonEmptyList<Option<A>>): Option<NonEmptyList<A
 
 /**
  * Eq instance for NonEmptyList
+ * @impl
  */
 export function getEq<A>(E: Eq<A>): Eq<NonEmptyList<A>> {
   const listEq = L.getEq(E);
@@ -441,6 +442,7 @@ export function getEq<A>(E: Eq<A>): Eq<NonEmptyList<A>> {
 /**
  * Ord instance for NonEmptyList (lexicographic).
  * Includes comparison methods for operator rewriting via @op JSDoc tags.
+ * @impl
  */
 export function getOrd<A>(O: Ord<A>): Ord<NonEmptyList<A>> {
   const listOrd = L.getOrd(O);
@@ -461,6 +463,7 @@ export function getOrd<A>(O: Ord<A>): Ord<NonEmptyList<A>> {
 
 /**
  * Show instance for NonEmptyList
+ * @impl
  */
 export function getShow<A>(S: Show<A>): Show<NonEmptyList<A>> {
   return {
@@ -472,6 +475,7 @@ withCombineMany(concat, fromTheRight(concat));
 
 /**
  * Semigroup instance for NonEmptyList (concatenation)
+ * @impl
  */
 export function getSemigroup<A>(): Semigroup<NonEmptyList<A>> {
   return {

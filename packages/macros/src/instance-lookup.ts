@@ -164,7 +164,7 @@ function placeIn(
 }
 
 /** `resolved` with what decides between it and others. */
-function placed(
+export function placed(
   ctx: AskingContext,
   tc: TypeclassRef,
   resolved: ScopeInstance,
