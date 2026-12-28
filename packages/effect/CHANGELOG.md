@@ -1,5 +1,217 @@
 # @typesugar/effect
 
+## 0.5.0
+
+### Minor Changes
+
+- e7a6b2b: **The functions of `@typesugar/collections` work on Effect's collections.** Install that package and import `@typesugar/effect`: `union(a, b)`, `filterEntries(m, p)` and `head(xs)` then take a `HashSet`, a `HashMap` and a `Chunk`. Elements and keys are compared by Effect's `Equal`.
+
+  The instances are `effectSetLike`, `effectPersistentSetLike`, `effectMapLike`, `effectPersistentMapLike` and `chunkSeqOf`.
+
+- d14b802: **Effect's data types have instances of std's and fp's typeclasses.** Import `@typesugar/effect`, and std's operators work on them:
+  - `BigDecimal` has `Eq`, `Ord`, `Hash`, `Numeric` and `Fractional`: `price * quantity + shipping`, `total < limit`.
+  - `Duration` has `Eq`, `Ord`, `Hash`, `Semigroup` and `Monoid`, and `DateTime`, `DateTime.Utc` and `DateTime.Zoned` have `Eq`, `Ord` and `Hash`. `===` and `<` compare as Effect's `Equivalence` and `Order` do, so `Duration.millis(1) === Duration.nanos(1000000n)` is true.
+  - `seq:` works over Effect's `Option`, `Either`, `Stream` and `STM`, with the import it needs for `Effect`: `import "@typesugar/effect/syntax/do"`.
+  - `summon<Monad<EffectOptionF>>()`, `summon<MonadError<EffectOptionF, undefined>>()`, `summon<Functor<ChunkF>>()` and `summon<Foldable<ChunkF>>()` find the instances for fp's typeclasses, which were declared for copies of them inside the package.
+
+  The methods of `effectFunctor()`, `effectMonad()`, `chunkFunctor`, `effectOptionMonad` and the other instances have the types they compute, such as `Option<B>`, where they had `Kind<EffectOptionF, B>`. Each can be given for its typeclass, such as `effectOptionMonad` for a `Monad<EffectOptionF>`. A generic function can't read `F` from one, so write it: `double<EffectOptionF>(effectOptionMonad, some)`, or pass `summon<Monad<EffectOptionF>>()`.
+
+  **The oldest supported Effect is 3.11**, where it was 3.0. The instances for `DateTime` need Effect 3.6, and turning a number into a `BigDecimal` needs `BigDecimal.unsafeFromNumber`, from 3.11. With an older Effect, npm stops the install with `ERESOLVE`, and pnpm warns. If it is installed all the same, importing the package fails before 3.6 (`'effect' does not provide an export named 'DateTime'`), and from 3.6 to 3.10 the number conversion throws. Upgrade `effect` to 3.11 or later.
+
+- d14b802: **Removed: `@fused`, `fusePipeline()`, the testing helpers and `effectInstances`.** Effect and your test runner do what the helpers did. `@fused` was experimental, and joined only nested calls such as `Effect.map(Effect.map(x, f), g)`, not `pipe(…)`.
+  - `/** @fused */` and `fusePipeline(x)`: delete the tag, and write `x`. The code does the same.
+  - `effectInstances`, an object of the instances for fp's typeclasses: import the one you need by name, such as `effectMonad`, or let `summon` find it.
+  - `testLayer(Tag, mock)`: `Layer.succeed(Tag, mock)`, or `Layer.mock(Tag, { … })` for part of a service (Effect 3.17).
+  - `combineLayers(a, b)`: `Layer.mergeAll(a, b)`.
+  - `succeedMock(v)`, `failMock(e)` and `dieMock(d)`: `() => Effect.succeed(v)`, `() => Effect.fail(e)` and `() => Effect.die(d)`.
+  - `mockService`, `assertCalled`, `assertNotCalled` and `assertCalledTimes`: your test runner's mocks, such as `vi.fn` and `expect(fn).toHaveBeenCalledWith(…)`.
+
+  `@typesugar/testing` is no longer a dependency of the package.
+
+- 9c3cee9: `layerMake` and `resolveLayer` report a dependency cycle without listing every cycle first, which could take very long for many layers that need each other. EFFECT020 may name another of the cycles than before, or start it at another service.
+
+  `@typesugar/effect/macros`: `GraphResolution` has no `rawGraph` any more. Build one from `graph`: `createDigraph([...graph.keys()], [...graph].flatMap(([service, { dependencies }]) => dependencies.map((dep): [string, string] => [service, dep])))`.
+
+- a823361: **"No instance found" says where one is.** TS9001 now names an instance that the file doesn't import, with the import as a fix: in another file of the project, or in another entry of the typeclass's package, such as `graph/links` for a typeclass of `graph`. In a generic function it says which parameter to add. It says when an `@impl` isn't a tag because it comes after other text on its line, with a fix. Where nothing says the type, as in `new HashSet()`, it asks for the type argument. It no longer suggests `@derive` for a typeclass that can't be derived.
+
+  **More places where `implicit()` would throw are errors:**
+  - TS9016: a default that no call can fill in, such as `{ S = implicit() }`. It is reported where the function is declared, so a library finds it before its users do. Before, each call was an error, and in another package none was.
+  - TS9017: `undefined` passed for such a parameter. This was TS9999.
+  - TS9018: the function used as a value of a type without the parameter, as in `const print: (n: number) => string = log`, for a `log(value, S = implicit())`, or `promise.then(print)`. This passed the check and threw when it was called. The fix is a function that calls it, `(n) => log(n)`, and `typesugar fix` writes it. For an argument, and for a variable or member that can change, it is only offered. A function inside another value is found too, as in `const api: Api = table`, and so is a class with such a constructor, as in `make(HashSet<number>)`. `[1, 2].map(print)`, where `map` passes an index for the instance, says this in place of TypeScript's TS2345.
+
+  **fp's, math's and sql's functions that make an instance are found**, such as `getOptionEq` for an `Eq<Option<number>>`, `moneyOrd` and `Meta.array`. `List`'s have to be passed still: an empty list is `null`, which such an instance can't be for (TS9012).
+
+  **math's `normedNumberArray` and effect's `effectOptionMonadError` are found too.** They had no tag.
+
+- 1efecb3: The older forms that 0.5 warned about are removed (PEP-070). Using one is the error TS9232, which names what to write:
+  - `match(value, { … })`: `match(value).case(…).then(…)`
+  - `let:` and `all:` blocks: `seq:` and `par:`
+  - a macro's decorator where it has a JSDoc tag, such as `@derive(Eq)`: `/** @derive(Eq) */`
+  - `@instance` and `@deriving`: `/** @impl … */` and `/** @derive(…) */`
+  - `@layer`, `@mock`, `@testCases`, `@laws` and `@verifyLaws`: the functions `layer`, `mock`, `testCases` and `laws`
+  - `registerExtension`, `registerExtensions` and `"use extension"`: `/** @extension */`, or nothing for the last
+  - `includeText`: `includeStr`
+  - `@contract`: `import "@typesugar/contracts/syntax"`
+
+  **Before you upgrade**, run `npx typesugar@0.5 fix --code TS9232`. It rewrites most of these. Later versions only rename,
+  turn decorators into tags and delete `"use extension"`. The TS9232 page of the docs lists each form.
+
+  `/** @service */` now needs an import from `@typesugar/effect` in its own file, and `laws`, `layer` and `testCases` need all
+  their arguments. The options `mode`, `onUndecidable` and `strict` of `VerifyOptions`, and the types `VerificationMode` and
+  `UndecidableAction`, are gone: only `@verifyLaws` read them. An instance that a library publishes with an `@instance` tag is found only by its type annotation. The diagnostic suppression rule `MacroDecorator` and the errors TS9402 and TS9403 are gone.
+
+### Patch Changes
+
+- abe0381: The cache of expanded files (`diskCache`, `typesugar run`) notices every change that a file's expansion rested on. It used to give old output after, among others: another value of an environment variable that `comptime` or `cfg()` reads, an edit to the typesugar config, a new file that adds to a global type, a rebuilt macro of a linked package, `pnpm patch`, and an update of a package that only another package imports.
+
+  A file whose macros read the clock or a random number is expanded on every run, because its result can't be compared: `comptime(() => new Date().toISOString())` is now the time of this run. During one run it keeps one value. webpack and Rspack don't keep such a file in their own caches.
+
+  New for macro authors: `ctx.doNotCache("the time")` says the same for a macro that reads such a value with its own code. `ctx.addDependency` is still the way to report a file.
+
+  `docs/PERFORMANCE.md` names the two kinds of change that can't be noticed: what a macro reads with its own code without saying so, and a file in `node_modules` that was edited after the install.
+
+  A `TransformCacheEntry` of `@typesugar/transformer` is now `{ result, record }`: its `contentHash` and `dependencies` are in the record.
+
+- 6e4e51d: Macros ask the type checker fewer questions. The checks of refined types only look at a file that imports, directly or through others, a name that a refined value can come from, instead of at every file that imports a typesugar package. With `checker: "project"`, `typesugar watch` keeps the answers that an edit can't change. Typesugar also parses fewer declaration files then: TypeScript's own, and a package's that can't have an instance, are no longer read for every name and type that a macro looks at.
+
+  With `checker: "project"`, typesugar starts `tsc` with four threads on a machine with more than four cores, unless you set `GOMAXPROCS`.
+
+  An unchecked way into a refined type is reported again in a file that another transformer changed before typesugar, as with two ts-patch plugins.
+
+  For macro authors, `@typesugar/core` has `declaringFiles(symbol)`: the files that declare a symbol. Reading `symbol.declarations` makes `checker: "project"` parse those files, and this doesn't. `receiverMatchesFirstParam` no longer takes a location, its fourth argument until now, and a `MacroRegistry` has a method `hasKind(kind)`.
+
+- dda3410: **`topoSort`, `shortestPath`, `dijkstra` and the other algorithms run on graphs of other libraries.** `import "@typesugar/graph/graphology"` has the instances for [graphology](https://graphology.github.io)'s graphs. For a graph type of your own, write one instance of `GraphLike`; the functions with a `G` at the end of their name aren't needed any more.
+  - **`topoSort(g)` and the other algorithms, except `transitiveClosure` and `reverseGraph`, need typesugar's transformer now, also for this package's own `Graph`.** In a project without it the call still compiles, but its `order` is an `unknown[]`, and it throws when it runs. Set the transformer up, or pass the instances: `topoSort(g, graphLike(), eqString, hashString)`, and for `dijkstra` `weightedGraphLike(), eqString, hashString, monoidNumber, ordNumber`, all but the first from `@typesugar/std`. With `import "typesugar/required";` as a file's first import, a file built without the transformer fails when it is bundled or loaded; a plain `tsc` still passes.
+  - `dijkstraWith` takes a function that gives an edge's weight, and finds how weights of its type add up and compare.
+  - `topoSortG` and `hasCyclesG` reported a cycle that isn't there for some graphs with two edges between the same nodes.
+
+  These calls have to be changed:
+
+  | Before                                              | After                                                                                             |
+  | --------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+  | `dijkstraWith(g, a, b, { monoid, ord, getWeight })` | `dijkstraWith(g, a, b, getWeight)`, with `/** @impl */` on the `Monoid` and the `Ord` of the type |
+  | `dijkstraWithG(g, a, b, GL, …)`                     | `dijkstra(g, a, b)`                                                                               |
+  | `reachable(g, a)` where a `Set` is needed           | `new Set(reachable(g, a))`. It gives a `HashSet`, which has `has`, `size` and iteration too       |
+  | `graphLike`, `weightedGraphLike`                    | `graphLike()`, `weightedGraphLike()`                                                              |
+  | `graphs.map(topoSort)`                              | `graphs.map((g) => topoSort(g))`: a function needs a call to get its instances                    |
+
+  The type `PathCostConfig` is gone. A `Monoid` or `Ord` for numbers that isn't the usual one (multiply, take the highest) is passed by hand after the other instances: `dijkstraWith(g, a, b, getWeight, graphLike(), eqString, hashString, product, highest)`.
+
+  `dijkstraWith` and `dijkstraWithG` throw for an edge whose weight lowers a path's cost, even if the search doesn't reach that edge, as `dijkstra` does.
+
+  An instance of `GraphLike` that you wrote has to be changed:
+
+  | Before                                                     | After                                                                                                        |
+  | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+  | `successors(g, node)`                                      | `successors(g)`, which gives a function of the node. It is called once per search, so it can build an index. |
+  | `edgeSource(edge)`, `edgeTarget(edge)`, `edgeWeight(edge)` | `edgeSource(g, edge)`, `edgeTarget(g, edge)`, `edgeWeight(g, edge)`                                          |
+
+  Deprecated, and gone in 0.7.0: `topoSortG`, `hasCyclesG`, `bfsG`, `dfsG`, `reachableG`, `hasPathG`, `shortestPathG`, `dijkstraWithG`, `sccG` (write the name without the `G`, `dijkstra` and `stronglyConnectedComponents`) and `numberMonoid` (write `monoidNumber` from `@typesugar/std`).
+
+- b560516: **`Kind<OptionF, number>` is an `Option<number>`.** TypeScript works `Kind<F, A>` out once it knows `F`, where it was a marker that no value fitted. So fp's instances are what they say: `optionMonad` is a `Monad<OptionF>`, and can be given to a function that asks for one, also with plain `tsc`:
+
+  ```typescript
+  function double<F>(F: Functor<F>, fa: Kind<F, number>): Kind<F, number> {
+    return F.map(fa, (x) => x * 2);
+  }
+
+  const n: Option<number> = double(optionMonad, Some(21)); // TS2345 before
+  ```
+
+  - **A typeclass of your own that others extend** should extend `HigherKinded<F>`, from `@typesugar/type-system`: `interface Functor<F> extends HigherKinded<F>`. TypeScript then finds `F` when a function that asks for your `Functor<F>` is given an instance of a typeclass that extends it.
+  - **`composeFunctor` returns a `Functor<ComposeF<F, G>>`,** which takes real values: `composeFunctor(arrayFunctor, optionFunctor)` maps over an `Option<number>[]`. It was a `Functor<[F, G]>`, which took none.
+  - **An instance that you annotate keeps its annotation in the published `.d.ts`:** `export const boxFunctor: Functor<BoxF> = …` is a `Functor<BoxF>` there too. It was written out as an object type, which a function that asks for a `Functor<F>` couldn't find `F` from.
+  - **`Apply<F, A>` is gone from `@typesugar/type-system` and `@typesugar/fp/hkt`.** It computed what `Kind` left as a marker. Write `Kind<F, A>`.
+  - **`ApplicativeOf<F>` and `MonadOf<F>` are gone from `@typesugar/fp/instances`.** Write `Applicative<F>` and `Monad<F>`.
+  - **`__kind__` is no longer a member of an applied type.** Code that read `Kind<OptionF, number>["__kind__"]` has to name the type itself.
+
+- 93ecfd1: A macro used where it isn't expanded is an error, TS9236: `const now = comptime`, `parse(is<User>, data)`, `{ is }`, `const { is } = T`, a call through two namespaces (`P.T.comptime(…)`) and a template's tag through one (`` T.regex`…` ``). These compiled, and threw or did nothing when the program ran. Write the call instead, `parse(is<User>(), data)`. For another name rename the import, and to offer a macro from a file of your own write `export { is } from "@typesugar/validate"`. Macros whose function does its job at run time too, such as `pipe`, can still be passed on.
+
+  New for macro authors: `mustExpand: true` says that a macro's function throws, does nothing, or does only a part of the job when it runs. Without it nothing changes for your macro.
+
+  A decorator through a namespace works where a constant holds the namespace (`const N = T`), and `@T.derive(Eq)` also where another file passes it on, with `export * as T from "typesugar"`. They did nothing.
+
+  A function that a file exports under a macro's name (`export { parse as is } from "@typesugar/validate"`) is no longer taken for that macro.
+
+  `extend(x).m()` where `x` may be missing and has an `m` itself says to write `x?.m()`, or `m(x)` for a function `m`. It said that no extension `m` takes the value, also where one does.
+
+  A method that a type only has by a pattern of names (``{ [k: `on${string}`]: () => void }``) counts as the value's own where an extension of that name is imported and typesugar can't be sure of the value's type.
+
+- af4d59a: 75 constant instances have an `@impl` tag, in the source and in the published `.d.ts`: std's 71 (`eqNumber`, `ordDate`, `flatMapArray` and so on) and effect's `chunkFunctor`, `chunkFoldable`, `effectOptionFunctor` and `effectOptionMonad`. They are found as before.
+
+  For 20 of them, `typesugar expand` and the editor now say that a call that passes one isn't specialized (TS9602), as they do for `eqNumber` and std's others: effect's four, and in std `boundedNumber`, `boundedBigInt`, `boundedBoolean`, `boundedString`, `enumNumber`, `enumBoolean`, `enumString`, `floatingNumber`, and the `flatMap*` and `parCombine*` instances for `Array`, `Promise`, `Iterable` and `AsyncIterable`. The code is the same.
+
+  `flatMapEffect` and `parCombineEffect` are declared for `EffectF`: `/** @impl FlatMap<EffectF> */ … : FlatMap<EffectF>`. `seq:` and `par:` over an `Effect` give the same code. This only matters to a project with a do-notation instance of its own for `Effect`:
+  - One tagged `FlatMap<Effect>` in an imported module is now used, where it was reported as ambiguous with `flatMapEffect`.
+  - One tagged `FlatMap<EffectF>` is now used if it is in the file itself, and is ambiguous if it is imported. Tag yours `FlatMap<Effect>`: the exact name wins.
+  - The same goes for `ParCombine`: tag yours `ParCombine<Effect>`.
+
+  The exported type `_EffectTag` is deprecated: an imported `const mine: FlatMap<_EffectTag>`, which lost to `flatMapEffect`, is now ambiguous with it, and `summon<FlatMap<_EffectTag>>()` is now TS9001, so write `EffectF` instead.
+
+- Updated dependencies [abe0381]
+- Updated dependencies [24501d1]
+- Updated dependencies [09dfd19]
+- Updated dependencies [71fb846]
+- Updated dependencies [19fb012]
+- Updated dependencies [044ed5c]
+- Updated dependencies [643ed99]
+- Updated dependencies [34976a2]
+- Updated dependencies [660dbac]
+- Updated dependencies [296e9d4]
+- Updated dependencies [1709379]
+- Updated dependencies [716f13c]
+- Updated dependencies [b6373a1]
+- Updated dependencies [3d59791]
+- Updated dependencies [0d73ec4]
+- Updated dependencies [8663db1]
+- Updated dependencies [7a99794]
+- Updated dependencies [4ecb6ed]
+- Updated dependencies [5f68c3a]
+- Updated dependencies [7038d55]
+- Updated dependencies [6e4e51d]
+- Updated dependencies [5258306]
+- Updated dependencies [5648e7a]
+- Updated dependencies [dda3410]
+- Updated dependencies [396ed76]
+- Updated dependencies [58290bb]
+- Updated dependencies [51a402e]
+- Updated dependencies [ed0eab2]
+- Updated dependencies [b560516]
+- Updated dependencies [93ecfd1]
+- Updated dependencies [f34af40]
+- Updated dependencies [f203f40]
+- Updated dependencies [a823361]
+- Updated dependencies [25c9044]
+- Updated dependencies [0ec06cf]
+- Updated dependencies [480a070]
+- Updated dependencies [916080b]
+- Updated dependencies [1efecb3]
+- Updated dependencies [e5761c2]
+- Updated dependencies [c4cedd3]
+- Updated dependencies [0adc945]
+- Updated dependencies [ab0188c]
+- Updated dependencies [df37fd6]
+- Updated dependencies [94b44fd]
+- Updated dependencies [077a996]
+- Updated dependencies [8e7c413]
+- Updated dependencies [ba35b8b]
+- Updated dependencies [d6bb5ef]
+- Updated dependencies [db1e227]
+- Updated dependencies [38e448b]
+- Updated dependencies [be44101]
+- Updated dependencies [af4d59a]
+- Updated dependencies [7c321b9]
+- Updated dependencies [210ad31]
+- Updated dependencies [ab9df75]
+- Updated dependencies [d936116]
+- Updated dependencies [4660256]
+- Updated dependencies [753858b]
+  - @typesugar/core@0.6.0
+  - @typesugar/collections@0.4.0
+  - @typesugar/std@0.6.0
+  - @typesugar/type-system@0.4.0
+  - @typesugar/graph@0.4.0
+
 ## 0.4.0
 
 ### Minor Changes

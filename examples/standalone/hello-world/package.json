@@ -13,14 +13,14 @@
     "prepare": "ts-patch install -s"
   },
   "dependencies": {
-    "typesugar": "^0.5.0",
-    "@typesugar/std": "^0.5.0"
+    "typesugar": "^0.6.0",
+    "@typesugar/std": "^0.6.0"
   },
   "devDependencies": {
-    "@typesugar/transformer": "^0.5.0",
+    "@typesugar/transformer": "^0.6.0",
     "ts-patch": "^3.3.0",
     "typescript": "^6.0.3",
-    "unplugin-typesugar": "^0.5.0",
+    "unplugin-typesugar": "^0.6.0",
     "vite": "^5.4.0"
   }
 }

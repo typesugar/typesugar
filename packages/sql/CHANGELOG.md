@@ -1,5 +1,206 @@
 # @typesugar/sql
 
+## 0.4.0
+
+### Minor Changes
+
+- a823361: **"No instance found" says where one is.** TS9001 now names an instance that the file doesn't import, with the import as a fix: in another file of the project, or in another entry of the typeclass's package, such as `graph/links` for a typeclass of `graph`. In a generic function it says which parameter to add. It says when an `@impl` isn't a tag because it comes after other text on its line, with a fix. Where nothing says the type, as in `new HashSet()`, it asks for the type argument. It no longer suggests `@derive` for a typeclass that can't be derived.
+
+  **More places where `implicit()` would throw are errors:**
+  - TS9016: a default that no call can fill in, such as `{ S = implicit() }`. It is reported where the function is declared, so a library finds it before its users do. Before, each call was an error, and in another package none was.
+  - TS9017: `undefined` passed for such a parameter. This was TS9999.
+  - TS9018: the function used as a value of a type without the parameter, as in `const print: (n: number) => string = log`, for a `log(value, S = implicit())`, or `promise.then(print)`. This passed the check and threw when it was called. The fix is a function that calls it, `(n) => log(n)`, and `typesugar fix` writes it. For an argument, and for a variable or member that can change, it is only offered. A function inside another value is found too, as in `const api: Api = table`, and so is a class with such a constructor, as in `make(HashSet<number>)`. `[1, 2].map(print)`, where `map` passes an index for the instance, says this in place of TypeScript's TS2345.
+
+  **fp's, math's and sql's functions that make an instance are found**, such as `getOptionEq` for an `Eq<Option<number>>`, `moneyOrd` and `Meta.array`. `List`'s have to be passed still: an empty list is `null`, which such an instance can't be for (TS9012).
+
+  **math's `normedNumberArray` and effect's `effectOptionMonadError` are found too.** They had no tag.
+
+- 5326bcb: **Breaking: `@derive(Read, Write, Codec)` writes `User.Read`, `User.Write` and `User.Codec`.** They were `ReadUser`, `WriteUser` and `CodecUser`, which `typesugar check` and the editor reported as unknown names.
+
+  | Before                                 | Write instead                                               |
+  | -------------------------------------- | ----------------------------------------------------------- |
+  | `ReadUser`, `WriteUser`, `CodecUser`   | `User.Read`, `User.Write`, `User.Codec`                     |
+  | `import { ReadUser } from "./user.js"` | `import { User } from "./user.js"`                          |
+  | `@derive(Meta)` and `UserMeta`         | Import `Codec`, and write `@derive(Codec)` and `User.Codec` |
+
+  `@derive(Codec)` alone wrote all three, and now writes only `User.Codec`. Derive `Read` and `Write` too if you use them.
+
+  **`summon<Read<User>>()` and `= implicit()` find them.** It was TS9001.
+
+  **A field can have any type with an instance**: with an `/** @impl */` `Get<Money>` in scope, `@derive(Read)` takes a `price: Money`, a `Money | null` and a `Money[]`. It was "unsupported type". A `Meta<Money>` serves where there is no `Get` or `Put`.
+
+  **An instance of your own for a field that worked before is used now.** With a tagged `Get<string>` in the file, each `string` field goes through it.
+
+  `Write`'s `write` is a method in its type now, `write(value: A)`, so that a class that derives it can extend one that does. An object with `write: (value) => …` is still a `Write`. As with std's typeclasses, a `Write<User>` now passes for a `Write` of a type with fewer fields. In a function of your own such as `save<A>(write: Write<A>, value: A)`, write `value: NoInfer<A>`, or a value that lacks a field is no longer an error; `valuesTyped` and `valuesManyTyped` do.
+
+  These are refused now (TS9106):
+  - A generic type, also if its type parameters have defaults. Declare the instance for one use of it, with `derived` from `typesugar`: `/** @impl */ export const readPage: Read<Page<string>> = derived<Read<Page<string>>>();`.
+  - A type with a `#private` member, a symbol as a key, or an index signature. The row that was read lacked them.
+
+  **`@typesugar/sql/macros` no longer exports the derive macros** or their helpers. The derivations are registered by the import, as before.
+
+- 89eabbf: With the transformer, `Transactor` and `ConnectionIO.fromQueryable` find the instance themselves. Import the driver's or the query builder's entry, and pass only the pool, the client or the query:
+
+  ```typescript
+  import pg from "pg";
+  import { ConnectionIO, Transactor } from "@typesugar/sql";
+  import "@typesugar/sql/pg";
+  import "@typesugar/sql/kysely";
+
+  const xa = Transactor.fromPool(new pg.Pool());
+  const users = await xa.run(
+    ConnectionIO.fromQueryable(db.selectFrom("users").selectAll().compile())
+  );
+  ```
+
+  The instances are also for a class of your own that extends the driver's, and for a client from `PGlite.create()`.
+
+  A forgotten import is an error when you build (TS9001), and so is a pool passed to `fromConnection`. An instance passed by hand still works, and is how a project without the transformer uses sql.
+
+- b2e35ab: `Transactor` runs on your driver's own pool or client, so there is no adapter to write:
+
+  ```typescript
+  import pg from "pg";
+  import { Transactor } from "@typesugar/sql";
+  import { pgPool } from "@typesugar/sql/pg";
+
+  const xa = Transactor.fromPool(new pg.Pool(), pgPool());
+  ```
+
+  There is an entry for each of `pg`, `mysql2`, `better-sqlite3`, `node:sqlite` (Node 22.16 or later) and PGlite. Each gives an instance of the new typeclasses `Connection<C>` (one connection) and `ConnectionPool<P>`, and with it the database's dialect. For another driver, [write the instance](https://github.com/typesugar/typesugar/blob/main/docs/guides/sql.md#another-driver-or-a-test-double): a dialect and one function that runs a statement.
+
+  On a client passed this way, and unlike before:
+  - Programs on one connection run one after the other. Started at once, two transactions used to share one: the second failed with "cannot start a transaction within a transaction", and a failing one could undo what another program had written.
+  - A pool's connection whose `ROLLBACK` failed is closed, not lent again. On a single connection, the next program starts by rolling back what was left.
+  - A nested `transact()` always undoes only its own work.
+  - `transact` fails if Postgres has undone the transaction. It does that after any error, also one that the program handled, and its `COMMIT` then reports success. To go on after an error, put `transact()` around the statement that may fail.
+
+  `Get.buffer` and `Meta.buffer` also read a `Uint8Array`, which is what `node:sqlite` and PGlite give for bytes. They gave `null`.
+
+  Deprecated, gone in typesugar 0.7.0: `DbConnection`, `DbConnectionPool`, `TransactorOptions` and `new Transactor(acquire, release)`. They work as before until then. Pass the driver's pool and its instance instead.
+
+- 255a2d9: **Breaking: the second API for column types and the `Simple*` API are gone.** They were older copies of `Get`, `Put`, `Meta`, `ConnectionIO` and `Transactor`.
+
+  | Gone                                                                                                     | Write instead                                                              |
+  | -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+  | `stringMeta`, `numberMeta`, `intMeta`, `bigintMeta`, `booleanMeta`                                       | `Meta.string`, `Meta.number`, `Meta.int`, `Meta.bigint`, `Meta.boolean`    |
+  | `dateMeta`, `dateOnlyMeta`, `uuidMeta`, `jsonMeta`, `bufferMeta`                                         | `Meta.date`, `Meta.dateOnly`, `Meta.uuid`, `Meta.json`, `Meta.buffer`      |
+  | `nullable(m)`, `optional(m)`, `arrayMeta(m)`                                                             | `Meta.nullable(m)`, `Meta.optional(m)`, `Meta.array(m)`                    |
+  | `makeGet`, `makePut`, `makeMeta`                                                                         | `Get.make`, `Put.make`, `Meta.make`, with the same arguments               |
+  | `LegacyGet`, `LegacyPut`, `LegacyMeta`, `LegacyRead`, `LegacyWrite`, `LegacySqlRow`, `LegacySqlTypeName` | The same types without `Legacy`                                            |
+  | `SimpleConnectionIO.query(q)`, `.query(q, decode)`                                                       | `ConnectionIO.queryMany(q)`, `ConnectionIO.queryMany(q, { read: decode })` |
+  | `SimpleConnectionIO.update(u)`                                                                           | `ConnectionIO.execute(u)`                                                  |
+  | `SimpleConnectionIO.pure(a)`, `.map(io, f)`, `.flatMap(io, f)`                                           | `ConnectionIO.pure(a)`, `io.map(f)`, `io.flatMap(f)`                       |
+  | `new SimpleTransactor(connection)`, `SimpleDbConnection`                                                 | `Transactor.fromConnection(client)`, with the driver's entry               |
+
+  What replaces them differs in these ways:
+  - `Meta.boolean` reads MySQL's `BIT(1)` and the string `"0"`.
+  - `Meta.buffer` reads a `Uint8Array`.
+  - `Meta.json` gives a string that isn't JSON text as it is. `jsonMeta` gave `null`.
+  - `Meta.dateOnly` writes the day of a `Date` at local midnight, as `pg` gives it. `dateOnlyMeta` wrote the day before in time zones ahead of UTC.
+  - `Meta.nullable(m).unsafeGet(null)` is `null`. `nullable(m).unsafeGet(null)` threw.
+  - `Meta.nullable(m).put(undefined)` is `null` for every type. `nullable(m).put(undefined)` threw, or gave `NaN` or `undefined`.
+  - `ConnectionIO.queryMany` leaves out a row that decodes to `null`. `SimpleConnectionIO.query` kept it.
+
+  **`summon` and `= implicit()` find `Get`, `Put` and `Meta` for `string`, `number`, `bigint`, `boolean`, `Date` and `Buffer`, and for arrays of these**: `summon<Get<Date>>()` is `Get.date`, and `summon<Get<Date[]>>()` is `Get.array(Get.date)`. It was TS9001. `Read.unit` and `Write.unit` are found for `void`. In three cases you have to help:
+  - `int`, `dateOnly`, `uuid` and `json` are never chosen for you. Pass the one you want: `Read.column("age", Get.int)`.
+  - Your own instance for one of these six types is only used in the file that declares it. In another file that imports `Get`, `Put` or `Meta`, pass it by hand: after `import "./mine.js"` alone, sql's is used without a message.
+  - For a `Buffer` value, say `Buffer` at the call. `Buffer.from` and `readFileSync` give a `Buffer<ArrayBuffer>`, which TypeScript treats as another type. With `function bind<A>(value: A, put: Put<A> = implicit())`, write `bind<Buffer>(bytes)`.
+
+  **A `Meta` is now a `Get` and a `Put`, and a `Codec` is a `Read` and a `Write`**, for TypeScript too, so `Read.column("name", Meta.string)` compiles.
+
+  **`Get`, `Put`, `Meta`, `Read`, `Write` and `Codec` have no `_tag` any more**: nothing read it. If you write an instance as an object, delete its line, such as `_tag: "Get",`. To tell a `Get` from a `Meta`, test for `"put" in x`.
+
+- e12c572: Queries built with Kysely or Drizzle run in a `ConnectionIO` program, on its connection and in its transaction, without an adapter:
+
+  ```typescript
+  import { kyselyQuery } from "@typesugar/sql/kysely";
+
+  ConnectionIO.fromQueryable(db.selectFrom("users").selectAll().compile(), kyselyQuery());
+  ```
+
+  For Drizzle, pass `query.toSQL()` and `drizzleQuery` from `@typesugar/sql/drizzle`. [The guide](https://github.com/typesugar/typesugar/blob/main/docs/guides/sql.md#queryable-queries-from-other-libraries) says what differs from running the query with the library itself.
+
+  An instance of `Queryable` now gives the SQL, `toSql(query): { sql, params }`, and the `Transactor` runs it. Deprecated, gone in typesugar 0.7.0: `QueryableCompanion.make(execute)`, whose instance ran the query itself. It works as before until then, with three changes to types:
+  - A `Queryable` written as an object, without `make`, needs `toSql` now.
+  - `Queryable<Q>` no longer has `execute`, so `instance.execute(query, conn)` doesn't compile on a value annotated with that type. Leave the annotation out, or run the query with `ConnectionIO.fromQueryable`.
+  - `ConnectionIO.fromQueryable` gives `ConnectionIO<SqlRow[]>` unless you name another type; it was `ConnectionIO<unknown>`. It still is for an instance from `make`, if that isn't annotated as `Queryable<Q>`.
+
+### Patch Changes
+
+- Updated dependencies [abe0381]
+- Updated dependencies [24501d1]
+- Updated dependencies [09dfd19]
+- Updated dependencies [71fb846]
+- Updated dependencies [044ed5c]
+- Updated dependencies [643ed99]
+- Updated dependencies [34976a2]
+- Updated dependencies [832779e]
+- Updated dependencies [660dbac]
+- Updated dependencies [296e9d4]
+- Updated dependencies [1709379]
+- Updated dependencies [43bbf0d]
+- Updated dependencies [716f13c]
+- Updated dependencies [7a99794]
+- Updated dependencies [7a99794]
+- Updated dependencies [b6373a1]
+- Updated dependencies [3d59791]
+- Updated dependencies [0d73ec4]
+- Updated dependencies [8663db1]
+- Updated dependencies [7a99794]
+- Updated dependencies [4ecb6ed]
+- Updated dependencies [5f68c3a]
+- Updated dependencies [7038d55]
+- Updated dependencies [6e4e51d]
+- Updated dependencies [5258306]
+- Updated dependencies [5648e7a]
+- Updated dependencies [60f5ab2]
+- Updated dependencies [827cc28]
+- Updated dependencies [396ed76]
+- Updated dependencies [58290bb]
+- Updated dependencies [51a402e]
+- Updated dependencies [3ec1d3f]
+- Updated dependencies [ed0eab2]
+- Updated dependencies [8017aff]
+- Updated dependencies [8dd3279]
+- Updated dependencies [b560516]
+- Updated dependencies [93ecfd1]
+- Updated dependencies [8bc6964]
+- Updated dependencies [c5d59a0]
+- Updated dependencies [f203f40]
+- Updated dependencies [a823361]
+- Updated dependencies [ba35b8b]
+- Updated dependencies [0ec06cf]
+- Updated dependencies [480a070]
+- Updated dependencies [916080b]
+- Updated dependencies [1efecb3]
+- Updated dependencies [e5761c2]
+- Updated dependencies [c4cedd3]
+- Updated dependencies [8b0ab20]
+- Updated dependencies [7a99794]
+- Updated dependencies [0adc945]
+- Updated dependencies [ab0188c]
+- Updated dependencies [df37fd6]
+- Updated dependencies [94b44fd]
+- Updated dependencies [077a996]
+- Updated dependencies [d6bb5ef]
+- Updated dependencies [adb476f]
+- Updated dependencies [db1e227]
+- Updated dependencies [38e448b]
+- Updated dependencies [76c64d3]
+- Updated dependencies [7a99794]
+- Updated dependencies [be44101]
+- Updated dependencies [7c321b9]
+- Updated dependencies [210ad31]
+- Updated dependencies [768654d]
+- Updated dependencies [6de3d71]
+- Updated dependencies [ab9df75]
+- Updated dependencies [d936116]
+- Updated dependencies [4660256]
+- Updated dependencies [753858b]
+  - @typesugar/core@0.6.0
+  - @typesugar/macros@0.6.0
+
 ## 0.3.0
 
 ### Minor Changes

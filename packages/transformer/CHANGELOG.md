@@ -1,5 +1,542 @@
 # @typesugar/transformer
 
+## 0.6.0
+
+### Minor Changes
+
+- abe0381: The cache of expanded files (`diskCache`, `typesugar run`) notices every change that a file's expansion rested on. It used to give old output after, among others: another value of an environment variable that `comptime` or `cfg()` reads, an edit to the typesugar config, a new file that adds to a global type, a rebuilt macro of a linked package, `pnpm patch`, and an update of a package that only another package imports.
+
+  A file whose macros read the clock or a random number is expanded on every run, because its result can't be compared: `comptime(() => new Date().toISOString())` is now the time of this run. During one run it keeps one value. webpack and Rspack don't keep such a file in their own caches.
+
+  New for macro authors: `ctx.doNotCache("the time")` says the same for a macro that reads such a value with its own code. `ctx.addDependency` is still the way to report a file.
+
+  `docs/PERFORMANCE.md` names the two kinds of change that can't be noticed: what a macro reads with its own code without saying so, and a file in `node_modules` that was edited after the install.
+
+  A `TransformCacheEntry` of `@typesugar/transformer` is now `{ result, record }`: its `contentHash` and `dependencies` are in the record.
+
+- 09dfd19: In a project on TypeScript 7.1 or later, the project's own TypeScript checks the expanded code and writes the JavaScript and `.d.ts` files, for `typesugar check`, `build` and `watch`, for `emitDeclarations()`, and for the bundler plugin's `strict` check. Macros still run on typesugar's TypeScript 6.
+
+  There, these always make the check that `--check=expanded` makes: errors that only the source as written has are no longer hidden by rules, and errors in the expansion that the default check missed are reported. Projects on TypeScript 6 or 7.0 are checked as before. A file with no macro can now use syntax TypeScript 6 doesn't know, such as `import source`.
+
+  The expanded check also reports an import that leads nowhere when a macro removed the import from its output.
+
+- 71fb846: Shorter and clearer output, for people and coding agents:
+  - `typesugar expand` prints the statements the macros changed or added, each with its lines in the source. `--full` prints the whole file, as it did before. `--diff` compares the two texts formatted alike, so it no longer lists every re-indented line. `formatExpansions` gives the same diff.
+  - When `@derive(Eq)` fails on a `Set`, `Map` or `Record` field, TS9106 gives the declarations to write, such as `/** @impl */ export const eqSetString: Eq<Set<string>> = eqSet(eqString);`. Its help and its fix also reach the contents of an array and a field that can be missing (`at?: Date[]`).
+  - A resolution trace lists only the fields that failed.
+  - An `@impl` for a type of a library, such as `Eq<Set<string>>`, no longer warns that it has no companion, and a call outside any function that makes an instance (`eqSet(eqString)`) no longer warns that it isn't specialized (TS9602).
+  - `expand` and `run` print an error's line and column instead of its offset.
+  - The `AGENTS.md` section that `typesugar init` writes is half as long, and says that `===` on a derived type needs `import "@typesugar/std/syntax/eq/ops"`. Run `npx typesugar init` again to update yours.
+
+- 296e9d4: A call that passes a known instance is now specialized whatever statements the function has: loops, `try`, `throw`, `let`, `switch` and any number of `return`s. Before, TS9602 said that it was skipped, "loop" or "try/catch".
+
+  ```typescript
+  function find<A>(items: A[], target: A, E: Eq<A>): A | undefined {
+    for (const item of items) if (E.equals(item, target)) return item;
+    return undefined;
+  }
+  find(ids, 7, eqId); // the copy compares with `item === target`
+  ```
+
+  - An instance's code keeps the type that the call had (`let r = { kind: "none" } as Shape`), so `typesugar check --check=expanded` accepts the copy. It failed for a `const` before.
+  - An `enum` declared in the function no longer takes the place of one with the same name that an instance's method uses.
+  - When the function passes the instance on to another one or stores it, TS9602 says "the body needs the instance itself, or calls a method whose code can't take its place".
+  - `getInlineFailureHelp` is no longer exported from `@typesugar/macros`: its advice was to avoid loops and the like.
+
+- 1709379: **An instance gives a call its types.** With a `GraphLike<Links, number, Link>`, `nodeList(links)` is a `number[]`. It was an `unknown[]`, because TypeScript worked out the types before the instance was added. A second instance that depends on the first is found too, and so is the type of a callback's parameter: `(e) => e.hours`.
+
+  This changes some errors. For `= implicit()` with a typeclass of several types:
+  - An argument of another type than the only instance has is TS9014, which names both types. It was TS9001, "No instance found".
+  - A result that is used as another type is TypeScript's error. It was TS9001 or none.
+  - A default (`<S, A = string>`) no longer keeps an instance for another type from being used.
+
+  TS9015 warns where typesugar can't do it, because another variable has the instance's name there, for one.
+
+- 716f13c: **A derive uses the instance in scope for a field that is a primitive, a literal, an enum, a brand, an array or a tuple.** With an `/** @impl */` `Eq<string>` that ignores case, `@derive(Eq)` on `{ name: string }` ignores case too, and so do the elements of a `string[]`. It used to write `a.name === b.name`, whatever was in scope. This goes for every typeclass:
+  - **With a `Json<string>` of your own, a derived `Json` writes other JSON than before.** What an earlier version stored may not be read back.
+  - The warning TS9054 names each type whose code changes. It goes in a later release, so don't skip this one when you upgrade.
+  - An instance without a tag isn't used for these fields. Without a tagged one, the code is as before.
+  - TS9053 warns when the instance came with an import made for something else. `typesugar fix` imports it by name.
+  - TS9052 is the error for two instances that fit equally well. A derive used to say that there was none.
+  - TS9109 warns when a type derives std's `Eq` and `Hash`, under whatever name the file imports them, and only its `Eq` uses an instance of yours.
+  - **An instance has to stand above the first use that runs while the file loads.** With `caseless` below the type, `User.Eq` used at the top level throws "Cannot access 'caseless' before initialization", where it compared in place before. The help of TS9054 says so when the instance stands below the type.
+  - `Ord`, `Hash` and `Show` now derive for a literal, a brand and an enum, and for a tuple with an instance of yours. `Ord` and `Show` also derive for arrays that they refused: `readonly string[]`, `(string | null)[]` and arrays of enums.
+
+  These are refused, because the instance was wrong:
+  - `@derive` on a type with a built-in underneath, such as `interface Tags extends Set<string>` (TS9106). `Eq` compared the sizes, and `Clone` gave `{}`. Make the set a field.
+  - `@derive(Clone)`, `Debug` and `Json` on a generic type (TS9106), as `Eq` mostly was. Declare an instance for one use of it: `derived<Clone<Box<number>>>()`.
+  - An `@impl` tag that names another type or typeclass than the constant has (TS9012). It may name a typeclass that the constant's own extends, such as `Eq<Money>` above an `Ord<Money>`.
+
+  These worked, and are refused too. The message of each has the way out:
+  - A union such as `Sku | Id` or `Sku | "none"`, with an instance of yours for only one part (TS9106): nothing tells the parts apart when the code runs. Declare an instance for the whole union.
+  - A derived `Json` for a `string | number` field, with a `Json<string>` of yours in scope (TS9106). Declare a `Json<string | number>`.
+  - A function that `Clone` has no instance for, wherever the derive meets it: in `derived<Clone<T>>()` (TS9107), in `summon<Clone<T>>()` (TS9001) and in a member of a union with `@derive(Clone)` (TS9106). The copy shared the function with the original, without a message. Only `@derive` on an interface or a class refused it. To share it, say so: `/** @impl */ const cloneRun: Clone<() => void> = { clone: (f) => f };`.
+  - `/** @impl Money */` above a constant of type `Eq<Money>`, and a note of one word, such as `/** @impl caseless */` (TS9012). Write `/** @impl */`.
+  - `/** @impl Eq<Money> */` above a constant whose type is only assignable, such as `Eq<Readonly<Money>>` or `Eq<{ cents: number }>` (TS9012). Correct the annotation.
+
+  Also fixed:
+  - A field whose instance has a name that the derived code uses itself, such as `const a`, is TS9106. The code called the wrong `a` and threw.
+  - A derived `Eq` compares the holes of an array: `[, 1]` and `[0, 1]` were equal.
+  - A derive or an `@impl` on a type in a function writes no `namespace` there, which `check --strict` refused.
+  - `derived<…>()` writes an `/** @impl */` tag in the output and the `.d.ts`.
+  - TS9013 warns when a build's `removeComments` drops the tags from its `.d.ts` files. Projects that install the package need them.
+
+- 7a99794: `check` and `build` report wrong uses of what a derive makes. They say of a companion (`Point.Eq`) or a derived constructor (`Point(1)`) what TypeScript says of one written by hand below the type, in the file that uses it and in each file that imports one, directly or through others. A program with one of these mistakes passed until now:
+  - **A wrong use of the value**: a wrong argument (`Point.Eq.equals(1, 2)`, `Circle("one")`), a member that isn't there (`Point.Eq.none`), `const n: number = Point`, or a constructor called through `import type { Point }` (TS1361), which isn't there at run time. The same goes for what is made from it, in another file too: `const s: string = origin()`, for `const origin = () => Point(0)`.
+  - **An operator or an extension on what is made from it**: `Point(1) + Point(2)`, `Point(1) === Point(2)`, `Point(1).norm()`. The macros need a type before the value has one, so these threw or gave a wrong value. So did one that got the instance of another type, as in `pick(Point(1)) === pick(Point(2))` for a `pick` with overloads. The error says to give the value a variable with a type. "Values Made from a Derived One" in the derive guide has the details, and the few forms that aren't found yet.
+  - **Another value with the type's name**: `const Point = 1`, `function Point() {}` or an imported `Point` beside `/** @derive(Eq) */ interface Point`, a `static Eq` in a class that derives `Eq`, or a default export of that name (TS2652). Most of these built, and then failed to load or lost one of the two.
+  - **A value that the derived one hides**: with a derived `Item` in `namespace Shop`, a bare `Item` in any block of `Shop` is the companion, not the file's `const Item`, and with a derived `Map`, `new Map()` in that file is an error. `typesugar build` kept the file's value in another block of the namespace, unlike `typesugar run`.
+  - **An operator that is switched off** (`"use no typesugar operators"`) on a type that derives its typeclass: `p + q` is TS2365, as TypeScript says.
+
+  They no longer report errors that the build doesn't have: TS2339 and TS2708 on `Shop.Item.Eq`, TS2693 on `{ Point }` and `show(Point)`, TS1284 on `export default Point` under `verbatimModuleSyntax`, TS2305 on a constructor imported through an `export *`, and, with `noUnusedLocals`, TS6133 on an imported constructor of a derived type.
+
+- 5648e7a: **Before you upgrade: stop at each release that has the warning TS9054, clear its warnings, then go on.** Some code now uses another instance than it did, or none, and only TS9054 says where. It goes in a later release. In this one:
+  1. Run `npx typesugar fix`. It adds the `/** @impl */` tag that your constants now need, and they are used where they were.
+  2. Run `npx typesugar check`. What is left needs you: two values for one type, a value from a package, or a derived field that uses a constant for the first time.
+  3. In a library, tag the constants that you export for others and don't use yourself. No warning names those. A package built with an earlier version has no tags: declare its instance in your project until its author adds them.
+
+  [TS9054](https://typesugar.org/errors/TS9054) has the details.
+
+  **A type with a `Set`, a `Map` or a `Record` in it derives `Eq` and `Clone` with nothing to declare.** An instance can be written once for every `Set<A>`, as a function with the `@impl` tag. typesugar builds the one a type needs, at any depth: for `Eq<Map<string, Set<Money>>>` it is `eqMap(eqString, eqSet(Money.Eq))`. It also works for `summon` and `= implicit()`. `@typesugar/std` has the functions for its containers, and now for `ReadonlySet`, `ReadonlyMap`, readonly arrays and pairs too, with `cloneSet`, `cloneMap` and `cloneRecord`. Where an instance inside is missing, TS9001 and TS9106 show the way to it. A tag on a function that can't be an instance is TS9012, which says why.
+
+  **Nothing is used without a tag.** A constant with only an annotation, `const eqItem: Eq<Item> = …`, is no longer an instance for `summon`, `= implicit()`, a derive, an operator, do-notation or `match`. Pass it by hand and it needs none. `@derive` and `derived<…>()` need none either. Where nothing is found, the message names the constant that lacks a tag, and `typesugar fix` adds it. With two for one type it leaves the choice to you.
+
+  `===` on a type whose only `Eq` has no tag compares references again. In a generic function, a constant that is declared there, `const E: Eq<A> = make()`, needs the tag too. A parameter doesn't.
+
+  **Which instance is used is one rule for `summon`, `= implicit()`, an instance's method and the fields of a derive:** the best match for the type, then the nearest: the file's own, one imported by name (a default import too), one that came with another import, and last the typeclass's own package. Two that are equal in both are TS9052. 0.5 took the nearest first, so an instance with a tag can lose to a better match, and TS9054 says so. TS9053 warns where an import made for something else decides.
+  - `a.equals(b)` and `extend(a).equals(b)` run the instance that `summon` gives, also a generic one (`new Set(["a"])`), or give the same error. An imported instance with an `@impl` tag, long or bare, only says that `a` has the method. In 0.5 an import with a long tag was itself called, before the file's own: TS9054 says where that changes. If no instance fits and the value has the method itself, as a `Record<string, any>` can, that is called. `/** @extension */` on the import still names what is called. On a constant with a type like `Record<string, any>` or `Map<string, any>`, 0.5 called the constant's own method before an imported instance or function for that type. Now the imported one runs, as on any other value, with TS9054. If the file imports a function `equals` for the type as well, `a.equals(b)` is the error "Ambiguous extension method". It was that with a long tag only, and is now with a bare one, with `derived<…>()` and with std's `eqArray` too. Write `equals(a, b)`.
+  - An imported instance for a union, `Name<string | number>`, no longer has its methods on a value that is only a `string`: `"a".who()` and `extend("a").who()` are TS9001, as `summon<Name<string>>()` is. Give the value the type of the union, or declare the instance. A value that is narrowed from the union keeps them.
+  - If several typeclasses have a method of one name, the best match for the type is called, then the nearest. Two that are equal in both are an error that names the calls to choose from, for `extend(x).m()` too, which took the first. So `extend(7).div(2)` is an error, and so is `extend(5).combine(3)` in a file that imports from `@typesugar/std` (with only `typesugar` imported it is 8, where it threw before): write `semigroupNumber.combine(5, 3)` and `fractionalNumber.div(7, 2)`, or import that instance by name. A `Semigroup` and a `Monoid` for one type don't clash: `p.combine(q)` runs the `Semigroup`'s, and is no longer an error where the syntax of both is active.
+  - `a.show()` above the `/** @derive(Show) */` of its type is TS9001 where the call may run first, such as in a function that is handed to another. It built, and worked if the call ran later. Move the type up.
+  - `extend(a).equals(b)` that finds two equal instances, or one that isn't there yet, is that error. It no longer calls an imported function named `equals`.
+  - With the syntax module imported, `check` took a method of an instance that the file declares for its own type for an error. It doesn't now.
+  - The companion of an interface that its module exports with `export default`, or that another module exports with `export type { Money }`, is found where it can be imported. If the type's own module exports it only as a type, `interface Money {…} export type { Money }`, a method is an error that says so, also through `export { Money } from "./money.js"`, which built and failed when the program loaded.
+  - A typeclass with two types, `Conv<A, B>`, is compared for both: one instance is a better match if it is at least as good for each type and better for one.
+  - An instance that the typeclass's package exports in a namespace, `TC.eqMoney`, is compared with its other exports. It was used only if nothing else fitted. So `eqMoney` and `alt.eqMoney` of one package are TS9052 now: import `eqMoney` by name, or declare one that is `alt.eqMoney`.
+  - An instance for a wider type serves a narrower one everywhere: `Eq<number>` serves an enum of numbers, and `Clone<number>` now does too.
+  - A derived `Clone` no longer copies a field with the instance of a type that is only similar, which could lose fields. TS9054 names the field.
+  - One fix changes what is used without a warning, because the old answer was wrong: `summon<EqBox<number>>()`, with `type EqBox<T> = Eq<Box<T>>`, finds the `Eq<Box<number>>`, not the `Eq<number>`.
+  - Where 0.5 derived an instance in place, with the warning TS9009, and one in scope fits now, that one is used without a TS9054.
+  - With a type argument that is a literal or a template type, `copy<"s">(x)`, `= implicit()` no longer takes the instance for `string` if the typeclass returns its type, as `Clone` does. That is TS9001.
+  - A second type `null`, `undefined`, `never` or `[]` needs an instance that gives it: `= implicit()` for a `Codec<User, null>` no longer takes a `Codec<User, string>`. That is TS9001, also where the `null` comes from a default (`B = null`), from where the result goes (`const x: null = codec(user)`) or from what a callback takes. `codec(user, null)` still takes it, where the type is that of an empty argument.
+  - An optional field `a?: X` uses the `Eq<X>`, and no longer an `Eq<X | undefined>`. With only the second, the derive is an error that names the `Eq<X>`: TS9106, or TS9101 where `X` is a function.
+  - A constant with only a long tag, `/** @impl Eq<string[]> */ const words = { … }`, is now used by `summon` and a derive too, not only by `= implicit()`.
+  - A project that can import only `typesugar` finds std's instances through `typesugar/instances`. Any package that re-exports typeclasses can have such an entry.
+  - An import that typesugar adds from a package goes before the file's first import of a project file, so files that import each other can call each other while they load.
+  - `eqSet` and `eqMap` are faster: about five times on three equal elements.
+  - For macro authors: `ctx.declareOnce(container, key, label, declare)` puts one declaration at the start of a block or file, which several expansions share.
+
+- 58290bb: **A published function gets its instance.** A call of a package's `shown<A>(a: A, S: Show<A> = implicit())` left the instance out without a message, and the function threw when it ran: a `.d.ts` has no default values, so nothing said that the parameter is to be filled in. `typesugar build` and tsup with `withTypesugar({ dts: true })` now declare it as `S?: Implicit<Show<A>>`, and calls of such a function are filled in as those of your own are. A package that was published before has to be built again.
+
+  **`Implicit<T>`, exported next to `implicit`,** is the type of such a parameter where it can't have a default: `type Print = <A>(value: A, S?: Implicit<Show<A>>) => void`, an interface or an overload. If something other than typesugar makes your declarations, write it in the source: `S: Implicit<Show<A>> = implicit()`.
+
+  **`new` fills `= implicit()` in.** `new Walker(graph)` and `super(graph)` get the instance for a constructor's parameter, as calls do. They threw when they ran. Where no instance is found, that is TS9001, and where only a constructor's implementation has the parameter, not the overload that is called, that is an error too.
+
+  An `undefined` that is passed for such a parameter of a published function is an error, as it is for one of your own.
+
+- 93ecfd1: A macro used where it isn't expanded is an error, TS9236: `const now = comptime`, `parse(is<User>, data)`, `{ is }`, `const { is } = T`, a call through two namespaces (`P.T.comptime(…)`) and a template's tag through one (`` T.regex`…` ``). These compiled, and threw or did nothing when the program ran. Write the call instead, `parse(is<User>(), data)`. For another name rename the import, and to offer a macro from a file of your own write `export { is } from "@typesugar/validate"`. Macros whose function does its job at run time too, such as `pipe`, can still be passed on.
+
+  New for macro authors: `mustExpand: true` says that a macro's function throws, does nothing, or does only a part of the job when it runs. Without it nothing changes for your macro.
+
+  A decorator through a namespace works where a constant holds the namespace (`const N = T`), and `@T.derive(Eq)` also where another file passes it on, with `export * as T from "typesugar"`. They did nothing.
+
+  A function that a file exports under a macro's name (`export { parse as is } from "@typesugar/validate"`) is no longer taken for that macro.
+
+  `extend(x).m()` where `x` may be missing and has an `m` itself says to write `x?.m()`, or `m(x)` for a function `m`. It said that no extension `m` takes the value, also where one does.
+
+  A method that a type only has by a pattern of names (``{ [k: `on${string}`]: () => void }``) counts as the value's own where an extension of that name is imported and typesugar can't be sure of the value's type.
+
+- a823361: **"No instance found" says where one is.** TS9001 now names an instance that the file doesn't import, with the import as a fix: in another file of the project, or in another entry of the typeclass's package, such as `graph/links` for a typeclass of `graph`. In a generic function it says which parameter to add. It says when an `@impl` isn't a tag because it comes after other text on its line, with a fix. Where nothing says the type, as in `new HashSet()`, it asks for the type argument. It no longer suggests `@derive` for a typeclass that can't be derived.
+
+  **More places where `implicit()` would throw are errors:**
+  - TS9016: a default that no call can fill in, such as `{ S = implicit() }`. It is reported where the function is declared, so a library finds it before its users do. Before, each call was an error, and in another package none was.
+  - TS9017: `undefined` passed for such a parameter. This was TS9999.
+  - TS9018: the function used as a value of a type without the parameter, as in `const print: (n: number) => string = log`, for a `log(value, S = implicit())`, or `promise.then(print)`. This passed the check and threw when it was called. The fix is a function that calls it, `(n) => log(n)`, and `typesugar fix` writes it. For an argument, and for a variable or member that can change, it is only offered. A function inside another value is found too, as in `const api: Api = table`, and so is a class with such a constructor, as in `make(HashSet<number>)`. `[1, 2].map(print)`, where `map` passes an index for the instance, says this in place of TypeScript's TS2345.
+
+  **fp's, math's and sql's functions that make an instance are found**, such as `getOptionEq` for an `Eq<Option<number>>`, `moneyOrd` and `Meta.array`. `List`'s have to be passed still: an empty list is `null`, which such an instance can't be for (TS9012).
+
+  **math's `normedNumberArray` and effect's `effectOptionMonadError` are found too.** They had no tag.
+
+- 0ec06cf: `@adt` is removed. TypeScript didn't know the constructors and guards it generated, so `check` and `build` refused a program that used them.
+
+  Write `@derive(Destructure)` on a union whose members have a tag field instead. It generates a constructor for each member, which is a pattern in
+  `match` too:
+
+  ```ts
+  import type { Destructure } from "@typesugar/std";
+
+  /** @derive(Destructure) */
+  type Shape = { kind: "circle"; radius: number } | { kind: "square"; side: number };
+
+  const c: Shape = Circle(5); // { kind: "circle", radius: 5 }
+  ```
+
+  For a guard such as `isCircle(s)`, compare the tag: `s.kind === "circle"`. A member can't be represented by `null` any more, as
+  `@adt { Empty: null }` did. An `@adt` tag that is still there does nothing.
+
+  `@typesugar/macros` no longer exports `adtAttribute` and `deriveAdtTypeRewrite`.
+
+- 1efecb3: The older forms that 0.5 warned about are removed (PEP-070). Using one is the error TS9232, which names what to write:
+  - `match(value, { … })`: `match(value).case(…).then(…)`
+  - `let:` and `all:` blocks: `seq:` and `par:`
+  - a macro's decorator where it has a JSDoc tag, such as `@derive(Eq)`: `/** @derive(Eq) */`
+  - `@instance` and `@deriving`: `/** @impl … */` and `/** @derive(…) */`
+  - `@layer`, `@mock`, `@testCases`, `@laws` and `@verifyLaws`: the functions `layer`, `mock`, `testCases` and `laws`
+  - `registerExtension`, `registerExtensions` and `"use extension"`: `/** @extension */`, or nothing for the last
+  - `includeText`: `includeStr`
+  - `@contract`: `import "@typesugar/contracts/syntax"`
+
+  **Before you upgrade**, run `npx typesugar@0.5 fix --code TS9232`. It rewrites most of these. Later versions only rename,
+  turn decorators into tags and delete `"use extension"`. The TS9232 page of the docs lists each form.
+
+  `/** @service */` now needs an import from `@typesugar/effect` in its own file, and `laws`, `layer` and `testCases` need all
+  their arguments. The options `mode`, `onUndecidable` and `strict` of `VerifyOptions`, and the types `VerificationMode` and
+  `UndecidableAction`, are gone: only `@verifyLaws` read them. An instance that a library publishes with an `@instance` tag is found only by its type annotation. The diagnostic suppression rule `MacroDecorator` and the errors TS9402 and TS9403 are gone.
+
+- c4cedd3: **A generic instance can be for several types.** `mapLookup<K, V>(): Lookup<Map<K, V>, K, V>` is found for a `Map<string, number>`, and TypeScript checks the other types at the call. The first type has to mention every type parameter.
+
+  **A generic instance can be for every type under a bound.** `zodParser<S extends ZodType>(): Parser<S, output<S>>` serves each class that extends `ZodType`. An instance for the type itself comes before it, and a narrower bound comes before a wider one. A bound that nearly every type meets, such as `{}`, is TS9012.
+
+- ab0188c: `?.` before a call that typesugar rewrites means what it means in JavaScript. `user?.label(suffix()).trim()`, with an extension `label`, became `label(user, suffix()).trim()`: the `?.` was dropped, so the extension ran on `undefined`. Now a missing `user` gives `undefined`, and neither `suffix()` nor `.trim()` runs. The value before the `?.` is evaluated once, and `await` and `yield` work in the arguments. The same goes for typeclass methods and for the methods of `@opaque` types.
+
+  What can change in a program that has such a call:
+  - The type of the result gains `undefined` in `check --strict`, the editor and `.d.ts` files (plain `check` doesn't look at the result of an extension call, with or without a `?.`). A new error there points at a value that can be missing.
+  - An extension that takes a missing value itself (`(u: User | undefined) => …`) isn't run after a `?.` when the value is missing. Call it as a function: `nameOr(user, "nobody")`.
+  - A new error, TS9233, where the `?.` can't be kept: a missing value that is the same as an erased one at run time (`Option<User> | null`, where `None` is `null`; use `undefined`), and a method called through parentheses around the chain (`(user?.profile().save)()`).
+
+  A method call after `?.` on an `@opaque` type (`order?.total.plus(tax)`) was left as it was, with TS9228. It works now.
+
+- 077a996: In a project on TypeScript 7.1 or later, macros can ask the project's own type checker instead of TypeScript 6's: set `checker: "project"` in typesugar's configuration. It applies to `typesugar build`, `check`, `watch`, `fix` and `expand`, and is off by default. A question TypeScript 7 can't answer is an error, TS9706.
+- a99f320: `typesugar run` keeps the expanded files in `.typesugar-cache/transforms` and uses them on the next run, without `--cache`. A small script takes 0.3 s the second time instead of 0.8 s. `--no-cache` turns it off, and `--cache <dir>` keeps the files somewhere else.
+
+  The files hold every value that `comptime` read, so the folder has a `.gitignore` that keeps it out of git and npm packages. An entry that no run has used for 30 days is removed. With `--cache <dir>`, a folder that has other files in it is yours to ignore. Don't save it in CI if `comptime` reads a secret there: the [guide](https://github.com/typesugar/typesugar/blob/main/docs/PERFORMANCE.md#in-ci) has the details, and a step for GitHub Actions.
+
+  For `diskCache` in the bundler plugins too: builds at the same time can share the folder, where one used to drop what the others had kept. A damaged entry counts as none, where some stopped the build. The `manifest.json` is gone, and with it `DiskTransformCache`'s `save()` and `size`.
+
+  Also fixed: `typesugar run` of one script several times at once could fail with `Cannot find module`, and a run that was killed could leave the expanded script beside its source.
+
+- 7c321b9: A call that isn't specialized (TS9602) is information now, not a warning. The code is right and there is usually nothing to change, so `build`, `check`, `run`, `watch`, the bundler plugins, `node --import typesugar/register` and `tsc` with ts-patch don't report it. `typesugar expand` prints it, and the editor shows it as a hint at the call. If `tsc` with ts-patch failed only because of TS9602, it passes now.
+  - It isn't reported for a parameter that takes no instance, such as in `console.log(ordNumber)` or `Object.hasOwn(fields, key)`.
+  - `// @no-specialize-warn` is removed. There is no warning to turn off, and one left in your code does nothing. `// @no-specialize` works as before.
+  - The rule is for every diagnostic of severity `info`, a macro's own too: `expand` and the editor show it, and a build doesn't. It was reported as a warning.
+  - For code that uses the API: `severity` of a `TransformDiagnostic` can be `"info"`, `onDiagnostic` isn't called for information, and `createMacroTestContext`'s `warnings` don't include it.
+
+- 210ad31: **A ts-patched `tsc` and `tspc` read typesugar's JSDoc tags.** The `tsc` command skips most JSDoc comments, so `/** @derive(Eq) */`, `@extension` and `@opaque` did nothing there without a message, and an instance with `@impl` was not found. The transformer now asks ts-patch to have all JSDoc read, also with `--watch` and `-b`.
+
+  **TS9709** is an error where `tsc` has read the files before that: in a `--watch` that was running when you added the plugin to `tsconfig.json`, and with `tsc -b` when a project without the plugin is built first. Start the watch again, or add the plugin to every project. If the project has a `.tsbuildinfo` file, then also build once with `tspc -b --force`, or delete the file.
+
+  ts-patch 3.3.0 is the oldest version that can patch TypeScript 6.
+
+  **After you upgrade, build once with `tspc -b --force`, or delete the `.tsbuildinfo` files**, if you build with `tspc` and `-b`, `incremental` or `composite`. TypeScript doesn't build a project again whose files are the same, so its output stays without the derives and instances that it lacked.
+
+- ab9df75: Three caches that nothing used are gone, with their options:
+  - the cache of macro results: `cacheable` in a macro's definition, `cacheDir`, `MacroExpansionCache`, `ctx.expansionCache`, `saveExpansionCache` and `getExpansionCacheStats`. No macro of typesugar's set `cacheable: true`, so nothing gets slower
+  - its second level for derived instances
+  - a layer of preprocessed text in `TransformCache`, with its methods, `PreprocessedCacheEntry` and `preprocessedCount` in the statistics. `createTransformCache()` is `new TransformCache()`
+
+  These go too: `TransformCache.updateDependencies`, `isHasherInitialized`, `TransformerState`'s `expansionCache`, `save()` and `getStats()` (its only option now is `verbose`), and `fromCache` on `ExpansionRecord` and `recordExpansion`.
+
+  `cacheable` and `cacheDir` are now errors in TypeScript code. `typesugar fix` removes them, except one whose value is a call, such as `cacheDir: path.join(…)`. In a tsconfig, `cacheDir` is ignored: delete it. A macro package that was built with `cacheable` still works. `.typesugar-cache/expansions-*` folders can be deleted.
+
+  The cache of expanded files (`diskCache`, `typesugar run`) stays.
+
+### Patch Changes
+
+- 24501d1: A method call on what an extension call returned is rewritten in more cases. These were left as method calls, which failed at run time, and `check` said nothing about most of them:
+  - a chain of extensions declared in the same file: `[1, 2].addTo(1).addTo(2)`
+  - an extension called on a part of the result, or on what a method of its own returned: `users.sortBy(byAge).slice(1).chunk(2)`, `"a".toTeam().name.shout()`, `(await id.load()).name.shout()`
+  - a method of an `@opaque` type: `[1, 2].firstOption().map(f)`
+
+  Which method runs goes by the declared type of the value. `moneys.take(2).first()!.clone()` calls the money's own `clone`. So does `items.firstOf().label()` where the result is declared as a type parameter: it called the extension `label` before. When `"a".toTeam().owner` is declared as `{ id: number }`, `"a".toTeam().owner.label()` now calls the extension `label` for that type, though the owner may have a `label` of its own. The [extension guide](https://github.com/typesugar/typesugar/blob/main/docs/guides/extension-methods.md#chains-through-generic-extensions) has the details.
+
+- 33557f9: `typesugar check` and the other commands print all of a long output into a pipe that is read slowly. On macOS and Linux the end was lost, with the last errors and their number. And `check` and `build` are faster for a file with many errors: 3,000 in one file took 16 s, and take 2 s.
+- 044ed5c: In a project with `"module": "commonjs"` and bundler resolution, its default, methods of an `@opaque` type from a package (`Option`'s `.map()`, for example) are erased again. They were left in the output without an error, and the program failed at run time. With `"moduleResolution": "node10"` each call is an error (TS9228).
+- 34976a2: The check of the expanded code and the declarations give what a macro computed the type its call has. They read the value,
+  whose type can be narrower than the one you see, so `check` and `build` with TypeScript 7.1, and `check --strict`, reported
+  valid code: a string key into the `Record<string, number>` that a `comptime` made, `=== true` on a `comptime` flag, a
+  property that `includeJson<Config>()` declares and the file lacks. This covers `comptime`, `cfg`, `config.when`, and each
+  macro that turns plain data into plain data, such as `includeJson`, `typeInfo` and `fieldNames`.
+
+  So a `.d.ts` now says the type that your editor shows: `export const max = comptime(() => 42)` is a `number`, no longer
+  `42`, and `includeJson("./data.json")` without a type argument is `unknown`. Ask for the narrower type where you want
+  it: `comptime(() => 42 as const)`, `includeJson<Data>("./data.json")`.
+
+  The value that `cfg` or `config.when` leaves out is checked too, with the macros in it expanded: an error in it is
+  reported, and a name used only there counts as used. Its `comptime` calls don't run.
+
+  For macro authors: `checkAsWritten` takes the arguments that an expansion leaves out: `plain` TypeScript, and `unused`
+  code, whose macros are expanded for the check. While they are, `ctx.isOnlyChecked` is true.
+
+  With TypeScript 7.1, an error that it finds while it reads `tsconfig.json`, such as `target: "ES3"` or a removed option,
+  fails `check` and `build`. It was dropped. The cache of `typesugar run` tells the project's TypeScript 7.1 from TypeScript 6,
+  and from another version of 7.1.
+
+- 97431a6: `typesugar build` no longer breaks a program that imports a `const enum`. It kept `import { Kind } from "./kinds.js"`, though TypeScript writes the enum's values in place and nothing of the enum is there at run time, so an ES module failed to load ("does not provide an export named 'Kind'"). The import is now left out where `tsc` leaves it out, and stays where `tsc` keeps it, as with `isolatedModules`.
+- 660dbac: Calling another file's function through a namespace, `lib.shown(x, eqNumber)` with `import * as lib` or `Inner.shown(x, eqNumber)` with an imported `export namespace Inner`, could give JavaScript that didn't parse, or that had other strings and numbers than the source, with no error. Such a call now passes the instance, as a call of any imported function does. `typesugar expand` says so (TS9602).
+- 6c9cd59: `typesugar check --check=expanded` no longer reports an error for a specialized copy in three cases where the copy runs correctly:
+  - A method that says it is a type guard narrows its argument in the copy too (`if (M.is(x)) r.push(x)`). Its code stays in a small function there, except for `typeof v === "string"` and `v instanceof Date`.
+  - The result of a method whose code is a literal can be compared with another literal: `const l = 0 as number; if (l === 1)`.
+  - A function that declares a type with the name of the call's type is no longer copied. TS9602 says why.
+
+- 43bbf0d: A type with `@derive` can be a default export, and can be in a namespace. Both could build without an error and then fail when the program ran.
+  - **Default exports.** `export default Point`, for an interface or a type alias with a derive, was left out of the JavaScript, so `import Point from "./point.js"` failed to load. It is now there, also when it stands above the type, and in `typesugar run`. So are `export default interface Point`, `export default class Point`, `export default Shop.Item` and, in CommonJS, `export = Point`. In `typesugar build`, a default export of an imported type without a derive no longer keeps the import, which failed to load.
+  - **Namespaces.** Outside `namespace Shop`, the instance of `Shop.Item` was written as `Item.Eq`, which doesn't exist there. It is now `Shop.Item.Eq`, for an operator too, also in another block of the namespace and in another file. A file that has a `Shop.Item` without importing `Shop`, from a function it calls, gets the import for a method, `extend` or `= implicit()`, and not for an operator. If the namespace or the module doesn't export the type, the error names what to export. A namespace with only types in the source is emitted when a derive gives it a value. `import Item = Shop.Item` and `export import Item = Shop.Item` work too.
+  - **A derive in a `declare namespace`** makes nothing, because nothing of it is there at run time.
+
+- a213a95: `typesugar build` also warns that `removeComments` drops the `@impl` tags of a package's instances (TS9013) when the
+  project's own TypeScript 7.1 writes the declarations.
+- dd963aa: The editor plugin opens a project faster: it knows all of the project's files from the start, where it used to add them one at a time and check the types anew for each. An edit of a file that many others import is also cheaper there: the types are checked anew once, not once for each of those files. So is an install: the types are checked anew once after it, and some changes of packages that were missed before are now seen.
+
+  Macros in the editor now also see a declaration that no file imports, such as a `declare const` in one of the project's `.d.ts` files. It counts as soon as it is typed, also in a file that was empty or a module before.
+
+- 7a99794: More errors in a file that a macro changed are at their place in the source.
+  - **`typesugar build`** gives an error of a declaration (TS4060, TS4094) at its line in the source. It gave the line of the expansion.
+  - **`check --strict`** gives an error about `a` in `a.equals(b)` or `a + b` at `a`. It could be at `b`, or at another name on the line. The editor can now rename `a` there, and go to its definition.
+  - **`check --strict` with `noUnusedLocals`** reports one unused name of several (`import { used, unused }`, `const used = 1, unused = 2`) at that name, and no longer says that all of them are unused. An import that only the tag of a failed `@derive` names isn't reported beside the failure. An unused import is reported where a tag names another type of its name, such as `@impl Show<Item>` in a namespace with an `Item` of its own.
+
+- 7038d55: An imported generic function can be called as a method on a value that fits its first parameter by its members. This used to need an array, or a value of the very interface or class that the parameter names. With `first<A>(self: Iterable<A>)`, `new Set([1]).first()`, `"abc".first()` and the same call on a class with a `[Symbol.iterator]` were the error TS2339, although `first(value)` was right.
+
+  A function that now fits can also change what an existing call means:
+  - With `total(self: readonly A[])` in one namespace import and `total(self: Iterable<A>)` in another, `[1].total()` is now the error that the method is ambiguous. Call the one you mean: `Arr.total([1])`.
+  - An imported `equals<A>(self: { x: A }, …)` now comes before the `equals` of `@derive(Eq)` for a class with an `x`, as an imported `equals(self: { x: number }, …)` did already.
+  - A generic function of the file itself comes before an imported one, as every function of the file does. With `/** @extension */ function first<A>(self: Iterable<A>)` in the file, `"abc".first()` runs that one, where 0.5 called an imported `first(self: string)`. TS9054 says where.
+
+- 6e4e51d: Macros ask the type checker fewer questions. The checks of refined types only look at a file that imports, directly or through others, a name that a refined value can come from, instead of at every file that imports a typesugar package. With `checker: "project"`, `typesugar watch` keeps the answers that an edit can't change. Typesugar also parses fewer declaration files then: TypeScript's own, and a package's that can't have an instance, are no longer read for every name and type that a macro looks at.
+
+  With `checker: "project"`, typesugar starts `tsc` with four threads on a machine with more than four cores, unless you set `GOMAXPROCS`.
+
+  An unchecked way into a refined type is reported again in a file that another transformer changed before typesugar, as with two ts-patch plugins.
+
+  For macro authors, `@typesugar/core` has `declaringFiles(symbol)`: the files that declare a symbol. Reading `symbol.declarations` makes `checker: "project"` parse those files, and this doesn't. `receiverMatchesFirstParam` no longer takes a location, its fourth argument until now, and a `MacroRegistry` has a method `hasKind(kind)`.
+
+- 643ed99: `typesugar watch` and the bundler plugins expand a file again when a module that only an `@impl import("…").T<X>` tag
+  names has changed, whether the tag is in that file or in one it imports. Before, the instance kept the typeclass's old
+  members, and an error about a new one wasn't reported.
+- 396ed76: `x.f(y)` is always `f(x, y)`: TypeScript is given the function call to check, for every extension that is called as a method. The types, the errors and the code are the function call's.
+  - An extension with an `= implicit()` parameter gets its instance. `point.same(other)` became `same(point, other)` without the `Eq` instance and threw at run time, though `check` and `build` had reported nothing. That includes a call after a `?.` and a method of an `@opaque` type.
+  - An extension that is a type guard or an assertion narrows: after `if (pet.isCat())`, `pet` is a `Cat` in `check`, `build` and the editor too. Only `check --strict` knew that before.
+  - The type of an extension call is known wherever its result goes. `for (const u of users.sortBy(byId)) u.name.shout()`, `users.mapAll((u) => u.name.shout())` and a call on a value that another file exports now call `shout`. They were left as written with a warning, and failed at run time.
+
+  What can need a change in a project:
+  - `typesugar check` and `build` report a wrong argument of an extension call, and a wrong use of its result (`const n: string = p.size()`). Only `check --strict` did before.
+  - `money.pick(["clone"]).clone()` calls the value's own `clone`, because the type `Pick<Money, "clone">` has one. It called an extension `clone` before.
+  - A call on a value of type `never` calls the extension, also when the value has a method of that name when it runs. It called the value's own before.
+  - `check` and `build` report an extension that is called as a method on what a comprehension gives (`list.length.plus(1)`, after `const list = seq: { ... }`), which failed at run time. Give `list` a type annotation, or call the extension as a function.
+  - In `(user = find())?.label(user.name)`, `check` and `build` report that `user` is possibly `undefined`, as `check --strict` did. Set `user` on a line of its own.
+  - `named.show().shout()`, an extension called on what a typeclass's method returns, is an error where typesugar can't tell the type of the value. It was a warning, and the call failed at run time. Call the extension as a function, or give the value a variable with a type annotation.
+  - A call of an `@extension` object that runs above the object's declaration is TypeScript's error (TS2448), and not typesugar's.
+  - A macro of your own that shows its argument with `node.getText()` gets the function call, `same(point, other)`. The new `sourceTextOf(node)` from `@typesugar/core` gives the source as written. typesugar's own macros use it.
+
+  Where TypeScript can't be given the function call, a method call that needs an instance is an error that says what to write instead: under a ts-patched `tsc` and in the `@typesugar/playground` package, on a value whose type only typesugar knows, after `extend()`, and after a `?.` in a JavaScript file.
+
+  Also fixed:
+  - An extension can be called on what a macro returns, such as `comptime(() => "a").shown()`.
+  - `super.f(x)` for an extension `f` is TypeScript's error (TS2339). It compiled, and threw at run time.
+  - An import that typesugar adds no longer takes the name of a global that the file uses. With a method `isNaN` on an `@opaque` type, `isNaN(1)` in the same file ran that method's function.
+  - The source maps of `build` and `watch` lead to the source as written in a file with labels (`seq: { ... } yield: { ... }`) or `F<A>`. What came after one on its line had the wrong column.
+
+- 44d10ad: With `noUnusedLocals`, `--check=expanded` and the bundler plugin's `strict` option no longer report an import that a macro added: `export const toUser = assert<User>();` gave `TS6133: 'ValidationFailedError' is declared but its value is never read`.
+- 51a402e: The check of the expanded code (`check --strict`, `--check=expanded`, and `check` and `build` with TypeScript 7.1) and the
+  declarations read a call of an instance's method as you wrote it. The body that takes its place is only in the
+  JavaScript. It could have another type than the method, or be an error by itself:
+  - `S.formatter(n)()` was "Expected 1 arguments" (TS2554) where the method returns `(width?: number) => string` and its
+    code `(width) => …`.
+  - `E.equals(OK, GONE)` was "no overlap" (TS2367), for two constants.
+  - A parameter that only the method gives a type to had none (TS7006).
+
+  In a JavaScript file, which can't hold types, that check doesn't report a generated parameter without one.
+
+- 21a5737: A method that is declared on a built-in type, as `@typesugar/std/globals` declares `clamp`, is an error when it is called on what a comprehension gives: `list.length.clamp(0, 9)` after `const list = seq: { ... }`. TypeScript accepts the call, so `check` and `build` said nothing, also with `--strict`, and it failed at run time. Give `list` a type annotation, or write `clamp(list.length, 0, 9)`.
+- 8bc6964: `typesugar check` and the editor no longer report false errors on the names that a `match` arm binds, in both the `match()` chain and `match: switch`:
+  - a name that resembles a global: `case { kind: "link", url, progress }:` gave "Cannot find name 'url'. Did you mean 'URL'?" (TS2552), and `module` or `test` asked for the types of Node or a test runner (TS2591, TS2593);
+  - the wildcard `_`, in `.case([_, n])` and `.case(_)`;
+  - the parameter of a callback on a bound name, or on the value of a match made from one: `.case({ kind: "table", rows }).then(rows.map((row) => …))` gave "Parameter 'row' implicitly has an 'any' type" (TS7006);
+  - a name that is also a type, a type-only import or a UMD global: `.case({ kind: "num", number }).then(number.toFixed(1))` gave "'number' only refers to a type" (TS2693);
+  - a variable with the name an arm binds: `const rows = match(b).case({ kind: "table", rows }).then(rows).else([])` (TS7022, TS7023, TS7024).
+
+  The arms are still checked in the expansion, against the types the names have there, so a real error in one is still reported.
+
+  `typesugar check` also finds errors it used to miss. A variable that holds a `match` without a type of its own, and a function that returns one, were `any`, so `rows.size` on an array passed in the rest of the file. Most of those uses are now checked in the expansion too. Uses in another file, or in an argument of another macro such as `assert`, still need `--check=expanded`.
+
+- c5d59a0: A method or property that shares a macro's name is no longer taken for the macro. `checker.validate(data)`, with `checker` of an interface that `@typesugar/validate` declares, was expanded as `validate<T>()`, which is an error. In a file that imports `unwrap` from `@typesugar/type-system`, `ops.unwrap(value)` with `ops: Record<"unwrap", …>` became `value`, without an error.
+
+  A package that offers a macro as a member of an object it exports registers it by both names, as `config.when` now is: `defineExpressionMacro({ name: "config.when", module: "@typesugar/core", … })`.
+
+- f203f40: `this.show()` in a class runs an `/** @impl */` constant for the class, as `x.show()` does outside it. Before, only a `@derive` was found there, and with a constant it was TS2339.
+  - `User.show(x)`, on a class whose instance is a constant, is no longer TS2339. It ran before.
+  - A method call that nothing gives has its TS2339 also where the type has the tag of a `@derive` and no companion, as in a `declare namespace`. It passed, and failed when it ran.
+  - Removed, because nothing used them: `getTypeclassesForMethod` and the type `SyntaxEntry` (`@typesugar/macros`, `@typesugar/typeclass`), and `isMethodSyntaxActivated` of the resolution scope (`@typesugar/core`).
+
+- 25c9044: A `wrap`, `unwrap`, `newtypeCtor`, `packExists`, `useExists` or `unsafeRefine` call has the type of the call as you wrote it, in the type check of the expanded code and in the `.d.ts` files. Until now both had the type of what the call compiles to:
+  - `export const id = wrap<UserId>(42)` was `export declare const id = 42;` in the `.d.ts`, and `newtypeCtor<UserId>()` was `(v: any) => any`, so a package's users could pass any number, or anything at all. Rebuild a package that exports such values.
+  - `wrap<UserId>(n)` in an `@impl` instance or in a `match` was "Type 'number' is not assignable to type 'UserId'" (TS2322), in `check` and `build`.
+
+  The same goes for `validate`, `is`, `assert` and `assertType` of `@typesugar/validate`: `export const checkUser = validate<User>()` was declared as a function that returns `{ value: User } | { error: any }`, and is now one that returns a `ValidatedNel`. The package exports that type now, so a `.d.ts` can name it in a project that doesn't have `@typesugar/fp` itself (TS2883).
+
+  `wrap`, `unwrap` and `unsafeRefine` still compile to their argument, now with the parentheses it needs. Without them, `return unwrap(` with a comment on the line below returned `undefined`, and `-unsafeRefine<Port>(-1)`, `unwrap("p" in o)` at the start of a `for`, and `unwrap(class {});` didn't parse.
+
+  In CommonJS output, an exported function that a macro's call gives has the name of its variable: `export const f = Some(() => 1)` left `f` without one.
+
+- 916080b: Under `"moduleResolution": "node10"`, a call of a method that an `@opaque` type from a package has (`Option`'s `.map()`, for example) is an error in every check and build, TS9228. It was left in the output without one, and threw at run time: that setting doesn't read a package's `exports`, so unless the main entry exports the method's function, typesugar finds no module to import it from. The error names the settings that work for a CommonJS project: `nodenext` or `node16`, or `bundler` with `"module": "commonjs"` from TypeScript 6 on.
+- e5761c2: A call of an `@opaque` type's method works when no file of the project imports the package that declares the type, as when another package returns the value. It becomes a call of the type's function, imported from that package, or by a relative path from a `.d.ts` of the project. It was left as written, which fails when it runs.
+
+  The import is chosen for each file that makes such a call. One could import another copy of the package than the value came from, or a name that leads nowhere from that file. A result kept by `typesugar run` or a bundler is made again when an install changes where the import leads.
+
+  When there is no function to call, the call is an error, TS9228, that says why and what to do. Either the file can't import it (add the package to the dependencies, install one copy of it, or export the function from one of its entries), or the value is of a union that no single function takes. For a package that is linked into `node_modules` the first was TS9999.
+
+- 8b0ab20: `typesugar check` and the editor no longer report "Type 'number' is not assignable to type 'Rational'" (TS2322) on a rewritten `a * b`, `a - b` or `a / b` that is a field of an object, the body of an arrow function, an array element, a class field, a default (of a parameter or in destructuring), a JSX attribute or child, a `yield`, a branch of `? :` or a side of `??` or `||`. Only a `const`, a `return`, an assignment and an argument were recognised. A value that doesn't fit is still an error, and so is anything else wrong in the literal, JSX element or call around it.
+- 3e9bd73: A file is expanded again when a package that it rests on, or that package's types, is installed later. With packages that no package manager's list names, as after an install by Bun, a file that was expanded in the middle of an install could keep `any` for the missing types, in the editor and in the cache, even after an edit.
+- df37fd6: A file is expanded again when a package that so far only another package could import gets a link in the project's own `node_modules`, as in pnpm's layout, and no package manager's list says what is installed. `cash.doubled()` on an `@opaque` type of that package stayed a method call in cached output, and `summon<Label<string>>()` stayed an error, also in `typesugar watch`, until the file was edited. `watch` notices the link at the next change, or at once if a file imports the package.
+- 94b44fd: The expanded code keeps the parentheses it needs when a call is replaced by the body of an inlined function:
+  - Under `as` and `satisfies`. `f(a, b) as T`, where `f` is inlined to `a ?? b`, was printed as `a ?? b as T`, which
+    asserts `b` alone: a wrong error, or, in `if (f(a, b) as number > 9)`, a wrong program from `typesugar run`, a bundler
+    plugin or TypeScript 7.1.
+  - Around a `<` with a `>` after it in a list of arguments or elements. `g(less(n, m), greater(m, (n + 1) * 2))` was printed as
+    `g(n < m, m > (n + 1) * 2)`, which reads as a call with type arguments.
+    A bundler that parses the JavaScript as TypeScript, such as esbuild and Vite, read `g((a < b) as boolean, c > (d))` that way
+    too, also as you wrote it.
+  - Around a unary operator left of `**` or after a `-`, also under an assertion (`-(negate(n) as number)`), and an `in` at
+    the start of a `for` header. Here TypeScript 6's JavaScript had the fault too.
+
+- ca30704: `checker: "project"` works in JavaScript files whose types are in comments. A `@typedef` with a `@property`, an `@overload`, a `/** @type {T} */ (x)` or a tag such as `@author` could end the command with TS9706.
+
+  TypeScript 7.1 doesn't read a type such as `function(string): number` or `module:name` in a comment. If a JavaScript file of the project has one, typesugar now says where, and macros ask TypeScript 6's checker, as when the project's TypeScript can't be used. Write `(a: string) => number` and `import("name").Type` to use TypeScript 7.1.
+
+- 8e7c413: `@typesugar/std/globals`, the declarations for a ts-patched `tsc`, now has the methods of `Range` too: `(1).to(3).toArray()` was an error there (TS2339). With these declarations, an object literal is no longer accepted as a `Range`: make one with `to`, `until` and `step`.
+- ba35b8b: - An unchecked value is also reported where the refined type comes from a declaration file with `export as namespace`.
+  - JavaScript files with a JSDoc cast no longer stop with TS9706 in a project on TypeScript 7.1.
+- 9a41cfd: In the editor, a type or class can be renamed again in a file where typesugar erases code, such as a call of an `@opaque`
+  type's constructor. "A macro rewrites code that uses this name" was the answer to every such name.
+- d6bb5ef: Four macros and methods that went wrong without an error:
+  - A value of your own named `macro` keeps its members. `macro.comptime(f)` was always taken for typesugar's `comptime`. If you wrote it for that, use a namespace import: `import * as macro from "typesugar"`.
+  - `ops.same(1)`, with `ops: Record<string, (n: number) => number>`, calls the entry `same`, also in a file that imports a function `same`. So does a member of type `any` or `Function`: `{ same: any }`. An entry that can't be called, and one of a `Record<string, any>`, still leaves the call to the extension. A typeclass instance for the type of `ops` still comes first. TS9054 warns of each call that ran the function in 0.5: write `same(ops, 1)` for that.
+  - A decorator through a namespace counts: `@C.invariant(…)` after `import * as C from "@typesugar/contracts"` runs, and one that was removed (`@T.derive(Eq)`) is the error TS9232. `@config.when("debug")`, which never did anything, is the error TS9232, which says to write `/** @cfgAttr("debug") */`.
+  - A method of an instance that uses `config.when(…)` is no longer inlined with that call left in it.
+
+- db1e227: A specialized copy of a function (a call that passes a known instance) is now right in cases where it wasn't:
+  - A function that is declared with `let`, or assigned to later, isn't copied. The copy ran the old function.
+  - A copy goes to the top of the module, as a function declaration, and calls with the same instances and types share it. For a call inside a function it was created on every run.
+  - The types of the call replace the function's type parameters in its body too, so `typesugar check --check=expanded` no longer reports "Cannot find name 'A'". A function that uses a type, a variable or a helper that can't be reached from the top of the module isn't copied, and neither is one with overloads, or one that tests the type of a value (`typeof x === "string"`).
+  - A method that has a helper with the name of a parameter of the function no longer calls that parameter.
+  - `equals: () => true` is inlined as `true`.
+
+  A package's instance is now always passed, also when the package ships its `.ts` source: its code stays in the package, so a new version or a patch takes effect. Before, that depended on whether TypeScript found a `.ts` or a `.d.ts` file. A method called on such an instance stays a call. For a hot path, declare the instance in your own source.
+
+  `createHoistedSpecialization` returns a function declaration, and takes an arrow function.
+
+- 38e448b: `@typesugar/std` no longer declares its functions as methods of the built-in types. With an import of `isEven`, `(4).isEven()` works as before in `typesugar check`, `build`, `run`, the bundler plugins and the editor. Without the import, it is TypeScript's error TS2339. TypeScript accepted it until now, and it threw when it ran. In a program that uses std, the error names the import to add. The editor's quick fix adds it, and so does `typesugar fix` in a file that already imports from typesugar. The editor completes such a method once its function is imported.
+
+  **With a ts-patched `tsc`**, which checks the source before typesugar runs, add the declarations to the tsconfig: `"types": ["@typesugar/std/globals"]`. Where the import is missing, the call is then an error (TS9062) that says what to import.
+
+  A project that relied on std's declaration for a method that it adds to the prototype itself now declares that method itself.
+
+- 2af964c: With `checker: "project"`, a macro that runs out of stack during a question to TypeScript 7.1 no longer leaves the
+  command waiting for ever on Windows. The process is now ended without another message to it.
+- d936116: When a project has two versions of a macro package installed, each file runs the macros of the version that it imports. The version that was loaded first used to run for every file, so another order of the files could give other code. Where the version that a file imports isn't loaded, its functions stay ordinary calls; another version's macros don't stand in for them.
+
+  This holds for every macro package that an import loads, `@typesugar/std` included. The exception is `@typesugar/macros`, which has the macros of `typesugar` itself: the transformer's version always runs, and an import that leads to another version is now a warning, TS9708.
+
+  If a package of your workspace still has `@typesugar/std` 0.4.0, its files now give the error TS9707, whatever else is installed: macros of that version don't name their module. Update it to 0.5.0 or later.
+
+  `typesugar doctor` names the macro packages that have several versions, and `typesugar doctor --verbose` lists every version that is loaded, with its folder.
+
+  For macro authors, `MacroRegistry` has five new members, `loadFrom`, `copyFor`, `shareMacros`, `loadedFolders` and `filesFoundFor`, and `getLabelMacro` takes the files that the import leads to. A macro that your code registers itself, before the loader brings one with the same module and name, is kept without a conflict.
+
+- 4660256: Vite's dev server, `vite build --watch` and Rollup's watch transform a file again when an edit of another file's imports changes its output. A call of an `@opaque` type's method can take the import of its function from what another file imports; the old import was kept until the calling file itself was edited. In a watch build, so does a file, at the next rebuild, whose types come from a package that was installed or removed since. Vite's dev server sends a hot update for an edit where it loaded the page again before, if no file that imports the edited one changes its output. From Vite 6, it also transforms a file again when a file that its macros rest on is deleted.
+
+  For macro authors, `recordProjectRead("imports")` in `@typesugar/core` says that an expansion rests on which files the project has and on what they import from packages and declaration files, and on nothing else in them.
+
+- c629d19: `typesugar watch` sees at once that a file was deleted or renamed. On macOS under load it could go on reporting "File not found" (TS6053) for it. It also sees that such a file is back when macOS doesn't say so.
+- 753858b: `typesugar watch` sees more of what an edit changes in other files:
+  - A label that a module exports again (`import "@typesugar/effect/syntax/do"`, or your own module) works in an expression, `const xs = seq: { … }`. It gave syntax errors that `check` doesn't.
+  - A file whose macro looks at the whole project, such as `moduleIndex()`, is expanded again when any file changes.
+  - A call of an `@opaque` type's method is looked at again when a package begins or stops to export the function that it becomes, or when an import somewhere in the project makes that function importable.
+  - It goes on after a change of `jsx`, or of `type` in `package.json`. It ended with a crash when a file had a call of an extension, `p.same(q)`.
+
+  In JavaScript, an object or array cast to `any` where a refined type is wanted is an error, as in TypeScript: `half(/** @type {any} */ ({ n: -1 }))`.
+
+  A macro's tag below a comment line that opens and closes a code fence (` ```x``` `) is read. It was taken for a part of an example.
+
+- Updated dependencies [abe0381]
+- Updated dependencies [24501d1]
+- Updated dependencies [09dfd19]
+- Updated dependencies [71fb846]
+- Updated dependencies [044ed5c]
+- Updated dependencies [643ed99]
+- Updated dependencies [34976a2]
+- Updated dependencies [832779e]
+- Updated dependencies [660dbac]
+- Updated dependencies [6c9cd59]
+- Updated dependencies [296e9d4]
+- Updated dependencies [1709379]
+- Updated dependencies [43bbf0d]
+- Updated dependencies [716f13c]
+- Updated dependencies [7a99794]
+- Updated dependencies [7a99794]
+- Updated dependencies [b6373a1]
+- Updated dependencies [3d59791]
+- Updated dependencies [0d73ec4]
+- Updated dependencies [8663db1]
+- Updated dependencies [7a99794]
+- Updated dependencies [a710466]
+- Updated dependencies [4ecb6ed]
+- Updated dependencies [5f68c3a]
+- Updated dependencies [7038d55]
+- Updated dependencies [6e4e51d]
+- Updated dependencies [5258306]
+- Updated dependencies [5648e7a]
+- Updated dependencies [60f5ab2]
+- Updated dependencies [827cc28]
+- Updated dependencies [396ed76]
+- Updated dependencies [58290bb]
+- Updated dependencies [44d10ad]
+- Updated dependencies [51a402e]
+- Updated dependencies [3ec1d3f]
+- Updated dependencies [ed0eab2]
+- Updated dependencies [8017aff]
+- Updated dependencies [8dd3279]
+- Updated dependencies [b560516]
+- Updated dependencies [21a5737]
+- Updated dependencies [93ecfd1]
+- Updated dependencies [8bc6964]
+- Updated dependencies [c5d59a0]
+- Updated dependencies [f203f40]
+- Updated dependencies [a823361]
+- Updated dependencies [ba35b8b]
+- Updated dependencies [0ec06cf]
+- Updated dependencies [480a070]
+- Updated dependencies [916080b]
+- Updated dependencies [1efecb3]
+- Updated dependencies [e5761c2]
+- Updated dependencies [c4cedd3]
+- Updated dependencies [8b0ab20]
+- Updated dependencies [7a99794]
+- Updated dependencies [0adc945]
+- Updated dependencies [ab0188c]
+- Updated dependencies [df37fd6]
+- Updated dependencies [94b44fd]
+- Updated dependencies [077a996]
+- Updated dependencies [8e7c413]
+- Updated dependencies [d6bb5ef]
+- Updated dependencies [adb476f]
+- Updated dependencies [db1e227]
+- Updated dependencies [38e448b]
+- Updated dependencies [76c64d3]
+- Updated dependencies [7a99794]
+- Updated dependencies [be44101]
+- Updated dependencies [7c321b9]
+- Updated dependencies [210ad31]
+- Updated dependencies [768654d]
+- Updated dependencies [6de3d71]
+- Updated dependencies [ab9df75]
+- Updated dependencies [d936116]
+- Updated dependencies [4660256]
+- Updated dependencies [753858b]
+  - @typesugar/core@0.6.0
+  - @typesugar/macros@0.6.0
+  - @typesugar/transformer-core@0.6.0
+  - @typesugar/lsp-common@0.3.1
+
 ## 0.5.0
 
 ### Minor Changes
