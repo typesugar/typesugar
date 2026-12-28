@@ -35,10 +35,10 @@
  * }
  *
  * // Auto-generates:
- * // - ReadUser: Read<User> from field Get instances
- * // - WriteUser: Write<User> from field Put instances
+ * // - User.Read: Read<User> from field Get instances
+ * // - User.Write: Write<User> from field Put instances
  *
- * const user = ReadUser.read(row);
+ * const user = User.Read.read(row);
  * ```
  *
  * ## Zero-Cost Specialization
@@ -586,7 +586,7 @@ export namespace Meta {
  *   email: string;   // uses Get.string
  * }
  *
- * // Generates ReadUser that reads each field using its Get instance
+ * // Generates User.Read, which reads each field using its Get instance
  * ```
  *
  * ## Composition
@@ -594,7 +594,7 @@ export namespace Meta {
  * Read instances can be composed:
  *
  * ```typescript
- * const readPair: Read<[User, Post]> = Read.product(ReadUser, ReadPost);
+ * const readPair: Read<[User, Post]> = Read.product(User.Read, Post.Read);
  * ```
  */
 export interface Read<A> {
@@ -776,7 +776,7 @@ export namespace Read {
  *   email: string;   // uses Put.string
  * }
  *
- * // Generates WriteUser that writes each field using its Put instance
+ * // Generates User.Write, which writes each field using its Put instance
  * ```
  */
 export interface Write<A> {

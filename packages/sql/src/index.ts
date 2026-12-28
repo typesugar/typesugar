@@ -10,7 +10,7 @@
  *
  * ## Type Inference
  * - `sql$` macro for compile-time type derivation from SQL
- * - `@derive(Meta)` for automatic encoder/decoder generation
+ * - `@derive(Read)`, `@derive(Write)` and `@derive(Codec)` for the instances of a row type
  *
  * ## Pure Database Operations
  * - `ConnectionIO` free monad for composable, pure database code
@@ -33,7 +33,7 @@
  * `;
  *
  * // Pure database program
- * const program = ConnectionIO.query(findUser.toQuery(), ReadUser)
+ * const program = ConnectionIO.query(findUser.toQuery(), User.Read)
  *   .flatMap(user => user
  *     ? ConnectionIO.pure(user)
  *     : ConnectionIO.execute(insertDefaultUser).map(() => null));
@@ -100,8 +100,8 @@ export type {
   DeriveColumn,
 } from "./typeclasses.js";
 
-// Use @derive(Read), @derive(Write), @derive(Codec), @derive(Meta) to generate
-// instances. The macro *definitions* import `typescript` and live in the
+// Use @derive(Read), @derive(Write), @derive(Codec) to generate
+// instances. What derives them imports `typescript` and live in the
 // `./macros` entry (PEP-050), not in this runtime `.` entry.
 
 // ============================================================================
@@ -157,7 +157,7 @@ export { flatMapConnectionIO } from "./do-instances.js";
 // ============================================================================
 // Query Builder DSL (runtime)
 // ============================================================================
-// The compile-time SQL macros (`sql`, `sql$`, `@derive(Meta|Read|
+// The compile-time SQL macros (`sql`, `sql$`, `@derive(Read|
 // Write|Codec)`) and `validateSqlSyntax` import `typescript`
 // and live in the `./macros` entry (PEP-050) — NOT in this runtime `.` entry.
 

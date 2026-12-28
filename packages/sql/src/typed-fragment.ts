@@ -445,7 +445,7 @@ function tupleSegments(n: number, prefix = "(", suffix = ")"): string[] {
  * @example
  * ```typescript
  * const user = { name: "Alice", email: "alice@example.com" };
- * const values = valuesTyped(UserMeta, user);
+ * const values = valuesTyped(NewUser.Write, user);
  * // TypedFragment<[string, string], Unit>
  * // SQL: "(?, ?)"
  * ```

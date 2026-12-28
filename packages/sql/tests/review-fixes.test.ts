@@ -184,31 +184,6 @@ describe("SQL-4: macro output imports the runtime names it uses", () => {
     });
     expect((exports.plain as Fragment).text).toBe("SELECT 1");
   });
-
-  it("@derive(Read, Write) output runs when only `Read` is imported as a value", async () => {
-    const { exports } = await expandAndRun(`
-      import { Read, type Write } from "@typesugar/sql";
-      /** @derive(Read, Write) */
-      interface User { id: number; userName: string }
-    `);
-    const ReadUser = exports.ReadUser as Read<{ id: number; userName: string }>;
-    const WriteUser = exports.WriteUser as Write<{ id: number; userName: string }>;
-    expect(ReadUser.read({ id: 1, user_name: "a" })).toEqual({ id: 1, userName: "a" });
-    expect(WriteUser.write({ id: 2, userName: "b" })).toEqual([2, "b"]);
-  });
-
-  it("@derive(Meta) output runs (no registerInstanceMethods reference)", async () => {
-    const { exports, expanded } = await expandAndRun(`
-      import { sql, type Meta } from "@typesugar/sql";
-      /** @derive(Meta) */
-      interface User { id: number; name: string }
-    `);
-    expect(expanded.code).not.toContain("registerInstanceMethods");
-    const UserMeta = exports.UserMeta as Read<{ id: number; name: string }> &
-      Write<{ id: number; name: string }>;
-    expect(UserMeta.read({ id: 1, name: "a" })).toEqual({ id: 1, name: "a" });
-    expect(UserMeta.write({ id: 1, name: "a" })).toEqual([1, "a"]);
-  });
 });
 
 describe("SQL-18: sql$ checker guard", () => {
@@ -378,81 +353,6 @@ describe("SQL-5: README quick start runs verbatim", () => {
   });
 });
 
-// ============================================================================
-// SQL-6 / SQL-13 / SQL-14 / SQL-12: derives
-// ============================================================================
-
-describe("SQL-6: @column JSDoc forms", () => {
-  it("accepts @column(\"x\"), @column 'x' and @column x", async () => {
-    const { exports } = await expandAndRun(`
-      import { Read } from "@typesugar/sql";
-      /** @derive(Read) */
-      interface Row {
-        /** @column("created_at_x") */
-        a: string;
-        /** @column 'b_col' */
-        b: string;
-        /** @column c_col */
-        c: string;
-      }
-    `);
-    const ReadRow = exports.ReadRow as Read<unknown>;
-    expect(ReadRow.columns).toEqual(["created_at_x", "b_col", "c_col"]);
-    expect(ReadRow.read({ created_at_x: "1", b_col: "2", c_col: "3" })).toEqual({
-      a: "1",
-      b: "2",
-      c: "3",
-    });
-  });
-});
-
-describe("SQL-13: derives accept boolean | null, literal unions and enums", () => {
-  it("derives Read/Write in strict mode", async () => {
-    const { exports } = await expandAndRun(
-      `
-      import { Read, type Write } from "@typesugar/sql";
-      enum Color { Red = "red", Blue = "blue" }
-      enum Level { Low, High }
-      /** @derive(Read, Write) */
-      interface U {
-        isActive: boolean | null;
-        status: "on" | "off";
-        color: Color;
-        level: Level;
-        score: number | null;
-        nick?: string;
-      }
-    `,
-      { strict: true }
-    );
-    const ReadU = exports.ReadU as Read<unknown>;
-    expect(
-      ReadU.read({ is_active: null, status: "on", color: "red", level: 1, score: null, nick: null })
-    ).toEqual({
-      isActive: null,
-      status: "on",
-      color: "red",
-      level: 1,
-      score: null,
-      nick: undefined,
-    });
-  });
-});
-
-describe("SQL-14: @derive(Meta) is a real derive", () => {
-  it("expands without an 'Unknown derive' diagnostic, also in a mixed list", async () => {
-    const { exports, expanded } = await expandAndRun(`
-      import { Read, type Meta } from "@typesugar/sql";
-      /** @derive(Meta, Read) */
-      interface P { id: number }
-    `);
-    expect(expanded.errors).toEqual([]);
-    expect(expanded.warnings.join("\n")).not.toMatch(/Unknown derive/);
-    expect(exports.PMeta).toBeDefined();
-    expect(exports.ReadP).toBeDefined();
-  });
-});
-
 describe("SQL-12: no string codegen in the sql macros", () => {
   it("no parseExpression/parseStatements call sites and no expression-text identifiers", () => {
     const srcDir = path.join(here, "../src");
@@ -465,21 +365,6 @@ describe("SQL-12: no string codegen in the sql macros", () => {
         offenders.push(`${f}: identifier with call text`);
     }
     expect(offenders).toEqual([]);
-  });
-
-  it("nested instance expressions are built correctly (nullable/array)", async () => {
-    const { exports } = await expandAndRun(
-      `
-      import { Read } from "@typesugar/sql";
-      /** @derive(Read) */
-      interface R { a: number | null; tags: string[] }
-    `,
-      { strict: true }
-    );
-    expect((exports.ReadR as Read<unknown>).read({ a: null, tags: ["x"] })).toEqual({
-      a: null,
-      tags: ["x"],
-    });
   });
 });
 

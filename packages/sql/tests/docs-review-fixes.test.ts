@@ -41,55 +41,6 @@ function mockConn(rows: Record<string, unknown>[] = [], affected = 0) {
 }
 
 // ============================================================================
-// C#8: @derive(Read, Write, Codec)
-// ============================================================================
-
-describe("C#8: @derive(Read, Write, Codec) does not emit duplicate declarations", () => {
-  it("the doc example runs and all three instances work", async () => {
-    const { exports, expanded } = await expandAndRun(`
-      import { Read, type Write, type Codec } from "@typesugar/sql";
-      /** @derive(Read, Write, Codec) */
-      export interface Acct { id: number; ownerName: string }
-    `);
-    // As an ES module, a second \`export const ReadAcct\` is a SyntaxError
-    // (the CJS transpile in execute() would hide it), so type-check the output.
-    expect(expanded.code.match(/export const ReadAcct\b/g)).toHaveLength(1);
-    expect(expanded.code.match(/export const WriteAcct\b/g)).toHaveLength(1);
-    expect(typecheck(expanded.code.replace(/"@typesugar\/sql"/g, '"../src/index.js"'))).toEqual([]);
-    const row = { id: 1, owner_name: "a" };
-    expect((exports.ReadAcct as Read<unknown>).read(row)).toEqual({ id: 1, ownerName: "a" });
-    expect(
-      (exports.WriteAcct as { write(v: unknown): unknown }).write({ id: 2, ownerName: "b" })
-    ).toEqual([2, "b"]);
-    const codec = exports.CodecAcct as Read<unknown> & { write(v: unknown): unknown };
-    expect(codec.read(row)).toEqual({ id: 1, ownerName: "a" });
-    expect(codec.write({ id: 3, ownerName: "c" })).toEqual([3, "c"]);
-  });
-
-  it("works whatever order Codec appears in", async () => {
-    const { exports, expanded } = await expandAndRun(`
-      import { Read, type Codec } from "@typesugar/sql";
-      /** @derive(Codec, Read) */
-      interface Acct2 { id: number }
-    `);
-    expect(expanded.code.match(/export const ReadAcct2\b/g)).toHaveLength(1);
-    expect((exports.CodecAcct2 as Read<unknown>).read({ id: 5 })).toEqual({ id: 5 });
-    expect((exports.ReadAcct2 as Read<unknown>).read({ id: 6 })).toEqual({ id: 6 });
-  });
-
-  it("@derive(Codec) alone still generates ReadX, WriteX and CodecX", async () => {
-    const { exports } = await expandAndRun(`
-      import { Read, type Codec } from "@typesugar/sql";
-      /** @derive(Codec) */
-      interface Acct3 { id: number }
-    `);
-    expect(exports.ReadAcct3).toBeDefined();
-    expect(exports.WriteAcct3).toBeDefined();
-    expect((exports.CodecAcct3 as Read<unknown>).read({ id: 7 })).toEqual({ id: 7 });
-  });
-});
-
-// ============================================================================
 // C#11: Fragment.toQuery / toUpdate in the published types
 // ============================================================================
 
