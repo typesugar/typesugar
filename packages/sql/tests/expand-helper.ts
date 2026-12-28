@@ -131,7 +131,7 @@ export function typecheck(input: string): string[] {
     strict: true,
     noEmit: true,
     skipLibCheck: true,
-    types: [],
+    types: ["node"],
   };
   const host = ts.createCompilerHost(options);
   const origGet = host.getSourceFile.bind(host);

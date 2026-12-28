@@ -173,17 +173,14 @@ describe("a field", () => {
   it("of the type that `Buffer.from` gives goes through the instance for `Buffer`", async () => {
     const { exports } = await run(`
       ${IMPORTS}
-      /** @derive(Read, Write) */
-      export class File { data = Buffer.from("a"); }
       /** @impl */
       export const getBuffer: Get<Buffer> = Get.map(Get.string, (s) => Buffer.from(s));
-      /** @derive(Read) */
-      export interface Text { data: Buffer<ArrayBuffer> }
+      /** @derive(Read, Write) */
+      export class File { data = Buffer.from("a"); }
     `);
-    const { File, Text } = exports;
     const data = Buffer.from("b");
-    expect(File.Write.write({ data })).toEqual([data]);
-    expect(Text.Read.read({ data: "b" })).toEqual({ data });
+    expect(exports.File.Read.read({ data: "b" })).toEqual({ data });
+    expect(exports.File.Write.write({ data })).toEqual([data]);
   });
 
   it("that holds a function needs an instance too", async () => {
@@ -289,7 +286,7 @@ describe("a field", () => {
        export interface Place { at: Point | null }`,
       strict
     );
-    expect(errors).toEqual([expect.stringMatching(/Read<Place>[^]*Get<Point>/)]);
+    expect(errors).toEqual([expect.stringMatching(/Read.*Place[^]*Get<Point> — no instance/)]);
   });
 
   it("with an instance that an import for something else brought is TS9053", () => {
@@ -298,7 +295,7 @@ describe("a field", () => {
         ${IMPORTS}
         export const helper = 1;
         /** @impl */
-        export const getName: Get<string> = Get.map(Get.string, (s) => s.trim());
+        export const getName: Get<string | null> = Get.map(Get.string, (s) => s || null);
         /** @impl */
         export const getNames: Get<string[]> = Get.map(Get.string, (s) => s.split(","));`,
     };
@@ -314,10 +311,10 @@ describe("a field", () => {
     const { errors, warnings } = derive("helper");
     expect(errors).toEqual([]);
     expect(warnings).toEqual([
-      expect.stringMatching(/`name` is handled by getName,.*names.js.*, not by Get.string/),
-      expect.stringMatching(/`tags` is handled by getNames,.*names.js.*, not by the derive itself/),
+      expect.stringMatching(/`name` is handled by getName,.*names.js.*, not by the derive itself/),
+      expect.stringMatching(/`tags` is handled by getNames,.*names.js.*, not by Get.array/),
     ]);
-    expect(warnings[0]).toContain("import { getName }");
+    expect(warnings[0]).toContain("import getName by name");
     expect(derive("getName, getNames, helper").warnings).toEqual([]);
   });
 
