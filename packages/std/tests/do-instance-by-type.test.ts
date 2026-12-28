@@ -450,6 +450,22 @@ const s = seq: { a << t; b << t; } yield: { a + b };`;
     ]);
   });
 
+  // `Loading` is one `Task`, so its instance isn't as good for the others.
+  it.each([
+    ["Task<string>", "all.flatMap(t"],
+    ["Loading", "loading.flatMap(t"],
+  ])("an alias's own instance is for that alias: %s", (type, expected) => {
+    const { errors, code } = expandWith(
+      LIB,
+      `import { Task } from "./lib.js";
+type Loading = Task<number>;${staticInstance("FlatMap<Loading>", "loading")}${staticInstance("FlatMap<Task>", "all")}
+declare const t: ${type};
+const s = seq: { a << t; b << t; } yield: { a };`
+    );
+    expect(errors).toEqual([]);
+    expect(code).toContain(expected);
+  });
+
   it.each(["N.Task", "T"])("it comes before a tag of its name: FlatMap<%s>", (type) => {
     const { errors, code } = expandWith(
       LIB,
