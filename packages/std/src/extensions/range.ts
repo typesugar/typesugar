@@ -42,13 +42,14 @@ export function step(r: Range, s: number): Range {
  */
 export function reversed(r: Range): Range {
   const n = size(r);
-  if (n === 0) return { start: r.start, end: r.start, stride: -r.stride, inclusive: false };
+  if (n === 0)
+    return { start: r.start, end: r.start, stride: -r.stride, inclusive: false } as Range;
   return {
     start: r.start + (n - 1) * r.stride,
     end: r.start,
     stride: -r.stride,
     inclusive: true,
-  };
+  } as Range;
 }
 
 // ============================================================================

@@ -281,7 +281,9 @@ exist (TS2339). Add std's declarations of these methods to the `types` of the ts
 }
 ```
 
-They have the methods of std's own `Range` too, as in `(1).to(3).toArray()`.
+They have the methods of std's own `Range` too, as in `(1).to(3).toArray()`. An object literal lacks them,
+so `const r: Range = { start: 1, end: 3, stride: 1, inclusive: true }` is an error there: make a range with `to`, `until`
+and `step`.
 
 The declarations are there whatever a file imports, so TypeScript doesn't say when the import of `clamp` is missing.
 typesugar does: each `n.clamp` or `n["clamp"]` that it can't turn into a function call is an error

@@ -18,6 +18,9 @@ declare global {
   /**
    * Empty, but for a ts-patched tsc: `globals.ts` declares the methods here. It can't add them to
    * `Range` itself, because the build puts that in a file whose name changes.
+   *
+   * An object literal lacks those methods, so where `globals.ts` is in the program, as it is in std's
+   * own, one needs `as Range`.
    */
   interface RangeExtensions {}
 }
