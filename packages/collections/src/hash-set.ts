@@ -1,16 +1,18 @@
 import type { Eq, Hash } from "@typesugar/std";
+import { implicit, type Implicit } from "@typesugar/typeclass";
 import { HashMap } from "./hash-map.js";
 
 /**
  * A set whose elements are the same when `Eq` says they are equal. It keeps the
- * first of two equal elements. See `HashMap` for iteration and NaN.
+ * first of two equal elements. See `HashMap` for iteration,
+ * NaN and an `Eq` of your own.
  */
 export class HashSet<K> {
   private readonly _eq: Eq<K>;
   private readonly _hash: Hash<K>;
   private readonly _map: HashMap<K, true>;
 
-  constructor(eq: Eq<K>, hash: Hash<K>) {
+  constructor(eq: Implicit<Eq<K>> = implicit(), hash: Implicit<Hash<K>> = implicit()) {
     this._eq = eq;
     this._hash = hash;
     this._map = new HashMap(eq, hash);
@@ -56,6 +58,8 @@ export class HashSet<K> {
     return result;
   }
 
+  // remove-in 0.7.0: this
+  /** @deprecated Write `[...set]`. */
   toArray(): K[] {
     return [...this];
   }
