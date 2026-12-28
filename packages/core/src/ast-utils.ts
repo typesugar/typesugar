@@ -922,6 +922,12 @@ export function isInCommentLine(before: string): boolean {
   return /^\s*(\*(?!\s*as\b)|\/\/)/.test(before) && !/\*\/|[\r\u2028\u2029]/.test(before);
 }
 
+/** What follows a JSDoc tag's name on its line: `Eq<Point>` for `@impl Eq<Point>`. */
+export function textBesideTag(tag: ts.JSDocTag): string {
+  const text = tag.getSourceFile().text.slice(tag.tagName.end);
+  return /^[^\r\n]*?(?=\s*(?:\*+\/|[\r\n]|$))/.exec(text)![0].trim();
+}
+
 /**
  * Where a tag stands: at the start of a comment line, after something else on
  * its line, or in an example (a fence, backticks, a comment in a comment, or the text
@@ -964,7 +970,10 @@ export function jsDocTagPosition(tag: ts.JSDocTag): "line start" | "mid-line" | 
   // line-start `@derive` example code. Treating every tag after `@example`
   // as code silently dropped a real `@derive`/`@impl`/`@typeclass` written
   // below an example.
-  if (inFence || prefix.includes("/**")) return "example";
+  // A second `*` is of a quoted comment, if one was opened above; else it is a bullet.
+  const quoted =
+    /^[ \t]*\*/.test(prefix) && text.slice(commentStart + 3, lineStart).includes("/**");
+  if (inFence || quoted || prefix.includes("/**")) return "example";
   if (/^[ \t]*$/.test(prefix)) return "line start";
   if (hasOpenBackticks(prefix)) return "example";
   // The text of a tag runs to the next one that starts a line.

@@ -314,6 +314,7 @@ export {
   mayHaveTag,
   mentions,
   jsDocTagPosition,
+  textBesideTag,
   tagsOfEarlierComments,
   deriveTagNames,
   parseDeriveList,
