@@ -4552,29 +4552,10 @@ registerBuiltinDerivation("Default", {
   hasFieldInstance: () => true,
 
   deriveProduct(ctx, typeName, meta) {
-    if (!meta.fieldNames || !meta.fieldTypes) return null;
     const types = mirrorTypes.get(meta);
-    const defaults = meta.fieldNames
-      .map((name, i) => {
-        const ft = meta.fieldTypes![i];
-        const stripped = stripNullableText(ft);
-        const type = types?.fieldTypes[i];
-        const split = type && splitNullable(ctx, type);
-        const optional = types?.optional[i];
-        const own = type && inField(name, () => wholeRef(ctx, STD_DEFAULT, type, { optional }));
-        let val: string;
-        if (own) val = `${own}.default()`;
-        else if (split ? split.nullable : stripped !== ft.trim()) val = "undefined";
-        else if (split && arrayElementType(ctx, split.base)) val = "[]";
-        else if (ft === "number") val = "0";
-        else if (ft === "string") val = '""';
-        else if (ft === "boolean") val = "false";
-        else if (ft.endsWith("[]")) val = "[]";
-        else val = `({} as ${ft})`;
-        return `${objKey(name)}: ${val}`;
-      })
-      .join(", ");
-    return `({ default(): ${typeName} { return { ${defaults} }; } })`;
+    if (!types) return null;
+    const value = defaultObject(ctx, types.self, [types.self]);
+    return `({ default(): ${typeName} { return ${value} as unknown as ${typeName}; } })`;
   },
 });
 
@@ -4637,8 +4618,8 @@ registerBuiltinDerivation("Json", {
       .map((name) => jsonFieldCheck(ctx, tests, types.self, name, "value"))
       .join(" ");
     const result = reads
-      ? `const value = { ...obj, ${converted.join(", ")} }; ${checksRead} return value`
-      : "return obj";
+      ? `const value = { ...obj, ${converted.join(", ")} }; ${checksRead} return ${ofItsClass(ctx, types.self, "value")}`
+      : `return ${ofItsClass(ctx, types.self, "obj")}`;
     return withJsonHelpers(
       `({ toJson(a: ${typeName}): unknown { return { ${toFields} }; }, fromJson(json: unknown): ${typeName} { if (typeof json !== "object" || json === null) throw new Error("Expected object"); const obj = json as Record<string, ${reads ? "any" : "unknown"}>; ${checks} ${result} as unknown as ${typeName}; } })`,
       reads,
@@ -4895,6 +4876,131 @@ function lexCompare(
   return fields
     .map((f) => compareStatements(f.shape, accessField(a, f), accessField(b, f)))
     .join(" ");
+}
+
+// ---------------------------------------------------------------------------
+// The value a derived Default makes
+// ---------------------------------------------------------------------------
+
+/** An object with the default value of each field of `t`, which is inside each of `within`. */
+function defaultObject(ctx: MacroContext, t: ts.Type, within: readonly ts.Type[]): string {
+  const symbolOf = (name: string): ts.Symbol | undefined => t.getProperty(name);
+  const fields = [...dataProperties(ctx, t, false), ...functionProperties(ctx, t)]
+    .filter(({ name }) => !symbolOf(name) || !isComputedProperty(symbolOf(name)!))
+    .map(({ name, type, optional }) => {
+      const value = inField(name, () => defaultValue(ctx, type, within, optional));
+      return `${objKey(name)}: ${value}`;
+    });
+  return ofItsClass(ctx, t, `{ ${fields.join(", ")} }`);
+}
+
+/**
+ * The default value of `t`: what its instance gives, or `undefined` or `null` if it can be that,
+ * or the least value that the type has. Refused for a type without one.
+ */
+function defaultValue(
+  ctx: MacroContext,
+  t: ts.Type,
+  within: readonly ts.Type[],
+  optional = false
+): string {
+  const { typeChecker: checker } = ctx;
+  const own = wholeRef(ctx, STD_DEFAULT, t, { optional });
+  if (own) return `${own}.default()`;
+  const members = t.isUnion() ? t.types : [t];
+  if (optional || members.some(isUndefinedType)) return "undefined";
+  if (members.some((m) => m.flags & ts.TypeFlags.Null)) return "null";
+  const instance = fieldInstanceRef(ctx, STD_DEFAULT, t, { inPlace: true });
+  if (instance) return `${instance}.default()`;
+
+  const refuse = (why: string): never => {
+    throw new DerivationRefused(
+      `a derive can't make a value of type ${checker.typeToString(t)}: ${why}. ` +
+        `Declare a Default for it with @impl, or make the field optional`
+    );
+  };
+  const { flags } = t;
+  if (flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.NonPrimitive)) return "{}";
+  if (flags & ts.TypeFlags.Boolean) return "false";
+  if (t.isUnion()) {
+    // As in Rust's `#[default]`, no member of a union of objects stands out. Of literals, the first.
+    if (!t.types.every(isPrimitiveLike)) return refuse("none of its members is the obvious one");
+    return defaultValue(ctx, unionMembers(checker, t)[0], within);
+  }
+  if (flags & ts.TypeFlags.BooleanLiteral) return checker.typeToString(t);
+  if (t.isStringLiteral() || t.isNumberLiteral()) return literalText(t.value);
+  if (flags & ts.TypeFlags.BigIntLiteral) {
+    const { negative, base10Value } = (t as ts.BigIntLiteralType).value;
+    return `${negative ? "-" : ""}${base10Value}n`;
+  }
+  if (flags & ts.TypeFlags.NumberLike) return "0";
+  if (flags & ts.TypeFlags.String) return '""';
+  if (flags & ts.TypeFlags.BigInt) return "0n";
+  const brandOf = t.isIntersection() && t.types.find((m) => isPrimitiveLike(m));
+  if (brandOf) return defaultValue(ctx, brandOf, within);
+  if (!(flags & (ts.TypeFlags.Object | ts.TypeFlags.Intersection))) {
+    return refuse("no code gives one");
+  }
+
+  const lib = (name: string): string => builtinName(ctx, name);
+  if (arrayElementType(ctx, t)) return "[]";
+  if (checker.isTupleType(t)) {
+    const { target } = t as ts.TupleTypeReference;
+    const required = checker
+      .getTypeArguments(t as ts.TypeReference)
+      .filter((_, i) => target.elementFlags[i] & ts.ElementFlags.Required);
+    return `[${required.map((e) => defaultValue(ctx, e, within)).join(", ")}]`;
+  }
+  const container = isLibType(ctx, t) ? JSON_CONTAINERS[t.symbol?.name] : undefined;
+  if (container === "set") return `new ${lib("Set")}()`;
+  if (container === "map") return `new ${lib("Map")}()`;
+  if (container === "date") return `new ${lib("Date")}(0)`;
+  if (t.getCallSignatures().length + t.getConstructSignatures().length > 0) {
+    return refuse("it is a function");
+  }
+  if (within.includes(t)) return refuse("it holds another one of itself");
+  if (within.length > MAX_DEFAULT_DEPTH) return refuse("it has no end");
+  refuseBuiltinUnder(ctx, t);
+  if (isLibType(ctx, t)) return refuse("it is a built-in");
+  const isInterface = !isClassInstanceType(ctx, t);
+  const missing =
+    unnamedPartsOf(ctx, t)[0]?.reason ??
+    (isInterface &&
+      t.getProperties().some((p) => p.flags & ts.SymbolFlags.Method && !isOptional(p)) &&
+      "it has a method");
+  if (missing) return refuse(missing);
+  return defaultObject(ctx, t, [...within, t]);
+}
+
+const MAX_DEFAULT_DEPTH = 50;
+
+const isOptional = (property: ts.Symbol): boolean =>
+  (property.flags & ts.SymbolFlags.Optional) !== 0;
+
+/** A string or number literal as code: a negative number is no literal of its own. */
+function literalText(value: string | number): string {
+  return JSON.stringify(value);
+}
+
+/**
+ * `fields`, the code of a plain object with the fields of a `t`, as a `t`: with the methods and
+ * getters of its class, if it is a class. The constructor isn't called.
+ */
+function ofItsClass(ctx: MacroContext, t: ts.Type, fields: string): string {
+  if (!isClassInstanceType(ctx, t)) return fields;
+  // The name is this file's.
+  deriveState.scopeDependence++;
+  const name = valueNameOf(ctx, t.symbol);
+  if (!name) {
+    const type = ctx.typeChecker.typeToString(t);
+    throw new DerivationRefused(
+      `a ${type} has the methods of its class, and this file has no name for that. ` +
+        `Import the class itself (\`import { ${type} } from …\`, without \`type\`)`
+    );
+  }
+  const object = builtinName(ctx, "Object");
+  // Not `Object.assign`, which calls setters, `__proto__` included.
+  return `${object}.create(${name}.prototype, ${object}.getOwnPropertyDescriptors(${fields}))`;
 }
 
 // ---------------------------------------------------------------------------
