@@ -135,7 +135,7 @@ interface Pair { x: number; y: number; }
       fieldTypeclass: PRETTY,
       hasFieldInstance: () => true,
       deriveProduct: (_ctx, typeName) =>
-        `({ mark: "!", pretty(a: ${typeName}) { return a.name + arguments.length + this.mark; } })`,
+        `({ pretty(a: ${typeName}) { return a.name + arguments.length; } })`,
     });
     const code = `
 import { implicit } from "typesugar";

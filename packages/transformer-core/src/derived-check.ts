@@ -15,6 +15,7 @@
 
 import * as ts from "typescript";
 import { isOwnSourceFile } from "@typesugar/core";
+import { moveAddedInstances } from "@typesugar/macros";
 import { type DerivedPart, TextWithDerivedCode } from "./derived-code.js";
 import {
   Directives,
@@ -128,7 +129,9 @@ export function checkWithDerivedCode(
   for (const file of program.getSourceFiles()) {
     if (!files.has(key(file.fileName))) continue;
     const written = source.getSourceFile(file.fileName);
+    const text = texts.get(key(file.fileName));
     if (written) ofSyntax.push(...source.getSyntacticDiagnostics(written));
+    if (written && text) moveAddedInstances(written, file, (start) => text.fromSource(start));
     const directives = written && new Directives(written);
     // `namespace Shop { interface Item {} }` is erasable as written, and no longer with `Item.Eq` in it.
     const isOwn = ({ code, start }: ts.Diagnostic): boolean =>
@@ -142,7 +145,6 @@ export function checkWithDerivedCode(
       found.push(d);
     }
     if (written) {
-      const text = texts.get(key(file.fileName));
       const isWritten = (node: ts.Node) => typeof text?.toSource(node.getStart(file)) !== "object";
       const left = leftOperators({ program: source, file: written }, { program, file, isWritten });
       operators.push(...left.filter((d) => !directives?.accept(d)));

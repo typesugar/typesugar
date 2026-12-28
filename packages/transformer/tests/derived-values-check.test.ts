@@ -136,6 +136,29 @@ export const same = Vec.Eq;
     expect(said).toContain("`Vec.Eq` exists when `Vec` derives it: write `/** @derive(Eq) */`");
   });
 
+  it("an argument that doesn't go with the instance of a call is said once", async () => {
+    const use = `import { type Eq, implicit } from "typesugar";
+import { Vec } from "./lib.js";
+/** @typeclass */
+interface GraphLike<G, N> { nodes(graph: G): N[] }
+/** @impl */
+const linksGraph: GraphLike<Map<number, number>, number> = { nodes: (graph) => [...graph.keys()] };
+function has<G, N>(graph: G, node: N, GL: GraphLike<G, N> = implicit()): boolean {
+  return GL.nodes(graph).includes(node);
+}
+const links = new Map([[1, 2]]);
+/** @derive(Eq) */
+interface Own { n: number }
+export const eqs = [Vec.Eq, Own.Eq];
+export const right = has(links, 1);
+export const wrong = has(links, "one");
+`;
+    const said = await expectBoth(project("argument", { "lib.ts": LIB, "use.ts": use }), [
+      "use.ts(15,33) TS9014",
+    ]);
+    expect(said).toContain("`string` where `linksGraph` has `number`");
+  });
+
   it("JavaScript that is checked", async () => {
     const right = `import { Pt, Shop, Vec } from "./lib.js";
 export const all = [Vec.Eq.equals({ v: 1 }, { v: 1 }), Pt(1).x, Shop.Item.Eq.equals({ n: 1 }, { n: 2 })];
