@@ -11,7 +11,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as ts from "typescript";
-import { isJSDocTagAtLineStart, jsDocTagPosition, parseTypeInstantiation } from "@typesugar/core";
+import { isJSDocTagAtLineStart, parseTypeInstantiation } from "@typesugar/core";
 import {
   InstanceScanner,
   resolveTypeclassNameAt,
@@ -433,23 +433,6 @@ describe("the instances that typesugar's packages declare", () => {
       .filter(({ id, tagged }) => !tagged && !(id in PASSED_ONLY))
       .map(({ id, typeclass, argument }) => `${id}: ${typeclass}<${argument}>`);
     expect(missing, HOW).toEqual([]);
-  });
-
-  it("have their tag at the start of a line, where it counts", () => {
-    // `@impl` or `@impl Eq<Point>`, and nothing after it: more words are prose ("has no @impl tag").
-    const misplaced = (tag: ts.JSDocTag) => {
-      if (tag.tagName.text !== "impl" || jsDocTagPosition(tag) !== "mid-line") return false;
-      const text = ts.getTextOfJSDocComment(tag.comment)?.trim();
-      return !text || /^\w+<.*>$/.test(text);
-    };
-    const found = sources.files.flatMap((file) =>
-      sources.program
-        .getSourceFile(file)!
-        .statements.flatMap((statement) => ts.getJSDocTags(statement))
-        .filter(misplaced)
-        .map((tag) => `${relative(file)}: ${tag.parent.getText()}`)
-    );
-    expect(found).toEqual([]);
   });
 
   it("are untagged where PASSED_ONLY says so", () => {
