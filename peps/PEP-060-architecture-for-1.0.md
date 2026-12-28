@@ -862,6 +862,10 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      sections are rewritten and Safety Guarantee 1 becomes true; the macro-author guide
      says expansions must type-check. The changeset carries a **Breaking:** note (errors
      the rules hid now show; Q1's conversions; `.d.ts` gains members; flags renamed).
+     _Condition:_ operators that are left as written are reported on B and in the editor
+     too. On a derived constructor's value the source check refuses `V(1) + V(2)`, `===`,
+     `<` and `.double()`, and `--strict` says nothing of `===` and `<`: TypeScript accepts
+     both, and they then compare references.
      _Success:_ no suppression rule remains (`git grep -I DiagnosticSuppressionRule`
      finds nothing in `packages/`); the exit-code and check/build agreement suites pass in
      their rewritten form; each fork builds clean, or each new error is one W0 classified
