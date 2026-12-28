@@ -19,6 +19,7 @@ globalRegistry.register(
   defineTaggedTemplateMacro({
     name: "myTag",
     module: "my-macro-package", // only expand myTag imported from this package
+    mustExpand: true,
     expand(ctx, node) {
       const template = node.template;
       // Handle the template...
@@ -72,6 +73,7 @@ globalRegistry.register(
   defineTaggedTemplateMacro({
     name: "upper",
     module: "my-macro-package",
+    mustExpand: true,
     expand(ctx, node) {
       const template = node.template;
 
@@ -107,6 +109,7 @@ globalRegistry.register(
   defineTaggedTemplateMacro({
     name: "query",
     module: "my-macro-package",
+    mustExpand: true,
     expand(ctx, node) {
       const f = ctx.factory;
       const template = node.template;
@@ -154,6 +157,7 @@ globalRegistry.register(
   defineTaggedTemplateMacro({
     name: "pattern",
     module: "my-macro-package",
+    mustExpand: true,
     expand(ctx, node) {
       const template = node.template;
       if (!ts.isNoSubstitutionTemplateLiteral(template)) {
@@ -192,6 +196,7 @@ globalRegistry.register(
   defineTaggedTemplateMacro({
     name: "typed",
     module: "my-macro-package",
+    mustExpand: true,
     expand(ctx, node) {
       const typeArg = node.typeArguments?.[0];
       const typeText = typeArg ? typeArg.getText(ctx.sourceFile) : "unknown";
@@ -212,6 +217,7 @@ globalRegistry.register(
   defineTaggedTemplateMacro({
     name: "config",
     module: "my-macro-package",
+    mustExpand: true,
     expand(ctx, node) {
       const template = node.template;
       if (!ts.isNoSubstitutionTemplateLiteral(template)) {
@@ -247,6 +253,7 @@ globalRegistry.register(
   defineTaggedTemplateMacro({
     name: "verbatim",
     module: "my-macro-package",
+    mustExpand: true,
     expand(ctx, node) {
       const template = node.template;
       if (!ts.isNoSubstitutionTemplateLiteral(template)) {
@@ -297,6 +304,7 @@ globalRegistry.register(
   defineTaggedTemplateMacro({
     name: "json",
     module: "my-macro-package",
+    mustExpand: true,
     expand(ctx, node) {
       const template = node.template;
       if (!ts.isNoSubstitutionTemplateLiteral(template)) {

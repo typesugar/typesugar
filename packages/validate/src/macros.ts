@@ -1711,6 +1711,7 @@ function applyToArgument(
 export const validateMacro = defineExpressionMacro({
   name: "validate",
   module: VALIDATE_MODULE,
+  mustExpand: true,
   description: "Generate a runtime validator returning ValidatedNel",
 
   expand(
@@ -1807,6 +1808,7 @@ export const validateMacro = defineExpressionMacro({
 export const isMacro = defineExpressionMacro({
   name: "is",
   module: VALIDATE_MODULE,
+  mustExpand: true,
   description: "Generate a boolean type guard function",
 
   expand(
@@ -1891,6 +1893,7 @@ function expandAssert(name: string) {
 export const assertMacro = defineExpressionMacro({
   name: "assert",
   module: VALIDATE_MODULE,
+  mustExpand: true,
   description: "Generate an assertion function",
   expand: expandAssert("assert"),
 });
@@ -1907,6 +1910,7 @@ export const assertMacro = defineExpressionMacro({
 export const assertTypeMacro = defineExpressionMacro({
   name: "assertType",
   module: VALIDATE_MODULE,
+  mustExpand: true,
   description: "Generate an assertion function (alias of assert<T>())",
   expand: expandAssert("assertType"),
 });
