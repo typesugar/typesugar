@@ -50,7 +50,6 @@
 
 import * as ts from "typescript";
 import {
-  declaringFileOf,
   defineExpressionMacro,
   globalRegistry,
   hasSourceText,
@@ -93,7 +92,7 @@ import {
 import { isSameType, isTypeReference } from "./same-type.js";
 import { summonInstanceExpression } from "./typeclass.js";
 import { BindingTypes } from "./binding-types.js";
-import { programHasImplicits, reportUndefinedInstances } from "./unfilled-implicits.js";
+import { reportUndefinedInstances } from "./unfilled-implicits.js";
 import { canBeDerived, derivationForFix, tryDeriveViaGeneric } from "./auto-derive.js";
 import type { InstanceType } from "./generic-instance.js";
 import { useInstance } from "./instance-use.js";
@@ -109,7 +108,7 @@ import {
   typeclassNodeOf,
   typeNameOf,
 } from "./implicit-names.js";
-import { mayDeclareImplicits } from "./implicit-files.js";
+import { mayTakeImplicits } from "./implicit-files.js";
 import {
   decidingArguments,
   type FillableCall,
@@ -1087,15 +1086,13 @@ function calledFunction(ctx: AskingContext, callExpr: FillableCall): Called | un
   const { program, typeChecker: checker } = ctx;
   const args = writtenArguments(callExpr);
   try {
-    if (!programHasImplicits(ctx)) return undefined;
     const signature = checker.getResolvedSignature(callExpr);
     if (!signature) return undefined;
     const target = functionCallTarget(ctx, callExpr);
     if (target) {
       return hasImplicitParams(target, checker) ? { decl: target, args: args.slice(1) } : undefined;
     }
-    const file = declaringFileOf(signature);
-    if (file && !mayDeclareImplicits(program, file)) return undefined;
+    if (!mayTakeImplicits(program, signature)) return undefined;
     const decl = signature.getDeclaration() as ts.SignatureDeclaration | undefined;
     return decl?.parameters && hasImplicitParams(decl, checker)
       ? { decl, args, signature }

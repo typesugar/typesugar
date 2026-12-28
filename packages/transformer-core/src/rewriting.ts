@@ -65,7 +65,6 @@ import {
   type RewrittenCall,
   type SugaredType,
   type SugaredTypeHost,
-  programHasImplicits,
   untypedInitializer,
   builtOn,
   isMethodCall,
@@ -520,9 +519,8 @@ function reportUnfilledImplicit(
   functionName: string,
   signatures: () => readonly ts.Signature[] | undefined
 ): void {
-  if (!programHasImplicits(ctx)) return;
   const { typeChecker: checker } = ctx;
-  const found = signatures()?.filter((signature) => takesInstance(checker, signature)) ?? [];
+  const found = signatures()?.filter((signature) => takesInstance(ctx, signature)) ?? [];
   if (found.length === 0) return;
   const at = ts.getParseTreeNode(node, ts.isCallExpression) ?? node;
   const { expression: receiver, name } = node.expression as ts.PropertyAccessExpression;
