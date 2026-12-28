@@ -294,7 +294,7 @@ function main() {
   console.log(`Products loaded: ${catalog.size}`);
   console.log(`Featured: ${featuredIds.size} products`);
   console.log(`Product fields: [${productFields.join(", ")}]`);
-  console.log(`Product schema: ${productSchema.name}, ${productSchema.fields?.length ?? 0} fields\n`);
+  console.log(`Product schema: ${productSchema.name}, ${productSchema.fields.length} fields\n`);
 
   // --- Money operations (using typeclass instances directly) ---
   const price1 = new Money(1999, "USD");
