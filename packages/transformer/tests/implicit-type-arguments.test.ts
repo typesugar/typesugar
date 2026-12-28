@@ -1616,6 +1616,25 @@ export const make = (kind: Handler["kind"]): Handler =>
     ]);
   });
 
+  it.each([
+    ["shows it", "S?: Implicit<Show<number>>", 0],
+    ["can leave it out", "S?: Show<number>", 1],
+  ])(
+    "one in the place of a type parameter is right if each type of its union %s",
+    (_, S, count) => {
+      const { errors } = transform({
+        "main.ts": `${HEAD.replace("{ implicit }", "{ implicit, type Implicit }")}
+type Fns = { a: (a: number, ${S}) => string; b: (a: 1 | "x", ${S}) => string };
+export const make = <F extends Fns["a"] | Fns["b"]>() =>
+  ((a: any, S: Show<number> = implicit()) => S.show(a)) as F;
+export const ofKey = <K extends keyof Fns>(key: K) =>
+  ((a: any, S: Show<number> = implicit()) => S.show(a)) as Fns[K];
+`,
+      });
+      expect(errors).toEqual(Array(count * 2).fill(expect.stringContaining("[TS9016]")));
+    }
+  );
+
   it("undefined passed for it is an error, and what may be undefined a warning", () => {
     const { errors, messages } = transform({
       "main.ts": `${HEAD}

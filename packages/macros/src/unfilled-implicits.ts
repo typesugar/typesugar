@@ -114,8 +114,9 @@ function placeOf(checker: ts.TypeChecker, decl: ts.SignatureDeclaration) {
 }
 
 /**
- * The signatures of each member of `type`. Not those that TypeScript combines for a call of a union:
- * a value that is narrowed to one member is called as that one.
+ * The signatures of each member of `type`, or of what a type parameter extends. Not those that
+ * TypeScript combines for a call of a union: a value that is narrowed to one member is called as
+ * that one.
  */
 function signaturesIn(
   checker: ts.TypeChecker,
@@ -123,8 +124,10 @@ function signaturesIn(
   kind: ts.SignatureKind
 ): readonly ts.Signature[] {
   const own = checker.getNonNullableType(type);
-  const members = own.isUnion() ? own.types : [own];
-  return members.flatMap((member) => checker.getSignaturesOfType(member, kind));
+  const constraint = checker.getBaseConstraintOfType(own) ?? own;
+  return constraint.isUnion()
+    ? constraint.types.flatMap((member) => signaturesIn(checker, member, kind))
+    : checker.getSignaturesOfType(constraint, kind);
 }
 
 /** Those in `{ S = implicit() }`. */
