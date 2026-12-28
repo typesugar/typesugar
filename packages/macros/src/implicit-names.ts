@@ -6,6 +6,8 @@
 
 import * as ts from "typescript";
 import {
+  declaringFiles,
+  isDefaultLibFile,
   isSyntheticNode,
   packageNameOfSourceFile,
   packageNameOfSpecifier,
@@ -90,7 +92,7 @@ export function insideImplicit(
     return type.types.map((t) => insideImplicit(t, checker, depth + 1)).find((t) => t);
   }
   if (!isNamedType(type)) return undefined;
-  const decls = typeDeclarationsOf(type, checker);
+  const decls = aliasDeclarationsOf(type, checker);
   if (decls ? declareOurs("Implicit", decls) : isNamedImplicit(type))
     return type.typeArguments?.[0];
   const alias = decls?.find(ts.isTypeAliasDeclaration);
@@ -101,18 +103,27 @@ export function insideImplicit(
 export function insideImplicitType(checker: ts.TypeChecker, type: ts.Type): ts.Type {
   const given = checker.getNonNullableType(type);
   const { aliasSymbol: alias, aliasTypeArguments } = given;
-  const isImplicit = alias && declareOurs("Implicit", declarationsOf(checker, alias));
+  const isImplicit =
+    alias?.name === "Implicit" && declareOurs("Implicit", declarationsOf(checker, alias));
   return (isImplicit && aliasTypeArguments?.[0]) || given;
 }
 
-/** What declares the type that `node` names, if something does. */
-function typeDeclarationsOf(
+/**
+ * What declares the alias that `node` names, or the import that nothing resolves; undefined where
+ * nothing declares the name. None for another type, or an alias of TypeScript's library: neither leads
+ * to `Implicit`, and with the project's checker (PEP-072) the file would be parsed to say what it is.
+ */
+function aliasDeclarationsOf(
   node: NamedTypeNode,
   checker?: ts.TypeChecker
 ): readonly ts.Declaration[] | undefined {
   const name = lastNameOf(node);
   const symbol = checker && !isSyntheticNode(name) && checker.getSymbolAtLocation(name);
-  return symbol ? declarationsOf(checker, symbol) : undefined;
+  if (!symbol) return undefined;
+  const named = resolved(checker, symbol);
+  const isAlias = (named.flags & (ts.SymbolFlags.TypeAlias | ts.SymbolFlags.Alias)) !== 0;
+  if (!isAlias || declaringFiles(named).some(isDefaultLibFile)) return [];
+  return named.declarations ?? [];
 }
 
 /** For a type that nothing resolves: by its name, and by the module that an import type has. */
@@ -167,16 +178,21 @@ function* aliasesOf(checker: ts.TypeChecker, symbol: ts.Symbol): Generator<ts.Sy
   yield symbol;
   for (let depth = 0; symbol.flags & ts.SymbolFlags.Alias && depth < 20; depth++) {
     const next = checker.getImmediateAliasedSymbol(symbol);
+    if (!next || declaringFiles(next).length === 0) return;
     // `declare module "typesugar";` has no `implicit` to go to, only itself.
-    if (!next?.declarations?.length || next.declarations.every(ts.isModuleDeclaration)) return;
+    const isModule = (next.flags & ts.SymbolFlags.Module) !== 0;
+    if (isModule && next.declarations?.every(ts.isModuleDeclaration)) return;
     yield (symbol = next);
   }
 }
 
-/** The declaration `symbol` stands for, or the import nothing resolves. */
-function declarationsOf(checker: ts.TypeChecker, symbol: ts.Symbol): readonly ts.Declaration[] {
-  return [...aliasesOf(checker, symbol)].at(-1)?.declarations ?? [];
-}
+/** What `symbol` stands for, or the import nothing resolves. */
+const resolved = (checker: ts.TypeChecker, symbol: ts.Symbol): ts.Symbol =>
+  [...aliasesOf(checker, symbol)].at(-1)!;
+
+/** The declarations of what `symbol` stands for ({@link resolved}). */
+const declarationsOf = (checker: ts.TypeChecker, symbol: ts.Symbol): readonly ts.Declaration[] =>
+  resolved(checker, symbol).declarations ?? [];
 
 /** Does the module specifier `from` name a package that exports `implicit`? */
 function isImplicitPackage(from: ts.Node | undefined): boolean {

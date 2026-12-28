@@ -1139,6 +1139,7 @@ type Later = Promise<number>;
 export const later: Show<Later> = { show: (a) => Object.keys(a).join() };
 /** @impl Show<{ size: number }> */
 export const sized: Show<{ size: number }> = { show: (a) => String(Math.round(a.size)) };
+export const sizeOf = (item: Readonly<{ size: number }>): number => item.size;
 function shown<A>(a: A, S: Show<A> = implicit()): string { return S.show(a); }
 declare const soon: Later;
 export const all = [shown(soon), shown({ size: least }), shown(new Date(0), showDate)];

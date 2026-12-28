@@ -289,7 +289,11 @@ export function programHasImplicits({
 }: Pick<MacroContext, "program" | "typeChecker">): boolean {
   return getOrCreateWeak(programsWithImplicits, program, () => {
     const files = program.getSourceFiles().filter((file) => mayDeclareImplicits(program, file));
-    return files.some((file) =>
+    const [declarations, sources] = [true, false].map((is) =>
+      files.filter((file) => file.isDeclarationFile === is)
+    );
+    // The first one found ends the search, and the project's checker (PEP-072) only parses declaration files for it.
+    return [...sources, ...declarations].some((file) =>
       keepFor(program)("implicit parameters", file.fileName, () =>
         possibleParameters(file).some((node) => asksForInstance(checker, node))
       )

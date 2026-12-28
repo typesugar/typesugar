@@ -5,7 +5,8 @@
  */
 
 import * as ts from "typescript";
-import { isSyntheticNode, type MacroContext } from "@typesugar/core";
+import { declaringFileOf, isSyntheticNode, type MacroContext } from "@typesugar/core";
+import { mayDeclareImplicits } from "./implicit-files.js";
 import { isImplicitParameter, nameOf } from "./implicit-names.js";
 
 /** A call whose `= implicit()` parameters are filled in. */
@@ -58,9 +59,10 @@ export function unfilledImplicitCallee(
 ): string | undefined {
   const checker = host.typeChecker;
   const through = implicitCallTarget(host, call);
-  const decl =
-    through ??
-    (checker.getResolvedSignature(call)?.getDeclaration() as ts.SignatureDeclaration | undefined);
+  const signature = through ? undefined : checker.getResolvedSignature(call);
+  const file = signature && declaringFileOf(signature);
+  if (file && !mayDeclareImplicits(host.program, file)) return undefined;
+  const decl = through ?? (signature?.getDeclaration() as ts.SignatureDeclaration | undefined);
   if (!decl?.parameters) return undefined;
   const { count: filled } = filledArguments(checker, call.arguments ?? []);
   // `f.call(thisArg, x)` fills f's first parameter with its second argument.
