@@ -25,6 +25,7 @@ import * as os from "os";
 import { rewriteHKTTypeReferences, hasHKTPatterns } from "./hkt-rewriter.js";
 import {
   captureExpandedSource,
+  type ExpandedTextOptions,
   droppedTags,
   emitExpandedDeclarations,
   expandProgramSources,
@@ -50,18 +51,12 @@ import {
 } from "./diagnostic-sets.js";
 import { initHasher, keepOutOfGit, removeUnusedFiles } from "./cache.js";
 import { UnapprovedMacroPackagesError } from "./macro-loader.js";
-import {
-  labelExpressionSyntaxOf,
-  mayContainLabelExpression,
-  labelExpressionHints,
-} from "./label-expression-gate.js";
+import { labelExpressionHints } from "./label-expression-gate.js";
 import {
   keepParsedFiles,
-  rewriteLabelExpressions,
   rewriteProgramTexts,
   type TextRewrite,
   type TextRewrites,
-  writeProgramCalls,
   WrittenFiles,
 } from "./program-texts.js";
 import {
@@ -593,11 +588,16 @@ function expandLinkedSources(
   program: ts.Program,
   transformerFactory: ts.TransformerFactory<ts.SourceFile>,
   expandedSources: Map<string, ExpandedCheckFile>,
-  macroReferenced: Map<string, ReadonlySet<string>>
+  macroReferenced: Map<string, ReadonlySet<string>>,
+  options: ExpandedTextOptions
 ): void {
   const include = (file: ts.SourceFile): boolean => isLinkedSource(program, file);
   const after = [captureMacroReferencedImports(program, macroReferenced)];
-  const expanded = expandProgramSources(program, transformerFactory, { include, after });
+  const expanded = expandProgramSources(program, transformerFactory, {
+    ...options,
+    include,
+    after,
+  });
   for (const [f, file] of expanded) expandedSources.set(f, file);
 }
 
@@ -685,22 +685,23 @@ interface ResumedBuilder {
 
 /**
  * What makes the programs of a command, whose macros ask the checker that the project's config
- * names. Each is added to `made`. After the first, one is made of the last one and the full names of
- * the files that `host` has another text for.
+ * names. After the first, one is made of the last one and the full names of the files that `host`
+ * has another text for.
  */
 function createPrograms(
   files: readonly string[],
   options: ts.CompilerOptions,
-  host: ts.CompilerHost,
-  made: ts.Program[]
+  host: ts.CompilerHost
 ): (last?: ts.Program, changed?: Iterable<string>) => ts.Program {
   const lazy = withLazyFiles(host, options);
   const forget = keepParsedFiles(lazy, (f) => path.resolve(f));
   return (last, changed = []) => {
+    // `last` isn't asked again. To keep each until the end for this takes much memory: calls that
+    // wait for each other take many programs.
+    if (last) stopIfUnanswered(last);
     forget(changed);
     const program = ts.createProgram(files, options, lazy, last);
     useProjectChecker(program, { last });
-    made.push(program);
     return program;
   };
 }
@@ -812,6 +813,7 @@ function build(options: CliOptions): void {
   const emitDeclarations =
     !noEmit &&
     (declarationOnly || (wantsDeclarations(projectOptions) && projectOptions.noEmit !== true));
+  const textFor: ExpandedTextOptions = { declarations: emitDeclarations };
   if (declarationOnly && !projectOptions.declarationDir && !projectOptions.outDir) {
     console.error(
       `🧊 --emitDeclarationOnly needs somewhere to write: set "declarationDir" or "outDir" in ${options.project}, or pass --declarationDir <dir>.`
@@ -856,8 +858,7 @@ function build(options: CliOptions): void {
 
   // Stage 2: Create program with preprocessed content and run macro transformer
   profiler.start("cli.build.createProgram");
-  const programs: ts.Program[] = [];
-  const createProgram = createPrograms(config.fileNames, compilerOptions, host, programs);
+  const createProgram = createPrograms(config.fileNames, compilerOptions, host);
   const programAsRead = createProgram();
   profiler.end("cli.build.createProgram");
 
@@ -881,6 +882,8 @@ function build(options: CliOptions): void {
     options.verbose
   );
   profiler.end("cli.build.rewriteTexts");
+  /** Those that can still be asked something. */
+  const programs = [program];
   // Everything is reported in the text as written.
   const texts = new WrittenTexts(rewrites, hktSources, (f) => path.resolve(f));
 
@@ -975,7 +978,7 @@ function build(options: CliOptions): void {
       expandedCheckRegions(suppressed, program).files.size > 0;
     const after = [captureMacroReferencedImports(program, macroReferenced)];
     const javaScript = !noEmit && !declarationOnly;
-    const expansion = { print, after, javaScript };
+    const expansion = { print, after, javaScript, ...textFor };
     for (const [f, file] of expandProgramSources(program, transformerFactory, expansion)) {
       expandedSources.set(f, file);
     }
@@ -991,14 +994,14 @@ function build(options: CliOptions): void {
     const emitResult = program.emit(undefined, write, undefined, false, {
       before: [
         transformerFactory,
-        captureExpandedSource(program, expandedSources),
+        captureExpandedSource(program, expandedSources, textFor),
         captureMacroReferencedImports(program, macroReferenced),
         bareWriteTargets(),
         keepMacroReferencedImports(program),
         bindGeneratedNames(program),
       ],
     });
-    expandLinkedSources(program, transformerFactory, expandedSources, macroReferenced);
+    expandLinkedSources(program, transformerFactory, expandedSources, macroReferenced, textFor);
     profiler.end("cli.build.emit");
     emitDiagnostics = emitResult.diagnostics;
     aRawDiagnostics = [...preEmitDiagnostics, ...emitResult.diagnostics];
@@ -1298,22 +1301,17 @@ function watch(options: CliOptions): void {
     reportedErrors += reportDiagnostics(diagnostics);
   };
 
-  // The comprehension rewrite of each file as last read, so diagnostics map
-  // back to the positions as written, as in `build`. Updated on every read,
-  // which is how the watch program sees an edit. Keyed by canonical name:
-  // on a case-insensitive file system watch re-reads a changed file by its
-  // lower-cased path, while diagnostics carry the name as first read.
+  // The key of a file by its name. On a case-insensitive file system watch re-reads a changed
+  // file by its lower-cased path, while diagnostics carry the name as first read.
   const canonical = (fileName: string): string => {
     const resolved = path.resolve(fileName);
     return ts.sys.useCaseSensitiveFileNames ? resolved : resolved.toLowerCase();
   };
-  const comprehensionRewrites = new Map<string, TextRewrite>();
-  // Those of the current program's files with calls of extensions written as calls of
-  // functions, which the types of the whole program decide: made anew for each one.
-  let callRewrites: TextRewrites = new Map();
-  const rewrites: Pick<TextRewrites, "get"> = {
-    get: (key) => callRewrites.get(key) ?? comprehensionRewrites.get(key),
-  };
+  // The rewrites of the current program's files, so diagnostics map back to the positions as
+  // written, as in `build`. Other files decide them too: made anew for each program.
+  let programRewrites: TextRewrites = new Map();
+  let labels: ReturnType<typeof rewriteProgramTexts>["labels"] | undefined;
+  const rewrites: Pick<TextRewrites, "get"> = { get: (key) => programRewrites.get(key) };
   const hktSources = new Map<string, string>();
   const texts = new WrittenTexts(rewrites, hktSources, canonical);
 
@@ -1517,17 +1515,7 @@ function watch(options: CliOptions): void {
     const kinds = preprocessForProgram(fileName, source);
     if (kinds === undefined) hktSources.delete(canonical(fileName));
     else hktSources.set(canonical(fileName), source);
-    const hkt = kinds ?? source;
-    // Expression-position labeled blocks, as `build` rewrites them
-    // (program-texts.ts).
-    comprehensionRewrites.delete(canonical(fileName));
-    if (!mayContainLabelExpression(hkt) || !/\.[cm]?[jt]sx?$/.test(fileName)) return hkt;
-    const scanFile = ts.createSourceFile(fileName, hkt, ts.ScriptTarget.Latest, false);
-    const syntax = labelExpressionSyntaxOf(scanFile, undefined, options.verbose);
-    const rewrite = rewriteLabelExpressions(hkt, fileName, syntax);
-    if (!rewrite) return hkt;
-    comprehensionRewrites.set(canonical(fileName), rewrite);
-    return rewrite.source;
+    return kinds ?? source;
   }
 
   /** The output as last written, by file. */
@@ -1548,6 +1536,7 @@ function watch(options: CliOptions): void {
       ...crossFileEmitter.around(transformerFactory),
       captureExpandedSource(program, expandedSources, {
         javaScript: !projectOptions.noEmit && kinds.javaScript,
+        declarations: kinds.declarations,
       }),
     ];
     crossFileEmitter.expand(
@@ -1728,19 +1717,24 @@ function watch(options: CliOptions): void {
       useProjectChecker(program, { last });
       return program;
     };
-    const served = new Map<string, string>();
+    const served = new Map<string, TextRewrite>(labels);
     const oldBuilder = oldProgram as (typeof oldProgram & ResumedBuilder) | undefined;
-    const written = writeProgramCalls(
-      create(writtenFiles.releasing(hostObj), oldBuilder?.getProgramOrUndefined(), currentProgram),
+    const written = rewriteProgramTexts(
+      create(
+        writtenFiles.serving(writtenFiles.begin(hostObj), served),
+        oldBuilder?.getProgramOrUndefined(),
+        currentProgram
+      ),
       canonical,
-      comprehensionRewrites,
       (found, old) => {
-        for (const [key, { source }] of found) served.set(key, source);
+        for (const [key, rewrite] of found) served.set(key, rewrite);
         return create(writtenFiles.serving(hostObj, served), old);
       },
-      options.verbose
+      options.verbose,
+      labels
     );
-    callRewrites = written.rewrites;
+    programRewrites = written.rewrites;
+    labels = written.labels;
     return makeBuilder(written.program, hostObj, oldProgram, errors);
   };
 
@@ -1761,8 +1755,11 @@ function watch(options: CliOptions): void {
     const transformerFactory: ts.TransformerFactory<ts.SourceFile> = (context) => {
       const transform = macroFactory(context);
       return (sourceFile) => {
-        const { result, files } = collectFileDependencies(() => transform(sourceFile));
+        const { result, files, ofWholeProject } = collectFileDependencies(() =>
+          transform(sourceFile)
+        );
         recordReads(sourceFile.fileName, files);
+        if (ofWholeProject) crossFileEmitter.restsOnProject(sourceFile.fileName);
         return result;
       };
     };
@@ -1960,8 +1957,7 @@ function expand(options: CliOptions): void {
 
     // VirtualCompilerHost preprocesses all files (including imports)
     const host = new VirtualCompilerHost({ compilerOptions });
-    const programs: ts.Program[] = [];
-    const createProgram = createPrograms([filePath], compilerOptions, host, programs);
+    const createProgram = createPrograms([filePath], compilerOptions, host);
     const { program } = rewriteProgramTexts(
       createProgram(),
       (f) => path.resolve(f),
@@ -1987,7 +1983,7 @@ function expand(options: CliOptions): void {
 
     const result = ts.transform(sourceFile, [transformerFactory]);
     const transformedSourceFile = result.transformed[0];
-    stopIfUnanswered(...programs);
+    stopIfUnanswered(program);
     reportDiagnostics(dedupeDiagnostics(result.diagnostics ?? []));
 
     const ast = JSON.stringify(syntaxTreeToJson(transformedSourceFile), null, 2);

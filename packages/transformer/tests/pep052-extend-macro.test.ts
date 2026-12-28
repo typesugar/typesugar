@@ -106,14 +106,18 @@ export const r = extend(memo).label();
         .diagnostics.filter((d) => d.severity === "error")
         .map((d) => d.message);
 
-    it.each([
-      ["", "a plain type"],
-      ["label?(): string;", "a type with a method of that name"],
-    ])("is one error that names the instance and the field (%s)", (member) => {
-      const errors = errorsOf(code(member));
+    it("is one error that names the instance and the field", () => {
+      const errors = errorsOf(code(""));
       expect(errors).toHaveLength(1);
       expect(errors[0]).toContain("TS9001");
       expect(errors[0]).toContain("`labelNote` is for Note, which has no `by`");
+    });
+
+    // TypeScript has an error for the call of a method that may be missing (TS2722).
+    it("is the value's own method, where its type has one", () => {
+      const source = code("label?(): string;");
+      expect(errorsOf(source)).toEqual([]);
+      expect(transformCode(source, { fileName: "extend-near.ts" }).code).toContain("memo.label()");
     });
 
     it.each([

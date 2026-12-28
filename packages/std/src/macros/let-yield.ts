@@ -87,6 +87,7 @@ import {
   STD_PAR_COMBINE,
   isAmbiguousDoNotationInstance,
   DEFAULT_DO_METHODS,
+  reportOtherInDo,
   type DoNotationMeta,
   type ResolvedDoNotationInstance,
 } from "@typesugar/macros";
@@ -230,12 +231,22 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     if (isAmbiguousDoNotationInstance(found)) return undefined;
     // Found by type (a bind typed `Ok<…>` for `@impl FlatMap<Result>`): go
     // on as the brand the instance is declared for.
+    const inferred = typeConstructorName;
     if (found?.brand) typeConstructorName = found.brand;
     const scoped = found ?? resolveStdDoFallback(ctx, "FlatMap", typeConstructorName, bindType);
     if (!scoped) {
       reportNoInstance(ctx, "FlatMap", typeConstructorName, firstBind.effect, bindType);
       return undefined;
     }
+
+    // remove-in 0.7.0: this call, with TS9054
+    reportOtherInDo(ctx, firstBind.effect, {
+      text: `${label}:`,
+      typeclass: STD_FLATMAP,
+      brand: inferred,
+      valueType: bindType,
+      now: scoped,
+    });
 
     // Method names + emission style from the instance's @do-methods metadata.
     let doMeta: DoNotationMeta = scoped.doMeta ?? DEFAULT_DO_METHODS;
@@ -647,6 +658,15 @@ function buildChain(
           ? undefined
           : (parFound ?? resolveStdDoFallback(ctx, "ParCombine", typeConstructor, bindType));
         if (!parScoped && !parFound) warnParCombinePassedOver(ctx, step.node, step.steps, kind);
+        // remove-in 0.7.0: this call, with TS9054
+        reportOtherInDo(ctx, bindSteps[0].effect, {
+          text: "par:",
+          typeclass: STD_PAR_COMBINE,
+          brand: typeConstructor,
+          valueType: bindType,
+          byName: true,
+          now: parScoped,
+        });
         if (parScoped?.doMeta?.all && parScoped.doMeta.receiver) {
           reportBindsNotTaken(ctx, "ParCombine", parScoped, step.steps);
           let bodyWithMaps = inner;

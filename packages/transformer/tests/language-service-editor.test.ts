@@ -6,12 +6,14 @@
  * refactors that actually do something.
  */
 
-import { describe, it, expect, vi, afterEach } from "vitest";
+import { describe, it, expect, vi, afterEach, onTestFinished } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import * as ts from "typescript";
 import init, { EXPAND_MACRO_REQUEST, SHOW_TRANSFORMED_REQUEST } from "../src/language-service.js";
+import { initHasher } from "../src/cache.js";
+import { TransformationPipeline, type TransformResult } from "../src/pipeline.js";
 import "@typesugar/macros";
 
 const VDIR = path.resolve(__dirname, "__virtual_editor__");
@@ -37,6 +39,8 @@ interface ProjectOptions {
   session?: ReturnType<typeof fakeSession>;
   dir?: string;
   projectName?: string;
+  /** Those of the program TypeScript has made so far: all of `files` by default. */
+  loaded?: string[];
 }
 
 function createProject(files: Map<string, string>, opts: ProjectOptions = {}) {
@@ -51,7 +55,7 @@ function createProject(files: Map<string, string>, opts: ProjectOptions = {}) {
   });
   const host: ts.LanguageServiceHost = {
     getCompilationSettings: settings,
-    getScriptFileNames: () => Array.from(files.keys()),
+    getScriptFileNames: () => Array.from(files.keys()).filter((f) => !f.includes("node_modules")),
     getScriptVersion: (f) => String(versions.get(f) ?? 1),
     getScriptSnapshot: (f) => {
       const c = files.get(f) ?? ts.sys.readFile(f);
@@ -66,7 +70,7 @@ function createProject(files: Map<string, string>, opts: ProjectOptions = {}) {
   const project = {
     getProjectName: () => opts.projectName ?? "/editor-project/tsconfig.json",
     getCompilerOptions: settings,
-    getFileNames: () => Array.from(files.keys()),
+    getFileNames: () => opts.loaded ?? Array.from(files.keys()),
     getCurrentDirectory: () => dir,
     projectService: { logger },
     markAsDirty: vi.fn(),
@@ -85,7 +89,11 @@ function createProject(files: Map<string, string>, opts: ProjectOptions = {}) {
     const snap = host.getScriptSnapshot(f)!;
     return snap.getText(0, snap.getLength());
   };
-  return { proxy, host, info, served, logger, project, pluginModule };
+  const edit = (f: string, text: string) => {
+    files.set(f, text);
+    versions.set(f, (versions.get(f) ?? 1) + 1);
+  };
+  return { files, proxy, host, info, served, edit, logger, project, pluginModule };
 }
 
 function request(handler: Handler, args: Record<string, unknown>) {
@@ -108,6 +116,157 @@ describe("the editor's TypeScript", () => {
       `The editor runs TypeScript ${version}, and typesugar needs TypeScript 6 there: ` +
         "npm install --save-dev typescript@6"
     );
+  });
+});
+
+describe("the files of a project that is being opened", () => {
+  it("are all in the first program, not added one by one", () => {
+    const names = ["a", "b", "c"].map((name) => path.join(VDIR, `ed-open-${name}.ts`));
+    const files = new Map(names.map((name) => [name, FIELD_NAMES_SRC]));
+    const added = vi.spyOn(TransformationPipeline.prototype, "addRootFile");
+    // As tsserver answers until it has made a program.
+    const { proxy } = createProject(files, { loaded: ["/editor-project/tsconfig.json"] });
+    for (const name of names) proxy.getSemanticDiagnostics(name);
+    expect(added).not.toHaveBeenCalled();
+    added.mockRestore();
+  });
+});
+
+describe("a file changed while the project is open", () => {
+  const at = (name: string) => path.join(VDIR, name);
+  const main = at("ed-uses-global.ts");
+  /** A project whose `main` uses a global `Later`, and its expanded text now. */
+  const setup = (imports = "") => {
+    const files = new Map([
+      [
+        main,
+        `import { fieldNames } from "@typesugar/macros";\n${imports}export const f = fieldNames<Later>();\n`,
+      ],
+    ]);
+    const session = fakeSession();
+    const { proxy, edit } = createProject(files, { session });
+    const transformed = () => {
+      proxy.getSemanticDiagnostics(main);
+      const { response } = request(session.handlers.get(SHOW_TRANSFORMED_REQUEST)!, { file: main });
+      return (response as { transformed: string }).transformed;
+    };
+    return { files, edit, transformed };
+  };
+
+  it("changes, when created, renamed or deleted, what a file that doesn't import it expands to", () => {
+    const { files, transformed } = setup();
+    const without = transformed();
+    expect(without).not.toContain(`["id"]`);
+    files.set(at("later.d.ts"), "interface Later { id: number }\n");
+    expect(transformed()).toContain(`["id"]`);
+    files.delete(at("later.d.ts"));
+    files.set(at("renamed.d.ts"), "interface Later { key: number }\n");
+    expect(transformed()).toContain(`["key"]`);
+    files.delete(at("renamed.d.ts"));
+    expect(transformed()).toBe(without);
+  });
+
+  it.each([
+    ["an empty file", ""],
+    ["a module", "export {};\n"],
+  ])("makes a global count from when %s declares it until it stops", (_, text) => {
+    const later = at("becomes-global.ts");
+    const { edit, transformed } = setup();
+    edit(later, text);
+    const without = transformed();
+    edit(later, "interface Later { id: number }\n");
+    expect(transformed()).toContain(`["id"]`);
+    edit(later, text);
+    expect(transformed()).toBe(without);
+  });
+
+  it("gives the types of a package that an installed one imports, once it is there", () => {
+    const { files, transformed } = setup(`import type { Later } from "through";\n`);
+    const put = (pkg: string, text: string) => {
+      files.set(at(`node_modules/${pkg}/package.json`), `{ "name": "${pkg}", "types": "i.d.ts" }`);
+      files.set(at(`node_modules/${pkg}/i.d.ts`), text);
+    };
+    put("through", `export * from "deep";\n`);
+    const without = transformed();
+    expect(transformed()).toBe(without);
+    put("deep", "export interface Later { id: number }\n");
+    expect(transformed()).toContain(`["id"]`);
+  });
+});
+
+describe("the work for one change in an open project", () => {
+  const at = (name: string) => path.join(VDIR, name);
+  const macro = `import { fieldNames } from "@typesugar/macros";\n`;
+  const users = ["a", "b", "c"].map((name) => at(`ed-work-${name}.ts`));
+  const user = `${macro}import type { Shared } from "./ed-work-shared";
+export const f = fieldNames<Shared>();
+export const g = fieldNames<Global>();
+`;
+  const setup = () => {
+    const project = createProject(
+      new Map([
+        ...users.map((name) => [name, user] as const),
+        [at("ed-work-shared.ts"), "export interface Shared { id: number }\n"],
+        [at("ed-work-global.d.ts"), "interface Global { id: number }\n"],
+      ])
+    );
+    const programs = new Set<ts.Program>();
+    const results = new Set<TransformResult>();
+    const { transform } = TransformationPipeline.prototype;
+    const asked = vi.spyOn(TransformationPipeline.prototype, "transform");
+    asked.mockImplementation(function (this: TransformationPipeline, fileName) {
+      const result = transform.call(this, fileName);
+      if (users.includes(fileName)) results.add(result);
+      programs.add(this.getProgram());
+      return result;
+    });
+    onTestFinished(() => asked.mockRestore());
+    /** The programs made and the files expanded for what `change` does. */
+    const workOf = (change: () => void) => {
+      const before = [new Set(programs), new Set(results)] as const;
+      change();
+      for (const name of users) project.proxy.getSemanticDiagnostics(name);
+      return {
+        programs: [...programs].filter((program) => !before[0].has(program)).length,
+        expanded: [...results].filter((result) => !before[1].has(result)).length,
+      };
+    };
+    return { ...project, workOf, asked };
+  };
+
+  it("is one program, and only files that can rest on it are expanded again", async () => {
+    const { workOf, edit } = setup();
+    expect(workOf(() => {})).toEqual({ programs: 1, expanded: 3 });
+    // The faster hash is there by now, and mustn't make every file look changed.
+    await initHasher();
+    const write = (name: string, text: string) => workOf(() => edit(at(name), text));
+    const none = { programs: 1, expanded: 0 };
+    const all = { programs: 1, expanded: 3 };
+    expect(write("ed-work-new.ts", "export const n = 1;\n")).toEqual(none);
+    expect(write("ed-work-empty.ts", "")).toEqual(none);
+    expect(write("ed-work-shared.ts", "export interface Shared { key: number }\n")).toEqual(all);
+    expect(write("ed-work-global.d.ts", "interface Global { key: number }\n")).toEqual(all);
+    expect(write("ed-work-more.d.ts", "interface More {}\n")).toEqual(all);
+  });
+
+  it("asks for no file but the edited one, though a package imports one that isn't there", () => {
+    const { proxy, edit, asked, files } = setup();
+    files.set(at("node_modules/through/package.json"), `{ "name": "through", "types": "i.d.ts" }`);
+    files.set(at("node_modules/through/i.d.ts"), `export * from "deep";\n`);
+    const [first] = users;
+    const text = `${user}export * from "through";\n`;
+    /** As tsserver does: it brings the program up to date, then asks for each open file. */
+    const type = (added: string) => {
+      edit(first, `${text}${added}\n`);
+      proxy.getProgram();
+      for (const name of users) proxy.getSemanticDiagnostics(name);
+    };
+    type("");
+    for (const added of ["// a", "// ab", `import "a";`]) {
+      asked.mockClear();
+      type(added);
+      expect(new Set(asked.mock.calls.map(([name]) => name))).toEqual(new Set([first]));
+    }
   });
 });
 

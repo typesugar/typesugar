@@ -20,6 +20,7 @@ import {
   type MacroContext,
 } from "@typesugar/core";
 import { BindingTypes, isGenericDeclaration } from "@typesugar/macros";
+import { isJavaScript } from "./transformer-utils.js";
 
 export type CopiedFunction = ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration;
 

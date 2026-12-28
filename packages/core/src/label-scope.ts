@@ -29,11 +29,13 @@
  * Shape (CLAUDE.md, "Resolving things a macro just generated"): derived from
  * the file's import declarations, which no macro synthesizes, and from the
  * registry, which is filled before the pass; recomputed per scan, with the
- * per-module export lists cached by module SourceFile and registry version.
+ * per-module export lists cached by module SourceFile, registry version and
+ * what the loader finds for the import.
  */
 
 import * as ts from "typescript";
 import { declaringFiles, fileOfModule } from "./checker-internals.js";
+import { filesOfImport, filesOfSideEffectImport } from "./import-steps.js";
 import { globalRegistry } from "./registry.js";
 import { labelsOfMacro, type LabelMacro, type MacroRegistry } from "./types.js";
 import { packageNameOfSourceFile } from "./typeclass-ref.js";
@@ -97,12 +99,19 @@ interface FoundLabel {
  * first export whose (package, exported name) is a registered label. Import
  * declarations are skipped: the name a file imports under is its own choice
  * and identifies nothing.
+ *
+ * `from` is what imports it: the file that names the label, or the specifier of a side-effect import.
  */
 function labelAlongAliasChain(
   checker: ts.TypeChecker,
   start: ts.Symbol,
-  registry: MacroRegistry
+  registry: MacroRegistry,
+  from: ts.SourceFile | ts.StringLiteral
 ): FoundLabel | undefined {
+  const files = () =>
+    ts.isSourceFile(from)
+      ? filesOfImport(checker, from, start)
+      : filesOfSideEffectImport(checker, from, start);
   const seen = new Set<ts.Symbol>();
   let symbol: ts.Symbol | undefined = start;
   while (symbol && !seen.has(symbol)) {
@@ -125,7 +134,7 @@ function labelAlongAliasChain(
       if (!isSyntaxModule(declFile)) continue;
       const pkg = packageNameOfSourceFile(declFile);
       if (!pkg) continue;
-      const macro = registry.getLabelMacro(pkg, symbol.name);
+      const macro = registry.getLabelMacro(pkg, symbol.name, files());
       if (macro) return { macro, exportName: symbol.name };
     }
     if (!(symbol.flags & ts.SymbolFlags.Alias)) break;
@@ -155,11 +164,19 @@ function isSyntaxModule(moduleFile: ts.SourceFile): boolean {
   return result;
 }
 
-/** Labels a syntax module exports, cached per module file and registry version. */
-const syntaxModuleLabelCache = new WeakMap<
-  ts.SourceFile,
-  { registry: MacroRegistry; version: number | undefined; labels: FoundLabel[] | undefined }
->();
+interface ModuleLabels {
+  readonly registry: MacroRegistry;
+  readonly version: number | undefined;
+  /** What the loader finds for the import, which can decide the version of a label's macro. */
+  readonly found: string | undefined;
+  readonly labels: FoundLabel[] | undefined;
+}
+
+/**
+ * Labels a syntax module exports, cached per checker, module file, registry version and what the
+ * loader finds. Per checker, since they can come from other modules, by `export * from`.
+ */
+const syntaxModuleLabelCache = new WeakMap<ts.TypeChecker, WeakMap<ts.SourceFile, ModuleLabels>>();
 
 /**
  * The labels a side-effect import of `moduleSpecifier` brings in through the
@@ -176,20 +193,24 @@ function syntaxModuleLabels(
   const moduleSymbol = checker.getSymbolAtLocation(moduleSpecifier);
   const moduleFile = fileOfModule(moduleSymbol);
   if (!moduleSymbol || !moduleFile) return undefined;
+  if (!isSyntaxModule(moduleFile)) return [];
 
   const version = (registry as { version?: number }).version;
-  const cached = syntaxModuleLabelCache.get(moduleFile);
-  if (cached && cached.registry === registry && cached.version === version) return cached.labels;
+  let ofChecker = syntaxModuleLabelCache.get(checker);
+  if (!ofChecker) syntaxModuleLabelCache.set(checker, (ofChecker = new WeakMap()));
+  const cached = ofChecker.get(moduleFile);
+  const { fileName } = moduleSpecifier.getSourceFile();
+  const [found] = registry.filesFoundFor(moduleSpecifier.text, fileName);
+  const isCurrent = cached?.registry === registry && cached.version === version;
+  if (isCurrent && cached.found === found) return cached.labels;
 
   let labels: FoundLabel[] | undefined = [];
-  if (isSyntaxModule(moduleFile)) {
-    for (const exported of checker.getExportsOfModule(moduleSymbol)) {
-      const found = labelAlongAliasChain(checker, exported, registry);
-      if (found) labels.push(found);
-    }
-    if (labels.length === 0) labels = undefined;
+  for (const exported of checker.getExportsOfModule(moduleSymbol)) {
+    const label = labelAlongAliasChain(checker, exported, registry, moduleSpecifier);
+    if (label) labels.push(label);
   }
-  syntaxModuleLabelCache.set(moduleFile, { registry, version, labels });
+  if (labels.length === 0) labels = undefined;
+  ofChecker.set(moduleFile, { registry, version, found, labels });
   return labels;
 }
 
@@ -203,17 +224,22 @@ export function moduleExportsLabel(
 ): boolean {
   const module = checker.getSymbolAtLocation(moduleSpecifier);
   // Unresolved: its labels were read by the exact specifier, which has all of the macro's.
-  if (!module) return true;
+  if (!module || !ts.isStringLiteral(moduleSpecifier)) return true;
   const exported = checker.tryGetMemberInModuleExports(label, module);
-  const found = exported && labelAlongAliasChain(checker, exported, registry);
+  const found = exported && labelAlongAliasChain(checker, exported, registry, moduleSpecifier);
   return found?.macro === macro && found.exportName === label;
 }
 
-/** The labels whose syntax module is exactly `specifier` (the resolution-free path). */
+/**
+ * The labels whose syntax module is exactly `specifier` (the resolution-free path). Nothing says
+ * which version of the package is meant, so a label is the first one's.
+ */
 function labelsBySpecifier(specifier: string, registry: MacroRegistry): FoundLabel[] {
   const out: FoundLabel[] = [];
   for (const macro of registry.getLabelMacrosForSyntaxModule(specifier)) {
-    for (const exportName of labelsOfMacro(macro)) out.push({ macro, exportName });
+    for (const exportName of labelsOfMacro(macro)) {
+      if (!out.some((label) => label.exportName === exportName)) out.push({ macro, exportName });
+    }
   }
   return out;
 }
@@ -272,7 +298,7 @@ export function computeFileLabelScope(
       let found: FoundLabel | undefined;
       if (checker) {
         const symbol = checker.getSymbolAtLocation(element.name);
-        if (symbol) found = labelAlongAliasChain(checker, symbol, registry);
+        if (symbol) found = labelAlongAliasChain(checker, symbol, registry, sourceFile);
       }
       if (!found && !(checker && syntaxModuleLabels(checker, stmt.moduleSpecifier, registry))) {
         found = labelsBySpecifier(specifier, registry).find((l) => l.exportName === importedName);

@@ -41,6 +41,55 @@ export function writePluginProbe(root: string): string {
   return probeDir;
 }
 
+/** The settings of a project that has only what its files import. */
+export const COMPILER_OPTIONS = {
+  target: "ES2022",
+  module: "ESNext",
+  moduleResolution: "Bundler",
+  strict: true,
+  skipLibCheck: true,
+  noEmit: true,
+  types: [],
+};
+
+/**
+ * Write an installed package `name` with one expression macro, `macro`, and let the project at
+ * `root` run it. `types` declares it; `expand` is the source of its method, which may use `fs`
+ * and `path`.
+ */
+export function writeMacroPackage(
+  root: string,
+  { name, macro, types, expand }: { name: string; macro: string; types: string; expand: string }
+): void {
+  const dir = path.join(root, "node_modules", name);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, "package.json"),
+    JSON.stringify({
+      name,
+      version: "1.0.0",
+      exports: {
+        ".": { types: "./index.d.ts", default: "./macros.cjs" },
+        "./macros": "./macros.cjs",
+      },
+      typesugar: { macros: "./macros" },
+    })
+  );
+  fs.writeFileSync(path.join(dir, "index.d.ts"), types);
+  fs.writeFileSync(
+    path.join(dir, "macros.cjs"),
+    `const fs = require("fs"), path = require("path");
+     exports.__typesugar_macros__ = [{
+       kind: "expression", name: ${JSON.stringify(macro)}, module: ${JSON.stringify(name)}, description: "",
+       ${expand}
+     }];`
+  );
+  fs.writeFileSync(
+    path.join(root, ".typesugarrc.json"),
+    JSON.stringify({ security: { allowedMacroPackages: [name] } })
+  );
+}
+
 /** A diagnostic as tsserver's `semanticDiagnosticsSync` returns it. */
 export interface ProtocolDiagnostic {
   text: string;

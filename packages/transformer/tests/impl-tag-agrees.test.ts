@@ -5,7 +5,13 @@
  */
 import { describe, it, expect } from "vitest";
 import * as std from "@typesugar/std";
-import { run, transformAll, transformErrors } from "./external-types-harness.js";
+import {
+  ALWAYS_EQUAL,
+  mainOf,
+  run,
+  transformAll,
+  transformErrors,
+} from "./external-types-harness.js";
 
 const HEAD = `import { derived, summon } from "typesugar";
 import type { Eq, Monoid, Ord, Semigroup } from "@typesugar/std";
@@ -36,6 +42,7 @@ interface FunctorOfReal { readonly map: Functor<RealF>["map"] }
 interface OrdOfP extends Ord<P> { readonly name: string }
 interface Keyed<K, V> extends Ord<V> { readonly key: K }
 interface Listed<T> extends Eq<T[]> { readonly list: T }
+interface Both extends Eq<P>, Eq<Q> { readonly name: string }
 `;
 /** Its `P` is another type than main.ts's. */
 const GEO = `import type { Eq } from "@typesugar/std";
@@ -85,6 +92,8 @@ describe("a long tag and the type beside it", () => {
     ["Eq<P>", "OrdOfP"],
     ["Ord<P>", "OrdOfP"],
     ["Eq<P>", "Keyed<Q, P>"],
+    ["Eq<P>", "Both"],
+    ["Eq<Q>", "Both"],
     // What it extends isn't read further, so the tag decides.
     ["Eq<P[]>", "Listed<P>"],
     ["Functor<Real>", "Functor<RealF>"],
@@ -116,6 +125,8 @@ describe("a long tag and the type beside it", () => {
     ["Eq<Q>", "Ord<P>"],
     ["Eq<Q>", "OrdOfP"],
     ["Eq<Q>", "Keyed<Q, P>"],
+    ["Eq<R>", "Both"],
+    ['Eq<"a  b">', 'Eq<"a b">'],
     ["Eq<`b`>", 'Eq<"a">'],
     ["Eq<1>", "Eq<-1>"],
     ["Eq<1>", "Eq<1n>"],
@@ -246,15 +257,220 @@ describe("a tag that says what is beside it, where the checker has another type"
 });
 
 it("a tag for a type that this file doesn't declare gives no warning", () => {
-  const members = "{ equals: () => true, notEquals: () => false }";
   expect(
     diagnose(`/** @impl Eq<Set<string>> */
-export const eqTags: Eq<Set<string>> = ${members};
+export const eqTags: Eq<Set<string>> = ${ALWAYS_EQUAL};
 /** @impl */
-export const eqWords: Eq<string[]> = ${members};
+export const eqWords: Eq<string[]> = ${ALWAYS_EQUAL};
 /** @impl Eq<geo.Point> */
-export const eqPoint: Eq<geo.Point> = ${members};
+export const eqPoint: Eq<geo.Point> = ${ALWAYS_EQUAL};
 /** @impl Eq<Color> */
-export const eqColor: Eq<Color> = ${members};`)
+export const eqColor: Eq<Color> = ${ALWAYS_EQUAL};`)
   ).toEqual([]);
+});
+
+describe("a tagged function", () => {
+  const EQ = `import { summon } from "typesugar";
+import type { Eq } from "@typesugar/std";
+`;
+  it.each([
+    ["Eq<Pair<A, A | null>>", "A | null"],
+    ["Eq<Pair<A, { v: A }>>", "{ v: A }"],
+    ["Eq<Pair<A, readonly ((a: A) => void)[]>>", "(a: A) => void"],
+  ])("that nothing could ask for is refused: %s", (made, part) => {
+    const { said } = mainOf({
+      "main.ts": `${EQ}interface Pair<A, B> { a: A; b: B }
+/** @impl */ export function eqPair<A>(E: Eq<A>): ${made} { return ${ALWAYS_EQUAL}; }
+`,
+    });
+    expect(said).toContain(
+      `[TS9012] This @impl tag can't work: ${part} has no name to find the instance by`
+    );
+  });
+
+  it("can give such a part a name", () => {
+    const { code, said } = mainOf({
+      "main.ts": `${EQ}interface Pair<A, B> { a: A; b: B }
+type Maybe<A> = A | null;
+/** @impl */ function eqPair<A>(E: Eq<A>): Eq<Pair<A, Maybe<A>>> { return ${ALWAYS_EQUAL}; }
+export const eq = summon<Eq<Pair<string, Maybe<string>>>>();
+`,
+    });
+    expect(said).toBe("");
+    expect(code).toMatch(/eq = .*\beqPair\(eqString\)/);
+  });
+
+  // The function's own tag says that `Same` is a typeclass, as a constant's does.
+  it("can be of a typeclass without a @typeclass tag, and take no other such", () => {
+    const { code, said } = mainOf({
+      "main.ts": `import { summon } from "typesugar";
+interface Same<A> { same(a: A, b: A): boolean }
+interface Near<A> { near(a: A, b: A): boolean }
+/** @impl */ const sameNumber: Same<number> = null!;
+/** @impl */ function sameSet<A>(S: Same<A>): Same<Set<A>> { return null!; }
+/** @impl */ function sameList<A>(N: Near<A>): Same<A[]> { return null!; }
+export const same = summon<Same<Set<number>>>();
+`,
+    });
+    expect(code).toMatch(/same = .*\bsameSet\(sameNumber\)/);
+    expect(said).toContain(
+      "[TS9012] This @impl tag can't work: the parameter N takes Near<A>, and Near has no @typeclass tag"
+    );
+  });
+});
+
+describe("a long tag on a constant without an annotation", () => {
+  const FILE = (tag: string, value: string) => `import { implicit, summon } from "typesugar";
+import type { Eq } from "@typesugar/std";
+/** @impl ${tag} */
+export const mine = ${value};
+const ask = <A>(a: A, E: Eq<A> = implicit()) => E;
+`;
+  const typed = (type: string) =>
+    `{ equals: (a: ${type}, b: ${type}) => a === b, notEquals: (a: ${type}, b: ${type}) => a !== b }`;
+
+  it.each([
+    ["string[]", typed("string[]")],
+    ["Set<string>", typed("Set<string>")],
+    ["Map<string, number>", typed("Map<string, number>")],
+    ["Partial<{ x: number }>", typed("Partial<{ x: number }>")],
+    // The members say nothing of the type, or something wider.
+    ["Set<string>", ALWAYS_EQUAL],
+    ["number[]", typed("unknown")],
+    ["number[]", typed("any")],
+    ["number[]", typed("readonly number[]")],
+  ])("is an instance for the type that it names: %s", (type, value) => {
+    const { code, said } = mainOf({
+      "main.ts": `${FILE(`Eq<${type}>`, value)}export const summoned = summon<Eq<${type}>>();
+export const asked = (a: ${type}) => ask(a);
+/** @derive(Eq) */ export interface Post { field: ${type} }
+`,
+    });
+    expect(said).not.toMatch(/error/);
+    expect(code).toContain("summoned = mine");
+    expect(code).toContain("ask(a, mine)");
+    expect(code).toContain("mine.equals(a.field, b.field)");
+  });
+
+  it("isn't one if its members take another type than the tag names", () => {
+    const { code, said } = mainOf({
+      "main.ts": `${FILE("Eq<Map<string, number>>", typed("number"))}export const asked = (a: Map<string, number>) => ask(a);
+`,
+    });
+    expect(said).not.toMatch(/error/);
+    expect(code).toMatch(/ask\(a, .*eqMap/);
+  });
+
+  it.each([
+    ["with the types", typed("string[]")],
+    ["without them", ALWAYS_EQUAL],
+  ])("isn't one for another type: %s in its members", (_, value) => {
+    const { code } = mainOf({
+      "main.ts": `${FILE("Eq<string[]>", value)}export const other = summon<Eq<number[]>>();
+`,
+    });
+    expect(code).toMatch(/other = .*eqNumber/);
+  });
+
+  it("competes with those that have one, for each type of the typeclass", () => {
+    const { code, said } = mainOf({
+      "main.ts": `import { summon } from "typesugar";
+interface Animal { name: string }
+interface Dog extends Animal { bark: string }
+/** @typeclass */ interface Merge<A, B> { m(a: A, b: B): string }
+/** @impl Merge<Dog, Animal> */ export const dogAnimal: Merge<Dog, Animal> = { m: () => "" };
+/** @impl Merge<Dog, Dog> */ export const dogDog = { m: (a: Dog, b: Dog) => a.bark + b.bark };
+export const merge = summon<Merge<Dog, Dog>>();
+`,
+    });
+    expect(said).not.toMatch(/error/);
+    expect(code).toContain("merge = dogDog");
+  });
+
+  // Only the tag has the types here.
+  it.each(["Conv<number>", "Conv<number, number>"])("serves a narrower type too: %s", (tag) => {
+    const { code, said } = mainOf({
+      "main.ts": `import { summon } from "typesugar";
+enum Color { Red, Blue }
+/** @typeclass */ interface Conv<A, B = number> { to(a: A): B; from(b: B): A }
+/** @impl ${tag} */
+export const forNumber = { to: (a: number): number => a, from: (b: number): number => b };
+export const conv = summon<Conv<Color.Red, number>>();
+`,
+    });
+    expect(said).not.toMatch(/error/);
+    expect(code).toContain("conv = forNumber");
+  });
+
+  it("is found under the name that another module exports it by", () => {
+    const { code, said } = mainOf({
+      "deep.ts": `import type { Eq } from "@typesugar/std";
+/** @impl Eq<Set<string>> */
+export const inner = ${typed("Set<string>")};
+`,
+      "lib.ts": `export { inner as outer } from "./deep";\n`,
+      "main.ts": `import { summon } from "typesugar";
+import type { Eq } from "@typesugar/std";
+import { outer as mine } from "./lib";
+export const set = summon<Eq<Set<string>>>();
+export const kept = mine;
+`,
+    });
+    expect(said).not.toMatch(/error/);
+    expect(code).toContain("set = mine");
+  });
+
+  it("serves an operator too", () => {
+    const { code, said } = mainOf({
+      "main.ts": `import type { Eq } from "@typesugar/std";
+import "@typesugar/std/syntax/eq/ops";
+interface Box<T> { v: T }
+/** @impl Eq<Box<string>> */
+export const mine = ${typed("Box<string>")};
+export const same = (a: Box<string>, b: Box<string>) => a === b;
+`,
+    });
+    expect(said).not.toMatch(/error/);
+    expect(code).toContain("mine.equals(a, b)");
+  });
+
+  it("may leave out a type that has a default: it is that one", () => {
+    const { said } = mainOf({
+      "main.ts": `import { summon } from "typesugar";
+/** @typeclass */ export interface Codec<A, Out = string> { enc(a: A): Out }
+interface Box<T> { v: T }
+/** @impl Codec<Box<string>> */ export const short: Codec<Box<string>> = null!;
+/** @impl Codec<Box<string>, string> */ export const full: Codec<Box<string>, string> = null!;
+export const codec = summon<Codec<Box<string>, string>>();
+`,
+    });
+    expect(said).toContain("[TS9052]");
+  });
+});
+
+describe("an annotation that isn't a plain name", () => {
+  it.each([
+    ["an import type", 'import("@typesugar/std").Eq<Item>', ""],
+    [
+      "an alias whose typeclass the file doesn't import",
+      "ItemEq",
+      'import type { ItemEq } from "./item-eq.js";',
+    ],
+  ])("is read: %s", (_, annotation, more) => {
+    const { code, said } = mainOf({
+      "item.ts": `export type { Eq as EqOf } from "@typesugar/std";
+export interface Item { id: number }`,
+      "item-eq.ts": `import type { Eq } from "@typesugar/std";
+import type { Item } from "./item.js";
+export type ItemEq = Eq<Item>;`,
+      "main.ts": `import { summon } from "typesugar";
+import type { EqOf, Item } from "./item.js";
+${more}
+/** @impl */ export const eqItem: ${annotation} = ${ALWAYS_EQUAL};
+export const eq = summon<EqOf<Item>>();
+`,
+    });
+    expect(said).toBe("");
+    expect(code).toContain("eq = eqItem;");
+  });
 });

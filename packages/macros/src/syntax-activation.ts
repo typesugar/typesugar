@@ -8,6 +8,7 @@
 
 import type * as ts from "typescript";
 import { ResolutionScopeTracker, scanImportsForScope, TypeclassRefSet } from "@typesugar/core";
+import { getMethodCandidates, type MethodCandidate } from "./typeclass-index.js";
 
 /** Per-program method-syntax activation, computed the way the transform pass does. */
 const methodActivationCache = new WeakMap<ts.Program, Map<string, TypeclassRefSet>>();
@@ -32,6 +33,14 @@ export function activatedMethodTypeclasses(
   ]);
   perFile.set(sourceFile.fileName, result);
   return result;
+}
+
+/** The typeclasses that declare `method` and whose method syntax the file has activated. */
+export function activatedCandidates(
+  { program, sourceFile }: { readonly program: ts.Program; readonly sourceFile: ts.SourceFile },
+  method: string
+): MethodCandidate[] {
+  return getMethodCandidates(program, activatedMethodTypeclasses(program, sourceFile), method);
 }
 
 /** Per-program operator-syntax activation, computed the way the transform pass does. */

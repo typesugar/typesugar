@@ -52,6 +52,7 @@ import {
   TS9228,
   UNUSED_EXPECT_ERROR,
   commentDirectives,
+  fileNameImported,
   isImportUsedByJSDocTag,
   type ErasedReads,
   isOwnSourceFile,
@@ -1597,16 +1598,8 @@ type DiscardedSpan = [number, number, boolean];
 function unresolvedIn(A: ts.Program, sf: ts.SourceFile, st: ts.ImportDeclaration): ts.Node[] {
   const { moduleSpecifier, importClause } = st;
   if (!ts.isStringLiteral(moduleSpecifier)) return [];
-  const { getResolvedModule } = A as unknown as {
-    getResolvedModule(
-      file: ts.SourceFile,
-      name: string,
-      mode: ts.ResolutionMode
-    ): { resolvedModule?: ts.ResolvedModule } | undefined;
-  };
   const checker = A.getTypeChecker();
-  const mode = A.getModeForUsageLocation(sf, moduleSpecifier);
-  if (!getResolvedModule(sf, moduleSpecifier.text, mode)?.resolvedModule) {
+  if (fileNameImported(A, sf, moduleSpecifier) === undefined) {
     // `declare module "name"` needs no file.
     return checker.getSymbolAtLocation(moduleSpecifier) ? [] : [moduleSpecifier];
   }

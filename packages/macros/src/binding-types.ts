@@ -9,8 +9,9 @@ import * as ts from "typescript";
 import { hasRestParameter, isSyntheticNode } from "@typesugar/core";
 import { boundByComprehension } from "./diagnostic-suppression-rules.js";
 import { operatorInstance } from "./rewritten-syntax.js";
+import { isTypeReference } from "./same-type.js";
 import { isSameLiteral } from "./tag-agreement.js";
-import { isTypeReference, matchTypeParameters, mentions } from "./type-arguments.js";
+import { matchTypeParameters, mentions } from "./type-arguments.js";
 
 /**
  * Reports `type` for a place of `parameter`: undefined when it isn't known. With
@@ -182,7 +183,7 @@ export class BindingTypes {
     seen.add(node);
     if (ts.isBinaryExpression(node) || ts.isPrefixUnaryExpression(node)) {
       try {
-        if (operatorInstance({ typeChecker: this.checker }, this.program, node)) return true;
+        if (operatorInstance(this.program, node)) return true;
       } catch {
         return true; // It may be: the rewrite of the operator itself says what failed.
       }

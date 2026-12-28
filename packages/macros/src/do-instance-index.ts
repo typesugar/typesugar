@@ -28,8 +28,8 @@
 
 import * as ts from "typescript";
 import { brandMatchesForType, instanceCoversType } from "./instance-resolver.js";
-import { instanceScanner, type ScannedInstance } from "./instance-scanner.js";
-import { STD_FLATMAP, STD_PAR_COMBINE, isSameTypeclass } from "./typeclass-identity.js";
+import { instanceScanner, isAutomatic, type ScannedInstance } from "./instance-scanner.js";
+import { STD_FLATMAP, STD_PAR_COMBINE } from "./typeclass-identity.js";
 
 const indexCache = new WeakMap<ts.Program, readonly ScannedInstance[]>();
 
@@ -42,12 +42,13 @@ function instancesWithModule(program: ts.Program): readonly ScannedInstance[] {
     .getSourceFiles()
     // By text first: most files carry no tag.
     .filter((file) => file.text.includes("@do-instance-module"))
-    .flatMap((file) => instanceScanner.scanLocalFile(checker, file, program))
-    .filter(
-      (inst) =>
-        inst.homeModule &&
-        (isSameTypeclass(inst, STD_FLATMAP) || isSameTypeclass(inst, STD_PAR_COMBINE))
-    );
+    .flatMap((file) =>
+      [STD_FLATMAP, STD_PAR_COMBINE].flatMap((typeclass) =>
+        instanceScanner.scanLocalFile(checker, file, program, undefined, typeclass)
+      )
+    )
+    // To import one without a tag brings nothing.
+    .filter((inst) => inst.homeModule && isAutomatic(inst));
   indexCache.set(program, found);
   return found;
 }

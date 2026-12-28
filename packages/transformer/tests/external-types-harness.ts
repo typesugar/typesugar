@@ -9,13 +9,16 @@
  *   each of them, as a build does.
  * - {@link typecheck} type-checks the transformed files together.
  * - {@link run} executes the transformed modules (CommonJS, in memory).
+ * - {@link saidIn}, {@link mainOf} and {@link ran} are for a program that is about its `main.ts`.
  * - {@link emitDeclarations} emits the `.d.ts` files of the ORIGINAL sources,
  *   as tsc and tsup's dts step do for a typesugar project (their declaration
  *   emit reads the checker's types of the unexpanded source).
  */
 import * as ts from "typescript";
+import { expect } from "vitest";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import * as std from "@typesugar/std";
 import { transformCode } from "@typesugar/transformer-core";
 // Registers the built-in macros (summon, implicit, @derive, ...).
 import "@typesugar/macros";
@@ -76,7 +79,10 @@ const compilerOptions: ts.CompilerOptions = {
   skipLibCheck: true,
 };
 
-function createProgram(files: Files, options: ts.CompilerOptions = compilerOptions): ts.Program {
+export function createProgram(
+  files: Files,
+  options: ts.CompilerOptions = compilerOptions
+): ts.Program {
   const byAbs: Files = {
     [path.join(ROOT, "node_modules/@types/geojson/index.d.ts")]: GEOJSON,
     [path.join(ROOT, "node_modules/@types/geojson/package.json")]:
@@ -150,8 +156,8 @@ export function transformErrors(t: Transformed): Record<string, string[]> {
 }
 
 /** Type-check the transformed files as one program: `file: message` per error. */
-export function typecheck(code: Files): string[] {
-  const program = createProgram(code);
+export function typecheck(code: Files, options: ts.CompilerOptions = {}): string[] {
+  const program = createProgram(code, { ...compilerOptions, ...options });
   const out: string[] = [];
   for (const f of Object.keys(code)) {
     const sf = program.getSourceFile(path.join(ROOT, f))!;
@@ -213,3 +219,27 @@ export function run(
   };
   return load(entry);
 }
+
+/** The messages of `main.ts`, each with its severity. `only` as in {@link transformAll}. */
+export const saidIn = (files: Files, only?: string[]): string[] =>
+  transformAll(files, only).diagnostics["main.ts"];
+
+/** What `main.ts` becomes, and its messages as one text. */
+export function mainOf(files: Files): { code: string; said: string } {
+  const { code, diagnostics } = transformAll(files);
+  return { code: code["main.ts"], said: diagnostics["main.ts"].join("\n") };
+}
+
+/** The exports of `main.ts`, which has to expand without a message and to type-check after it. */
+export function ran(
+  files: Files,
+  packages: Record<string, object> = { "@typesugar/std": std }
+): Record<string, any> {
+  const { code, diagnostics } = transformAll(files);
+  expect(diagnostics["main.ts"]).toEqual([]);
+  expect(typecheck(code)).toEqual([]);
+  return run(code, "main.ts", packages);
+}
+
+/** The value of an `Eq` that nothing tells apart. */
+export const ALWAYS_EQUAL = "{ equals: () => true, notEquals: () => false }";

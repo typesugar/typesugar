@@ -571,14 +571,14 @@ export function same<A>(c: Calc<A>, a: A, b: A): boolean {
     expect(out.neg(out.calcBig, { v: 1 })).toEqual({ v: -1 });
   });
 
-  it("the dictionary may be an enclosing function's parameter, a destructured const, or typed through an alias", () => {
+  it("the dictionary may be an enclosing function's parameter, a tagged const, or typed through an alias", () => {
     const code = `${prelude}
 type MyCalc<T> = Calc<T>;
 export function adder<A>(calculator: MyCalc<A>) {
   return (a: A, b: A) => a + b;
 }
 export function viaHolder<A>(holder: { calculator: Calc<A> }, a: A, b: A): A {
-  const { calculator } = holder;
+  /** @impl */ const calculator: Calc<A> = holder.calculator;
   return a - b;
 }
 `;
@@ -674,7 +674,7 @@ export interface Show<A> {
 /** @impl Show<Big> */
 export const showBig: Show<Big> = { show: (a) => "big " + a.v };
 export function f<A>(s: Show<A>, holder: { calc: Calc<A> }, a: A, b: A): string {
-  const { calc } = holder;
+  /** @impl */ const calc: Calc<A> = holder.calc;
   return s.show(a + b);
 }
 export const r = f(showBig, { calc: calcBig }, x, y);
