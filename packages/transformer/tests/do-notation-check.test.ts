@@ -40,6 +40,16 @@ export const vecOps: VecOps<Vec> = {
 const v = new Vec(2);
 `;
 
+const CONV = `${DO}import { implicit } from "typesugar";
+/** @typeclass */
+export interface Conv<A, B> { conv(a: A): B }
+/** @impl */
+export const numberToString: Conv<number, string> = { conv: (a) => "n" + a };
+/** @impl */
+export const stringToNumber: Conv<string, number> = { conv: (a) => a.length };
+function conv<A, B>(a: A, C: Conv<A, B> = implicit()): B { return C.conv(a); }
+`;
+
 const BOX = `export class Box<A> {
   constructor(readonly value: A) {}
   static of<A>(value: A): Box<A> { return new Box(value); }
@@ -155,6 +165,13 @@ const r = seq: { t << [new User("ann", 5)]; } yield: { show(t) };
 console.log(r.join(), show(t));`,
     "ann5 outer",
   ],
+  // The instance is in the call before the check, where `t` still has the outer one's type.
+  "instance-of-two-types-for-hidden-type": [
+    `${CONV}const t = "outer";
+const r = seq: { t << [1, 2]; } yield: { conv(t).toUpperCase() };
+console.log(r.join(), conv(t).toFixed(1));`,
+    "N1,N2 5.0",
+  ],
   "narrowed-hidden-type": [
     `${WITH_BOX}type Held = { kind: "box"; it: Box<number> } | { kind: "list"; it: number[] };
 const held = (n: number): Held => (n ? { kind: "box", it: Box.of(n) } : { kind: "list", it: [n] });
@@ -263,6 +280,12 @@ for await (const x of some) console.log(x.toFixed(1));`,
 
 /** Programs with a fault, or that need a type stated, and the error that each has. */
 const faulty: Record<string, [source: string, error: string]> = {
+  // TypeScript compares it with the outer `t`, whose instance is there.
+  "no-instance-of-two-types-for-hidden-type": [
+    `${CONV}const t = "outer";
+const r = seq: { t << [true, false]; } yield: { conv(t) };`,
+    "No instance found for `Conv<boolean, unknown>`",
+  ],
   "wrong-use": [
     `${WITH_BOX}const r = par: { a << Box.of(1); b << Box.of("x"); } yield: { b.nope + a };`,
     "error TS2339: Property 'nope' does not exist on type 'string'",

@@ -5,6 +5,7 @@
 
 import * as ts from "typescript";
 import { type MacroContext, TS9014, TS9015 } from "@typesugar/core";
+import { BindingTypes } from "./binding-types.js";
 import type { ImplicitRequest } from "./implicits.js";
 import {
   decidingArguments,
@@ -148,10 +149,17 @@ function otherTypeOfCall(
   return index < 0 ? undefined : { at: call, said: wanted[index].type!, has: own[index].type };
 }
 
-/** Is there an instance in `call` that TypeScript doesn't take? */
-export function isRefusedCall(checker: ts.TypeChecker, call: FillableCall): boolean {
+/**
+ * Is there an instance in `call` that TypeScript doesn't take? Not where it compared the instance with
+ * an outer variable that a comprehension's bind hides: the instance is for the type of the bind.
+ */
+export function isRefusedCall(program: ts.Program, call: FillableCall): boolean {
+  const checker = program.getTypeChecker();
   const args: readonly ts.Expression[] = call.arguments ?? [];
-  return decidingArguments(call).some((a) => refusedArgument(checker, call, args.indexOf(a)));
+  return (
+    decidingArguments(call).some((a) => refusedArgument(checker, call, args.indexOf(a))) &&
+    !new BindingTypes(program).hidingNameIn(writtenArguments(call))
+  );
 }
 
 /** The type that argument `index` of `call` has, and the one that it should have, if that isn't it. */
