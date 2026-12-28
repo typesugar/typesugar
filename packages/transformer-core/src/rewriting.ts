@@ -44,7 +44,7 @@ import {
   isImportExtensionInScopeAt,
   hasOwnMethod,
   isGlobalAugmentationStub,
-  mayHoldMethod,
+  mayHaveMethodEntry,
   reportExtensionCall,
   isBuiltInMethod,
   isExtendFallbackCall,
@@ -709,10 +709,12 @@ export function reportNothingExtends(
     return;
   }
   // That something else is no function is an error of TypeScript's. A `declare global` stub is only
-  // there for the types, and `null` and `undefined`, which `mayHoldMethod` leaves out, have nothing.
+  // there for the types, and `null` and `undefined`, which `mayHaveMethodEntry` leaves out, have nothing.
   const own = type.getProperty(method);
   const isMaybe = checker.getNonNullableType(type) !== type;
-  if (own ? !isGlobalAugmentationStub(own) : !isMaybe && mayHoldMethod(checker, type, method)) {
+  if (
+    own ? !isGlobalAugmentationStub(own) : !isMaybe && mayHaveMethodEntry(checker, type, method)
+  ) {
     return;
   }
   const typeText = checker.typeToString(type);
@@ -864,7 +866,8 @@ function hasMethod(
   const answers = parts.map((part) => {
     const apparent = checker.getApparentType(part);
     // Not `mayHaveMethod`: that something else is no function is an error of TypeScript's.
-    if (apparent.getProperty(methodName) || mayHoldMethod(checker, part, methodName)) return "yes";
+    if (apparent.getProperty(methodName) || mayHaveMethodEntry(checker, part, methodName))
+      return "yes";
     const isEmpty =
       (apparent.flags & ts.TypeFlags.Object) !== 0 &&
       apparent.getProperties().length === 0 &&

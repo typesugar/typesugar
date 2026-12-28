@@ -295,6 +295,9 @@ Macros matched by bare name, for a stated reason:
 - `isUnknownMacro` and `isMacroStatement` in `contracts/src/prover/effects.ts` ask whether any
   registered macro has the name a call, template or JSDoc tag uses. They only end facts and
   proofs: a function that merely shares a macro's name keeps a check, and never loses one.
+- `isMacro` in `macros/src/rewritten-syntax.ts`, where its caller has no resolver to give, asks whether any
+  registered macro has the name that a call in a method's body uses, or is a member of that name (`config.when`).
+  It only ends an inlining: a method that merely shares the name is called instead of copied.
 
 JSDoc tags matched by bare name, for a stated reason:
 
