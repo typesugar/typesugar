@@ -200,13 +200,9 @@ export {
   writtenArguments,
 } from "./implicit-params.js";
 export { recordAddedInstances } from "./added-instances.js";
-export { mayDeclareImplicits } from "./implicit-files.js";
-export {
-  programHasImplicits,
-  reportHiddenInstance,
-  reportUndefinedInstances,
-  reportUnfillableDefaults,
-} from "./unfilled-implicits.js";
+export { mayDeclareImplicits, programHasImplicits } from "./implicit-files.js";
+export { reportHiddenInstance } from "./hidden-instances.js";
+export { reportUndefinedInstances, reportUnfillableDefaults } from "./unfilled-implicits.js";
 export { isSameType, isTypeReference } from "./same-type.js";
 export {
   summonAllMacro,

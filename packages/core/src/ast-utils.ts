@@ -249,6 +249,21 @@ export function forEachDescendant(root: ts.Node, fn: (node: ts.Node) => boolean 
 }
 
 /**
+ * The value that TypeScript's error at `node` is about, when it says that a value doesn't fit where
+ * it goes. For `const f: F = make` that error is at `f`.
+ */
+export function valueReportedAt(node: ts.Node): ts.Node {
+  if (ts.isReturnStatement(node)) return node.expression ?? node;
+  const { parent } = node;
+  if (parent && ts.isBinaryExpression(parent)) {
+    const isAssigned = parent.operatorToken.kind === ts.SyntaxKind.EqualsToken;
+    return isAssigned && parent.left === node ? parent.right : node;
+  }
+  const { name, initializer } = (parent ?? {}) as Partial<ts.VariableDeclaration>;
+  return (name === node && initializer) || node;
+}
+
+/**
  * The nodes under `root` that pass `test`, and every node around one: all that a copy of `root`
  * with those changed has to rebuild. A node that a macro used in two places counts in both.
  */

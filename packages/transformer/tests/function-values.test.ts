@@ -1,0 +1,146 @@
+/**
+ * What TS9018 says and suggests, for a function that loses its instance as a value (PEP-080). Which
+ * uses are reported, and where: the check corpus's `function-values.ts`. That the fixed code runs:
+ * cli-fix.test.ts.
+ */
+import { describe, expect, it } from "vitest";
+import { transformAll } from "./external-types-harness.js";
+
+const LIB = `import { implicit, type Implicit } from "typesugar";
+/** @typeclass */ export interface Label<A> { label(a: A): string }
+/** @impl */ export const labelNumber: Label<number> = { label: (n) => String(n) };
+export function labelOf<A>(a: A, L: Label<A> = implicit()): string { return L.label(a); }
+export function fmtNum(a: number, L: Label<number> = implicit()): string { return L.label(a); }
+export class Db { constructor(readonly n: number, readonly L: Label<number> = implicit()) {} }
+export type F = (a: number) => string;
+export declare function pipe<A, B, C>(f: (a: A) => B, g: (b: B) => C): (a: A) => C;
+`;
+const IMPORTS = `import { Db, type F, fmtNum, labelOf, pipe } from "./lib.js"; void [Db, fmtNum, labelOf, pipe];
+`;
+
+/** The one message for `use`, by lines without their margin. */
+function linesOf(use: string, name = "main.ts"): string[] {
+  const files = { "lib.ts": LIB, [name]: IMPORTS + use };
+  const options = { allowJs: true, checkJs: true };
+  const [error, ...more] = transformAll(files, [name], options).located[name];
+  expect(more).toEqual([]);
+  return error.message.split("\n").map((line) => line.trim());
+}
+const helpOf = (use: string): string | undefined =>
+  linesOf(use)
+    .find((line) => line.startsWith("= help: "))
+    ?.slice("= help: ".length);
+
+describe("a function used as a value", () => {
+  it("says what is lost, and how it is used there", () => {
+    const lines = linesOf("const f: F = labelOf; void f;");
+    expect(lines[0]).toContain(
+      "[TS9018] `labelOf` loses its instance `L` here. A call of it would throw"
+    );
+    expect(lines).toContain(
+      "= note: It is used as `F`, and nothing fills it in for a call of that"
+    );
+    expect(lines).toContain("= help: Write a function that calls it: (a) => labelOf(a)");
+  });
+
+  it("says when the place passes something else for the instance", () => {
+    expect(linesOf("[1].map(labelOf);")).toContain(
+      "= note: It is used as `(value: number, index: number, array: number[]) => unknown`, which passes something else there"
+    );
+  });
+
+  it.each([
+    [
+      "a member",
+      "declare const o: { f: typeof labelOf }; const f: F = o.f; void f;",
+      "(a) => o.f(a)",
+    ],
+    ["a type argument", "const f: F = labelOf<number>; void f;", "(a) => labelOf<number>(a)"],
+    [
+      "a place that takes its types from the function",
+      "pipe(fmtNum, (s) => s.length);",
+      "(a: number) => fmtNum(a)",
+    ],
+    [
+      "a function whose parameter has the name of what is called",
+      "declare const a: { f: typeof labelOf }; const f: F = a.f; void f;",
+      "(arg1) => a.f(arg1)",
+    ],
+    [
+      "a place that passes less than the function takes",
+      'declare function two(a: number, b?: number, L?: Implicit<Label<number>>): string; import type { Implicit } from "typesugar"; import type { Label } from "./lib.js"; const f: F = two; void f;',
+      "(a) => two(a)",
+    ],
+  ])("writes a function that calls it: %s", (_, use, arrow) => {
+    expect(helpOf(use)).toBe(`Write a function that calls it: ${arrow}`);
+  });
+
+  it("asks for the type where nothing says it", () => {
+    expect(helpOf("pipe(labelOf, (s: string) => s.length);")).toBe(
+      "Say for which type it is: labelOf<…>"
+    );
+  });
+
+  it("asks for one type where the place is for all of them", () => {
+    expect(helpOf("const f: <T>(a: T) => string = labelOf; void f;")).toBe(
+      "Say one type in its place, instead of `T`: an instance is for one"
+    );
+  });
+
+  it("a class", () => {
+    expect(helpOf("const make: new (n: number) => Db = Db; void make;")).toBe(
+      "Pass a class that extends it: class extends Db { constructor(n) { super(n); } }"
+    );
+  });
+});
+
+describe("a function in a value", () => {
+  const TABLE = "const table = { label: labelOf };\n";
+
+  it.each([
+    ["an object", "table.label", `${TABLE}const api: { label: F } = table; void api;`],
+    [
+      "a Map",
+      "all[…]",
+      'const all = new Map([["a", fmtNum]]); const f: ReadonlyMap<string, F> = all; void f;',
+    ],
+    ["a promise", "p[…]", "const p = Promise.resolve(fmtNum); const f: Promise<F> = p; void f;"],
+    [
+      "what a function gives",
+      "make(…)",
+      "const make = () => fmtNum; const f: () => F = make; void f;",
+    ],
+    [
+      "what a function takes",
+      "f of use",
+      "const use = (f: F): string => f(1); const t: (f: typeof labelOf) => string = use; void t;",
+    ],
+  ])("names the function by its place in the value: %s", (_, name, use) => {
+    expect(linesOf(use)[0]).toContain(`[TS9018] \`${name}\` loses its instance \`L\` here`);
+  });
+
+  it.each([
+    [
+      "where it was put in",
+      `${TABLE}const api: { label: F } = table; void api;`,
+      "Write a function where it is put in (main.ts:2): label: (a: number) => labelOf(a)",
+    ],
+    [
+      "a member with a type of its own",
+      "declare const table: { label: typeof labelOf }; const api: { label: F } = table; void api;",
+      "Write a function that calls it: (a) => table.label(a)",
+    ],
+    [
+      "in a promise",
+      "const p = Promise.resolve(fmtNum); const q: Promise<F> = p; void q;",
+      "Put a function there that calls `fmtNum`",
+    ],
+    [
+      "a class",
+      "const t = { Db }; const u: { Db: new (n: number) => Db } = t; void u;",
+      "Put a class there that extends `Db`, with a constructor that calls super()",
+    ],
+  ])("%s", (_, use, help) => {
+    expect(helpOf(use)).toBe(help);
+  });
+});

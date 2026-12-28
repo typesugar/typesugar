@@ -70,8 +70,8 @@ export function isDeclaredHere(name: ts.Node): boolean {
   return !!binding && !isImported(binding);
 }
 
-/** There a comment can declare a name. */
-const isJavaScript = (file: ts.SourceFile): boolean => /\.[cm]?jsx?$/.test(file.fileName);
+/** Is `file` JavaScript? There a comment can declare a name, and no type can be written. */
+export const isJavaScript = (file: ts.SourceFile): boolean => /\.[cm]?jsx?$/.test(file.fileName);
 
 /**
  * Is `name` a variable or a parameter that only this file has? Then it is no macro: those are

@@ -1,0 +1,257 @@
+/**
+ * Which function in a value loses its instance, where the value goes to a place of another type
+ * (TS9018): `{ label: labelOf }` for a `{ label: (a: number) => string }`. Whoever calls it there
+ * leaves the parameter out, and nothing fills it in. TypeScript allows that, as it can be left out.
+ *
+ * Types are compared by their structure and only as far as they have functions. Whether one fits
+ * the other is TypeScript's to say. Where two can't be paired, nothing is said.
+ */
+
+import * as ts from "typescript";
+import { declaringFiles, getOrCreateWeak } from "@typesugar/core";
+import { insideImplicitType, isImplicitParameter } from "./implicit-names.js";
+import { takesInstance, valueParameters } from "./implicit-params.js";
+
+/** How to get from a value to what is in it. */
+export type Step =
+  | { readonly to: "member"; readonly symbol: ts.Symbol }
+  | { readonly to: "element" }
+  | { readonly to: "result" }
+  | { readonly to: "parameter"; readonly symbol: ts.Symbol };
+
+export interface LostInstance {
+  /** The function, or class, and its parameter that is left out. */
+  readonly signature: ts.Signature;
+  readonly index: number;
+  readonly param: ts.ParameterDeclaration;
+  readonly isClass: boolean;
+  /** What calls it there. */
+  readonly place: ts.Signature;
+  readonly placeType: ts.Type;
+  /** Does the place pass something else for the parameter, as `map` does an index? */
+  readonly isOther: boolean;
+  /** From the value to the function: none if it is the value itself. */
+  readonly path: readonly Step[];
+}
+
+/** Deeper than this, a type repeats itself: `interface T<A> { next: T<A[]> }`. */
+const MAX_STEPS = 10;
+
+/** The pairs that lose nothing, for each checker. */
+const harmless = new WeakMap<ts.TypeChecker, Map<ts.Type, Set<ts.Type>>>();
+
+type Asking = { readonly program: ts.Program; readonly typeChecker: ts.TypeChecker };
+
+/**
+ * The first function in a value of the type `source` that loses its instance in a place of the type
+ * `target`. `replaced` are the members of the value that others in the place come after.
+ */
+export function findLostInstance(
+  { program, typeChecker: checker }: Asking,
+  at: ts.Node,
+  source: ts.Type,
+  target: ts.Type,
+  replaced: ReadonlySet<string> = new Set()
+): LostInstance | undefined {
+  const known = getOrCreateWeak(harmless, checker, () => new Map<ts.Type, Set<ts.Type>>());
+  const seen: [ts.Type, ts.Type][] = [];
+  let isCutShort = false;
+
+  const inType = (
+    from: ts.Type,
+    to: ts.Type,
+    path: readonly Step[],
+    without?: ReadonlySet<string>
+  ): LostInstance | undefined => {
+    if (from === to || !canHoldFunctions(from) || !canHoldFunctions(to)) return undefined;
+    if (path.length > MAX_STEPS) {
+      isCutShort = true;
+      return undefined;
+    }
+    if (known.get(from)?.has(to) || seen.some(([a, b]) => a === from && b === to)) return undefined;
+    if (!without) seen.push([from, to]);
+    if (from.isUnion()) return first(from.types, (t) => inType(t, to, path));
+    if (to.isUnion()) return inUnion(from, to, path);
+    return (
+      inSignatures(from, to, path, false) ??
+      inSignatures(from, to, path, true) ??
+      inMembers(from, to, path, without)
+    );
+  };
+
+  /** Lost only if it is for each type of the union that the value can be used as. */
+  const inUnion = (from: ts.Type, to: ts.UnionType, path: readonly Step[]) => {
+    const fitting = to.types.filter((t) => checker.isTypeAssignableTo(from, t));
+    const all = (fitting.length > 0 ? fitting : to.types).filter(canHoldFunctions);
+    const lost = all.map((t) => inType(from, t, path));
+    return lost.every((l) => l) ? lost[0] : undefined;
+  };
+
+  const inSignatures = (
+    from: ts.Type,
+    to: ts.Type,
+    path: readonly Step[],
+    isClass: boolean
+  ): LostInstance | undefined => {
+    const kind = isClass ? ts.SignatureKind.Construct : ts.SignatureKind.Call;
+    const own = checker.getSignaturesOfType(from, kind);
+    const calls = own.length > 0 ? checker.getSignaturesOfType(to, kind) : [];
+    // One overload without an instance may be the one that the place calls.
+    const hasInstance = own.every((s) => takesInstance(checker, s));
+    return first(calls, (place) => {
+      const index = hasInstance ? leftOut(own[0], place) : undefined;
+      if (index !== undefined) {
+        const [signature] = own;
+        const param = valueParameters(signature.getDeclaration())[index];
+        const isOther = isPassed(place, index);
+        return {
+          signature,
+          index,
+          param,
+          isClass,
+          place,
+          placeType: to,
+          isOther,
+          path: withoutLibraryMembers(path),
+        };
+      }
+      if (own.length > 1) return undefined;
+      return inSignature(own[0], place, path);
+    });
+  };
+
+  /** In what the function gives, and in what it takes: there the place gives the value. */
+  const inSignature = (own: ts.Signature, place: ts.Signature, path: readonly Step[]) =>
+    inType(own.getReturnType(), place.getReturnType(), [...path, { to: "result" }]) ??
+    first(own.parameters.slice(0, place.parameters.length), (symbol, i) => {
+      const other = place.parameters[i];
+      if (isRest(symbol) || isRest(other)) return undefined;
+      const step: Step = { to: "parameter", symbol };
+      return inType(typeOf(other), typeOf(symbol), [...path, step]);
+    });
+
+  const inMembers = (
+    from: ts.Type,
+    to: ts.Type,
+    path: readonly Step[],
+    without?: ReadonlySet<string>
+  ): LostInstance | undefined => {
+    const element: Step = { to: "element" };
+    if (checker.isTupleType(to) && checker.isTupleType(from)) {
+      const others = argumentsOf(to);
+      return first(
+        argumentsOf(from),
+        (t, i) => others[i] && inType(t, others[i], [...path, element])
+      );
+    }
+    if (checker.isArrayType(to)) {
+      const [a, b] = [from, to].map((t) => checker.getIndexTypeOfType(t, ts.IndexKind.Number));
+      return a && b && inType(a, b, [...path, element]);
+    }
+    // `Promise<F>`, `Map<string, F>`: what is in it, without their methods. An `Element` has nothing in it.
+    if (isLibrary(from.symbol) && isLibrary(to.symbol)) {
+      const [own, others] = [argumentsOf(from), argumentsOf(to)];
+      if (own.length === 0) return undefined;
+      if (from.symbol === to.symbol) {
+        return first(own, (t, i) => others[i] && inType(t, others[i], [...path, element]));
+      }
+    }
+    const index = checker.getIndexTypeOfType(to, ts.IndexKind.String);
+    const names = index
+      ? checker.getPropertiesOfType(from)
+      : checker.getPropertiesOfType(to).filter((p) => !(p.flags & ts.SymbolFlags.Prototype));
+    const indexed = index && checker.getIndexTypeOfType(from, ts.IndexKind.String);
+    return (
+      (indexed && inType(indexed, index, [...path, element])) ??
+      first(names, ({ name }) => {
+        const symbol = without?.has(name) ? undefined : checker.getPropertyOfType(from, name);
+        const other = checker.getPropertyOfType(to, name);
+        const wanted = other ? typeOf(other) : index;
+        return (
+          symbol && wanted && inType(typeOf(symbol), wanted, [...path, { to: "member", symbol }])
+        );
+      })
+    );
+  };
+
+  /** Which parameter for an instance of `own` a call in the place leaves out, or passes another thing for. */
+  const leftOut = (own: ts.Signature, place: ts.Signature): number | undefined => {
+    const params = valueParameters(own.getDeclaration());
+    const index = params.findIndex((param, i) => {
+      if (!isImplicitParameter(param, checker)) return false;
+      if (!isPassed(place, i)) return !isFilledIn(place, i);
+      return !hasMembersOf(typeOf(place.parameters[i]), typeOf(own.parameters[i]));
+    });
+    return index < 0 ? undefined : index;
+  };
+
+  const isPassed = (place: ts.Signature, i: number): boolean => {
+    const symbol = place.parameters[i];
+    const decl = symbol?.valueDeclaration;
+    if (!symbol || place.parameters.slice(0, i + 1).some(isRest)) return false;
+    return !(decl && ts.isParameter(decl) && (decl.questionToken || decl.initializer));
+  };
+
+  /** Is the parameter of the place one that a call there gets an instance for? */
+  const isFilledIn = (place: ts.Signature, i: number): boolean => {
+    const decl = place.parameters[i]?.valueDeclaration;
+    return !!decl && ts.isParameter(decl) && isImplicitParameter(decl, checker);
+  };
+
+  /** Can `given` be the instance? The function's own type can have type parameters, so by the names. */
+  const hasMembersOf = (given: ts.Type, instance: ts.Type): boolean => {
+    if (given.flags & (ts.TypeFlags.Any | ts.TypeFlags.Never)) return true;
+    const value = checker.getNonNullableType(given);
+    return checker
+      .getPropertiesOfType(insideImplicitType(checker, instance))
+      .every((p) => p.flags & ts.SymbolFlags.Optional || checker.getPropertyOfType(value, p.name));
+  };
+
+  const typeOf = (symbol: ts.Symbol): ts.Type => checker.getTypeOfSymbolAtLocation(symbol, at);
+  const argumentsOf = (type: ts.Type): readonly ts.Type[] =>
+    (type as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference
+      ? checker.getTypeArguments(type as ts.TypeReference)
+      : [];
+  const isLibrary = (symbol: ts.Symbol | undefined): boolean =>
+    !!symbol && declaringFiles(symbol).some((file) => program.isSourceFileDefaultLibrary(file));
+  /** `all[…]` for a function in a `Map`, not the parameter of `all.forEach` where it was seen. */
+  const withoutLibraryMembers = (path: readonly Step[]): readonly Step[] => {
+    const i = path.findIndex((step) => step.to === "member" && isLibrary(step.symbol));
+    return i < 0 ? path : [...path.slice(0, i), { to: "element" }];
+  };
+
+  const lost = inType(source, target, [], replaced.size > 0 ? replaced : undefined);
+  if (!lost && !isCutShort) {
+    for (const [from, to] of seen) {
+      if (!known.has(from)) known.set(from, new Set());
+      known.get(from)!.add(to);
+    }
+  }
+  return lost;
+}
+
+/** A string or an `unknown` has none, and what a type parameter stands for isn't known. */
+function canHoldFunctions({ flags }: ts.Type): boolean {
+  const { Object: Obj, Union, Intersection } = ts.TypeFlags;
+  return !!(flags & (Obj | Union | Intersection));
+}
+
+const isRest = ({ valueDeclaration: d }: ts.Symbol): boolean =>
+  !!d && ts.isParameter(d) && !!d.dotDotDotToken;
+
+/**
+ * What `find` gives for the first that it gives something for. One that the place passes something
+ * else for goes before one that is only left out: TypeScript has an error about that place.
+ */
+function first<T>(
+  all: readonly T[],
+  find: (one: T, i: number) => LostInstance | undefined
+): LostInstance | undefined {
+  let leftOut: LostInstance | undefined;
+  for (const [i, one] of all.entries()) {
+    const found = find(one, i);
+    if (found?.isOther) return found;
+    leftOut ??= found;
+  }
+  return leftOut;
+}

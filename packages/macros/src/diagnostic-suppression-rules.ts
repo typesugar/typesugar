@@ -44,6 +44,7 @@ import {
   packageNameOfFile,
   packageOfSpecifier,
   fileOfModule,
+  valueReportedAt,
 } from "@typesugar/core";
 import { getTypeclassesForMethod } from "./typeclass.js";
 import {
@@ -53,6 +54,7 @@ import {
 } from "./typeclass-index.js";
 import { getOperatorString } from "./operators.js";
 import { derivedTypeclassesOf } from "./instance-scanner.js";
+import { hiddenInstance } from "./hidden-instances.js";
 import { type FillableCall, decidingArguments } from "./implicit-params.js";
 import { askingContext, type AskingContext } from "./instance-resolver.js";
 import { isInstanceCall } from "./method-instance.js";
@@ -1451,6 +1453,25 @@ export function createDecidingInstanceRule(): DiagnosticSuppressionRule {
       );
       const added = call ? decidingArguments(call) : [];
       return added.some((arg) => arg.pos <= start && start < arg.end);
+    },
+  };
+}
+
+/**
+ * Create the HiddenInstance diagnostic suppression rule (PEP-080): TypeScript's error about
+ * `[1, 2].map(labelOf)`, where `map` passes an index for the instance. The transformer says that the
+ * instance is lost, and how to write it (TS9018).
+ */
+export function createHiddenInstanceRule(): DiagnosticSuppressionRule {
+  return {
+    name: "HiddenInstance",
+    errorCodes: [2322, 2345, 2379, 2769],
+
+    shouldSuppress({ start, length = 1 }, typeChecker, sourceFile, context): boolean {
+      const node = start === undefined ? undefined : findNodeAtPosition(sourceFile, start, length);
+      const program = context?.program;
+      if (!node || !program) return false;
+      return !!hiddenInstance({ program, typeChecker }, valueReportedAt(node))?.isOther;
     },
   };
 }

@@ -93,7 +93,8 @@ import {
 import { isSameType, isTypeReference } from "./same-type.js";
 import { summonInstanceExpression } from "./typeclass.js";
 import { BindingTypes } from "./binding-types.js";
-import { programHasImplicits, reportUndefinedInstances } from "./unfilled-implicits.js";
+import { programHasImplicits } from "./implicit-files.js";
+import { reportUndefinedInstances } from "./unfilled-implicits.js";
 import { canBeDerived, derivationForFix, tryDeriveViaGeneric } from "./auto-derive.js";
 import type { InstanceType } from "./generic-instance.js";
 import { useInstance } from "./instance-use.js";
