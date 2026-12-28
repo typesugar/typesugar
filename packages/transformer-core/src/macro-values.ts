@@ -167,8 +167,7 @@ export function reportMacroValues(
       stack.push(node.template);
       continue;
     }
-    // `pipe(x, is)` became `is(x)`, which nothing expands: `is` is written as an argument.
-    const used = macroIn(node, (at) => !isOwnNode(sourceFile, at) || isCalleeOrTag(at));
+    const used = macroIn(sourceFile, node);
     const children: ts.Node[] = [];
     ts.forEachChild(node, (child) => {
       if (child !== used) children.push(child);
@@ -188,11 +187,16 @@ function boundBy(statement: ts.Statement): ts.Identifier[] {
 /** The members that the pattern `name` takes from a value: `is` for `{ is: isA }`. */
 function membersTakenBy(name: ts.BindingName): ts.Identifier[] {
   if (!ts.isObjectBindingPattern(name)) return [];
-  return name.elements.map((e) => e.propertyName ?? e.name).filter(ts.isIdentifier);
+  return name.elements
+    .filter((e) => !e.dotDotDotToken)
+    .map((e) => e.propertyName ?? e.name)
+    .filter(ts.isIdentifier);
 }
 
+/** Is `symbol` a function that a package of typesugar exports as `derive`, and no member of that name? */
 function isDerive(symbol: ts.Symbol): boolean {
-  if (!isDeriveName(symbol.name)) return false;
+  const isExportable = (symbol.flags & (ts.SymbolFlags.Function | ts.SymbolFlags.Variable)) !== 0;
+  if (!isExportable || !isDeriveName(symbol.name)) return false;
   const module = resolveModuleSpecifier(declaringFiles(symbol)[0]?.fileName ?? "");
   return module !== undefined && isTypesugarModule(module);
 }
@@ -220,14 +224,13 @@ function holdsNoValue(node: ts.Node): boolean {
   );
 }
 
-/**
- * What is expanded in `node` if it is a macro's name, or is only passed on there as the macro.
- * `isWritten` says whether the callee or the tag of `node` is one in the source too.
- */
+/** What is expanded in `node` if it is a macro's name, or is only passed on there as the macro. */
 function macroIn(
-  node: ts.Node,
-  isWritten: (at: ts.Node) => boolean
+  sourceFile: ts.SourceFile,
+  node: ts.Node
 ): ts.Identifier | ts.PropertyAccessExpression | undefined {
+  // `pipe(x, is)` became `is(x)`, which nothing expands: `is` is written as an argument.
+  const isWritten = (at: ts.Node) => !isOwnNode(sourceFile, at) || isCalleeOrTag(at);
   if (ts.isCallExpression(node) || ts.isDecorator(node)) {
     const { expression: callee } = node;
     return isMacroCallee(callee) && isWritten(callee) ? callee : undefined;

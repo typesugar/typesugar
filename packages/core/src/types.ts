@@ -343,9 +343,8 @@ export interface MacroDefinitionBase {
 
   /**
    * The exported function doesn't do the macro's job when it runs: it throws, does nothing, or does
-   * only a part of it.
-   * Then only a use that expands is right, and one as a value (`const f = myMacro`, `run(myMacro)`)
-   * is an error, TS9236. Leave it out for a function that does the macro's job at run time too.
+   * only a part of it. Then only a use that expands is right, and one as a value (`const f = myMacro`,
+   * `run(myMacro)`) is an error, TS9236. Leave it out for a function that does the macro's job at run time too.
    *
    * Only expression, tagged-template and attribute macros are looked at. Where one export is both an
    * expression and an attribute macro, each has to say it.

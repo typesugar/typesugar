@@ -149,6 +149,13 @@ describe("is no use as a value", () => {
       "another thing of that name",
       `export const f = (is: number) => [is, { is }];\nexport const o = { is: 1, comptime: 2 };\nuse(o.is, o.comptime);`,
     ],
+    ["the rest of a namespace under a macro's name", `export const { ...comptime } = T;`],
+    [
+      "a member of one of typesugar's own types",
+      `import type { TypeRewriteProvider } from "@typesugar/core";
+export const f = (p: TypeRewriteProvider) => [p.derive];
+export const g = (p: TypeRewriteProvider) => { const { derive } = p; return derive; };`,
+    ],
     [
       "a name in a string",
       `declare const vi: any;\nvi.mock("typesugar", () => ({ is: vi.fn(), comptime: vi.fn() }));`,
