@@ -33,7 +33,7 @@ Such a file can be written once PEP-076's Wave 3 is in. **What is missing is the
 1. **A function that is used as a value gets its instance, or an error.** `[1, 2].map(labelOf)` works in the end, as it does in Rust. Where typesugar can't pass the instance, it says so.
 2. **`import "typesugar/0"`** makes the build fail if something that the file exports still needs typesugar where it is used.
 
-They come in three waves: first the errors, then `typesugar/0`, and last the function that typesugar writes (**D1**, decided). **D2** is open.
+They come in three waves: first the errors, then `typesugar/0`, and last the function that typesugar writes. Dean has decided both questions (**D1**, **D2**).
 
 ## The problem
 
@@ -147,16 +147,16 @@ Without typesugar, the bundler or Node can't find either import. TS9705, the war
 
 Packages that don't depend on `typesugar`, such as graph, have `@typesugar/core/0`, as they have `@typesugar/core/required`. `typesugar build` takes the import out of the JavaScript and the `.d.ts`.
 
-**Publish the `.d.ts` that typesugar writes:** by `typesugar build`, or by tsup with `withTypesugar({ dts: true })`. TypeScript alone doesn't know the instances. tsup with only our plugin, as std is built today, wrote `order: unknown[]` for a function like `topoSort`, without an error. ts-patch does so too, and leaves the import in.
+**Publish the `.d.ts` that typesugar writes:** by `typesugar build`, or by tsup with `withTypesugar({ dts: true })`. TypeScript alone doesn't know the instances, or the plain types below. tsup with only our plugin, as std is built today, wrote `order: unknown[]` for a function like `topoSort`, without an error. ts-patch does so too, and leaves the import in.
 
 **The rule for an export:** nothing that TypeScript accepts on it may fail for want of typesugar. typesugar looks at the type of each export, and at what a user gets from it: members, results, and what a callback is called with. What is only passed on counts too (`export … from`), from a file or a package.
 
-| An error                                                          | Without typesugar                 | What to write                                   |
-| ----------------------------------------------------------------- | --------------------------------- | ----------------------------------------------- |
-| An instance parameter, on a function, method or constructor       | A call throws                     | `(g: Graph) => algorithms.topoSort(g)`          |
-| A value of an `@opaque` type: `first(g): Option<string>` (**D2**) | `x.map()` is accepted, and throws | `(g: Graph) => toNullable(algorithms.first(g))` |
-| A macro: `comptime()`, a tagged template, a decorator, a label    | Throws, or does nothing           | Leave it out: only typesugar's users can use it |
-| `any` or `Function` as the type of the export itself              | Not known                         | Its type                                        |
+| An error                                                                              | Without typesugar                 | What to write                                   |
+| ------------------------------------------------------------------------------------- | --------------------------------- | ----------------------------------------------- |
+| An instance parameter, on a function, method or constructor                           | A call throws                     | `(g: Graph) => algorithms.topoSort(g)`          |
+| A value of an `@opaque` type, where its plain type can't be written (the table below) | `x.map()` is accepted, and throws | A function, or a type, that is written out here |
+| A macro: `comptime()`, a tagged template, a decorator, a label                        | Throws, or does nothing           | Leave it out: only typesugar's users can use it |
+| `any` or `Function` as the type of the export itself                                  | Not known                         | Its type                                        |
 
 ```
 error TS90xx: `topoSort` is exported from a desugared file, but a call of it needs typesugar,
@@ -164,7 +164,7 @@ error TS90xx: `topoSort` is exported from a desugared file, but a call of it nee
   = help: export a function for the types that you mean: `(g: Graph) => algorithms.topoSort(g)`
 ```
 
-Fine are instances (`Point.Eq`), typeclasses, and `@extension` functions, which are called as functions. An `Option<A>` as a parameter is fine too, because there is nothing to call on it.
+Fine are instances (`Point.Eq`), typeclasses, and `@extension` functions, which are called as functions.
 
 Parameters and types are found by their declarations, so another name changes nothing. Macros are found as in any file that imports them: from the packages that typesugar has loaded. An entry that passes on from a package that isn't approved gets that error, as any file does.
 
@@ -176,6 +176,45 @@ Parameters and types are found by their declarations, so another name changes no
 - A function from a package that was published before `Implicit<…>` (PEP-076's Wave 1). Its `.d.ts` doesn't show the parameter.
 
 The guide lists these.
+
+### An `@opaque` type is written as its plain type
+
+An `@opaque` type has methods that only typesugar can call. Its tag says what the value is at run time: `@opaque A | null` for an `Option<A>`. In the `.d.ts` of a desugared file, typesugar writes that type in its place (**D2**):
+
+```typescript
+export const first = (g: Graph) => algorithms.first(g); // Option<string>
+```
+
+```typescript
+export declare const first: (g: Graph) => string | null;
+```
+
+The JavaScript doesn't change, because the value is a `string` or `null` already. It works by the declaration and its tag, so your own `@opaque` type is treated as `Option` is. Parameters change too, and so do types inside others: arrays, promises, functions, objects, type arguments, constraints, overloads and types that TypeScript inferred. An `Option<Option<A>>` becomes `A | null`, as `Some(None)` is `null`. An `@opaque () => A` becomes a function that the user calls.
+
+**Where that would not be true, or can't be written, it is an error** that names the export and the reason:
+
+| Code                                                                                                                      | Why                                                                                                            | What to write                                                           |
+| ------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `find(): Report`, where another file's `Report` has an `Option` in it                                                     | Other files use that declaration too, so it stays as it is                                                     | The type itself: `{ readonly best: Option<string> }`                    |
+| `export { map } from "./option.js"`, `export const get = option.get`, `export type { Option }`                            | The same                                                                                                       | A function, or `export type Word = Option<string>`                      |
+| `Monad<OptionF>`: the type itself as an argument, without its `A`                                                         | The same                                                                                                       | A function for each thing that a user needs                             |
+| A type that asks what it is given: `NonNullable<Option<string>>`, `keyof`, `Option<A>["map"]`, `T extends { map: … } ? …` | The answer changes with the type. `NonNullable<string \| null>` is a `string`, and the value can still be null | The type that the value has                                             |
+| `Option<A> & { tag: 1 }`, `interface X extends Option<A>`                                                                 | A plain type may not allow it, or lose a part by it                                                            | The type that the value has                                             |
+| A tag with a type that its file doesn't export, or that refers to itself                                                  | It has no name in the entry, or no end                                                                         | Export that type. For the second, a function that takes the value apart |
+
+```
+error TS90xx: `find` gives its user an `Option<string>`, whose methods need typesugar
+  = note: it is `best` in `Report`, which another file declares, so it can't be written as `string | null`
+  = help: write the type here: `{ readonly best: Option<string> }`
+```
+
+typesugar reads the finished `.d.ts` once more, and reports each `@opaque` type that a user can still reach. So a case that this list forgets is an error too, and not a method that throws.
+
+**What it costs:**
+
+- **The entry has another type than its source says.** Hovering over `first` in the user's editor shows `string | null`, and so does the `.d.ts`. A user with typesugar can't call `.map()` on it either: the main entry is for them.
+- **Your own types become interchangeable.** If `Metres` and `Percent` are both `@opaque number`, a user of the entry can pass one for the other, and any other number. A check in the constructor doesn't run for it. A function that needs it has to check its argument itself.
+- **It is as true as the tag.** typesugar relies on the tag everywhere, and nothing compares it with what the constructor returns.
 
 ## The path `/0`
 
@@ -191,7 +230,7 @@ A path called `/0` works in Node 22 (`import` and `require`), TypeScript 5.9, 6.
 
 ## What this changes elsewhere
 
-- **PEP-050** says that a library works at two levels: by its functions without typesugar (`map(option, f)`), and with method calls as well with it. That stays. A desugared file is the first level with a check, and promises more: with D2's A, `@typesugar/fp` can't have one for `Option`, though its functions work.
+- **PEP-050** says that a library works at two levels: by its functions without typesugar (`map(option, f)`), and with method calls as well with it. That stays. A desugared file is the first level with a check.
 - **PEP-076** leaves function values out, and says "no change" for `graphs.map(nodeList)`. That is an error with a fix in Wave 1 here, and works in Wave 3. Its Wave 4 can ship first: its TS9018 is an error for code that stays one, or works later.
 
 ## Other languages
@@ -219,11 +258,11 @@ I ran the first two.
 
 Each wave has its tests, docs, examples, playground and changeset.
 
-| Wave | What                                                                                                                                                                                                         | Size   | Needs                    | Done when                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------ | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1    | **The errors:** TS9018 for each function that loses its instance as a value, also inside another value, with the fix that writes the function                                                                | M      | PEP-076's Wave 4         | Each row of the three tables has a test, with either checker, and so has `table as { label: F }`. The fixed code of each row that works later is built and runs. A `check` of PEP-072's generated projects takes at most 1% more instructions                                                                                                                                                                                                                                                                                                         |
-| 2    | **The check:** `import "typesugar/0"` and `@typesugar/core/0`, and the errors for exports. `@typesugar/graph/0`, for which graph is built with `withTypesugar({ dts: true })`. The guide for library authors | M      | Wave 1, PEP-079's Wave 2 | Each row of the table of errors has a test, passed on from a file and from a package, and so has each thing that it can't see. A project with graph installed from its packed file, and without typesugar in its build, checks and runs. It uses `order` as strings                                                                                                                                                                                                                                                                                   |
-| 3    | **The rewrite:** typesugar writes the function itself, in place of those errors                                                                                                                              | S to M | Wave 1                   | Each row that works has a test in `check`, `build`, `watch` and the editor, in TypeScript and JavaScript, with either checker, and what is built runs. The rows that stay errors are still errors. Tests too for two uses that share a function (by another name, through a namespace, in places of other types, and where the call is specialized), for one function in places with different results (`first<A>(a: A): A` for numbers and for strings), for two files, and for an instance from the enclosing function. The same limit for the time |
+| Wave | What                                                                                                                                                                                                                                                                                 | Size   | Needs                    | Done when                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------ | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | **The errors:** TS9018 for each function that loses its instance as a value, also inside another value, with the fix that writes the function                                                                                                                                        | M      | PEP-076's Wave 4         | Each row of the three tables has a test, with either checker, and so has `table as { label: F }`. The fixed code of each row that works later is built and runs. A `check` of PEP-072's generated projects takes at most 1% more instructions                                                                                                                                                                                                                                                                                                         |
+| 2    | **The check:** `import "typesugar/0"` and `@typesugar/core/0`, and the errors for exports. The plain type in place of each `@opaque` one, in the `.d.ts` (**D2**). `@typesugar/graph/0`, for which graph is built with `withTypesugar({ dts: true })`. The guide for library authors | M to L | Wave 1, PEP-079's Wave 2 | Each row of the table of errors has a test, passed on from a file and from a package, and so has each thing that it can't see. So has each row of the table for `@opaque` types, and each case that was tried, with a user without typesugar that is checked and run; and `check` reports the same as `build`. A project with graph installed from its packed file, and without typesugar in its build, checks and runs. It uses `order` as strings                                                                                                   |
+| 3    | **The rewrite:** typesugar writes the function itself, in place of those errors                                                                                                                                                                                                      | S to M | Wave 1                   | Each row that works has a test in `check`, `build`, `watch` and the editor, in TypeScript and JavaScript, with either checker, and what is built runs. The rows that stay errors are still errors. Tests too for two uses that share a function (by another name, through a namespace, in places of other types, and where the call is specialized), for one function in places with different results (`first<A>(a: A): A` for numbers and for strings), for two files, and for an instance from the enclosing function. The same limit for the time |
 
 **Risks**
 
@@ -233,7 +272,7 @@ Each wave has its tests, docs, examples, playground and changeset.
 
 ## Left out
 
-- **A desugared `@typesugar/std` or `@typesugar/fp`.** Their value is the syntax.
+- **A desugared `@typesugar/std` or `@typesugar/fp`.** Their value is the syntax. With D2, `@typesugar/fp/0` would be possible: all functions for `Option` can be written with plain types but `isSome`, whose result needs another type. It would have a function for each, as a file can't pass them on, and none of the instances such as `optionMonad`. For its users an `Option` is a `string | null`, for which JavaScript has `?.` and `??`. We build it only if Dean asks for it.
 - **Checking the built JavaScript** for a macro that was left in it. No tool of ours does that yet.
 
 ## Decisions
@@ -260,15 +299,18 @@ const labels = [1, 2].map(labelOf);
 - **The errors for good, without the rewrite.** You see the function that runs, but have to write it each time.
 - **Only what PEP-076's Wave 4 does.** `const api: { label: F } = table` would say nothing and throw, also in a desugared file that passes its check, and `map(labelOf)` would keep TypeScript's error about a number and a `Label`.
 
-### D2: May a desugared file give its user an `@opaque` value?
+### D2: What does the user get for an `@opaque` value? (decided)
 
 ```typescript
 export const first = (g: Graph) => algorithms.first(g); // Option<string>
 ```
 
-A user without typesugar can pass it to a function: `getOrElseStrict(option, "none")`. TypeScript also accepts `option.map(f)`, and that throws, because an `Option` is the bare value or `null`.
+TypeScript would accept `first(g).map(f)` for a user without typesugar, and that throws, because an `Option` is the bare value or `null`.
 
-- **A. No, it is an error.** The author converts each such result: `toNullable(algorithms.first(g))` is a `string | null`. `@typesugar/fp` can't have a desugared entry for `Option`.
-- **B. Yes, with a warning to the author.** `@typesugar/fp` could have a desugared entry. Its users see no warning, and find out about `.map()` when it throws.
+**Decided by Dean on 28 December 2026: the user gets the plain type, `string | null`,** in the same way for every `@opaque` type and without a rule for `Option`. [How it works, and what it costs](#an-opaque-type-is-written-as-its-plain-type). It was tried before it was written down: a user without typesugar was checked and run against 32 exports, and 16 more that can't be written were refused.
 
-**Recommended: A.** With B, a file that passes the check can still throw at its user, and the check is there to prevent that. typesugar could also write `string | null` into the `.d.ts` by itself, but then the entry has another type than its source says.
+**Not chosen:**
+
+- **An error for each such export,** which the author fixes with a conversion such as `toNullable(…)`. It is more work for the same result, and an own type may have no such function.
+- **The value as it is, with a warning to the author.** Its users see no warning, and find out about `.map()` when it throws.
+- **What `typesugar-dts-transform` does:** it turns the interface itself into `type Option<A> = A | null`, in all of a library's files. That is for libraries whose users all go without typesugar. The main entry here needs the interface.

@@ -315,13 +315,13 @@
           fill: "--w3",
           title: "Does an export still need typesugar?",
           tag: "export { labelOf } from …",
-          wave: "New in Wave 2 (M)",
+          wave: "New in Wave 2 (M to L)",
           today: "Nobody asks. It builds, and throws at the user.",
           prop: "typesugar looks at the type of each export, and at what a user gets from it.",
           inputs: "The exports of the desugared file, also those that it only passes on.",
           outputs: "Nothing, or an error for each export.",
           decisions:
-            "D2: an <code>@opaque</code> value, such as an <code>Option</code>, is an error too.",
+            "D2, decided on 28 December 2026: an <code>@opaque</code> type is written as its plain type. It is only an error where that can't be done.",
           checks: "A test for each row of the PEP's table, from a file and from a package.",
         },
         {
@@ -333,13 +333,15 @@
           fill: "--today",
           title: "The file is built",
           tag: "0.js and 0.d.ts",
-          wave: "As today",
-          today: "Ordinary JavaScript and types.",
-          prop: "The same. The import is taken out of both.",
+          wave: "Changed in Wave 2 (M to L)",
+          today:
+            "Ordinary JavaScript and types. An <code>Option&lt;string&gt;</code> has a <code>map</code> that throws without typesugar.",
+          prop: "The import is taken out of both. In the <code>.d.ts</code>, each <code>@opaque</code> type is written as the type that its tag states: <code>string | null</code> for an <code>Option&lt;string&gt;</code>. The JavaScript is the same.",
           inputs: "A file without errors.",
           outputs:
             "<code>topoSort: (g: Graph) => …</code>, with its types written out, so every editor shows the right ones.",
-          decisions: "None.",
+          decisions:
+            "D2: the plain type, for every <code>@opaque</code> type and without a rule for <code>Option</code>.",
           checks: "The <code>.d.ts</code> names nothing that a user would need typesugar for.",
         },
         {
@@ -390,13 +392,14 @@
           fill: "--w3",
           title: "The build fails",
           tag: "and says what to write",
-          wave: "New in Wave 2 (M)",
+          wave: "New in Wave 2 (M to L)",
           today: "It passes.",
           prop: "The error names the export, and what typesugar passes to it.",
           inputs: "An export that still needs typesugar.",
           outputs: "An error for each such export.",
           decisions: "None.",
-          checks: "The help fits the case: an instance, an <code>@opaque</code> value, or a macro.",
+          checks:
+            "The help fits the case: an instance, an <code>@opaque</code> type that can't be written plainly, or a macro.",
         },
       ];
       const E = [

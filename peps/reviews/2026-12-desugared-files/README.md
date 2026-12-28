@@ -1,4 +1,4 @@
-# What was tried for PEP-080 (27 December 2026)
+# What was tried for PEP-080 (27 and 28 December 2026)
 
 With PEP-076's Wave 3 (#356) and TypeScript 6.0.3, unless it says otherwise.
 
@@ -123,6 +123,45 @@ A throwaway build on Wave 3: `labelOf` as a value becomes `((a) => labelOf(a))` 
 | effect      | 24    | 460 ms         | 646 ms    | 35 ms         |
 
 One run each. None of the four has such a use.
+
+## An `@opaque` type written as its plain type (D2)
+
+A small library was built with `typesugar build` on PEP-076's Wave 4. A script of about 200 lines then changed the `.d.ts` of its entry, and a user without typesugar was checked with plain `tsc` (strict) against it, and run. The user tests each type exactly, and each value. It had 53 errors with the `.d.ts` as it was, and none after the change, for 32 exports.
+
+`Option<A>` is `A | null`, `Lazy<A>` is `() => A`, `Metres` and `Percent` are `number`, `Path` is `readonly Corner[]`, and `Cont<A>` is `<B>(k: (a: A) => B) => B`.
+
+| In the source                                                                                                                                      | In the `.d.ts`                                                                        |
+| -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `first(words): Option<string>`, and an arrow without a result type                                                                                 | `string \| null`                                                                      |
+| `shout(word: Option<string>)`, `each(…, f: (word: Option<string>) => void)`                                                                        | `word: string \| null`                                                                |
+| `Option<string>[]`, `Promise<Option<string>>`, `Map<string, Option<string>>`, `{ first: Option<string> }`                                          | `(string \| null)[]`, `Promise<string \| null>`, …                                    |
+| `Pair<Option<string>>`, `Holder<Option<string>>`, `Record<string, Option<string>>`, `Readonly<{ first: Option<string> }>`: types that only hold it | `Pair<string \| null>`, `Holder<string \| null>`                                      |
+| `Option<Option<string>>`                                                                                                                           | `(string \| null) \| null`. `Some(None)` is `null` at run time                        |
+| `firstOf<A>(xs: readonly A[]): Option<A>`, `limit<T extends Option<string>>(x: T): T`                                                              | `A \| null`, `T extends string \| null`                                               |
+| Two overloads, for an `Option<string>` and for a list                                                                                              | `size(x: string \| null): "option"` and `size(x: readonly string[]): "list"`          |
+| `Metres`, `Percent`                                                                                                                                | `number`. `halved(twice(4))` is accepted, and `halved(500)` throws the author's error |
+| `Lazy<string>`, `Lazy<string>[]`, `Option<Lazy<string>>`                                                                                           | `() => string`, `(() => string)[]`, `(() => string) \| null`. Calling it works        |
+| `Path`                                                                                                                                             | `readonly import("./shape.js").Corner[]`                                              |
+| `lift<X>(x: X): Cont<X>`                                                                                                                           | `<B>(k: (a: X) => B) => B`                                                            |
+| A class with an `Option` as a field and as a result                                                                                                | the same, with `string \| null`                                                       |
+| `Either<string, number>`                                                                                                                           | the same: it isn't `@opaque`, but an ordinary union of two objects                    |
+
+Refused, each by name (16 exports):
+
+| Code                                                                                                                                    | Why                                                                                       |
+| --------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `find(): Report`, with `best: Option<string>` in another file's `Report`                                                                | Another file's type                                                                       |
+| `export { map } from "./lazy.js"`, `export { maybe } from "./named.js"`, `export const get = lazy.map` (published as `typeof lazy.map`) | The type is in another file                                                               |
+| `export const dictionary = optionMonad`                                                                                                 | `OptionF`, the constructor, is another file's type                                        |
+| `Flag<Option<string>>`, for `Flag<T> = T extends { map: unknown } ? "yes" : "no"`                                                       | `Flag<string \| null>` is `"no"`, and the function returns `"yes"`                        |
+| `NonNullable<Option<string>>`, and a `Box<Option<string>>` that has a `NonNullable<T>`                                                  | It would be `string`, and the value can be `null`                                         |
+| `Option<string>["map"]`, `keyof Option<string>`, a mapped type over it, `Option<string> & { tag: 1 }`                                   | They ask for the members of the interface                                                 |
+| `interface More extends Option<string>`                                                                                                 | An interface can't extend `string \| null`                                                |
+| `Secret`, with the tag `@opaque Hidden`, where `Hidden` isn't exported                                                                  | No name for it                                                                            |
+| `Chain<A>`, with the tag `@opaque { head: A; tail: Chain<A> } \| null`                                                                  | It has no end                                                                             |
+| `captured<B>(x: B): Cont<B>`                                                                                                            | The tag has a `B` of its own. Written without care it would be `<B>(k: (a: B) => B) => B` |
+
+**`@typesugar/fp`:** the same script over the `.d.ts` of its `Option` module. All its functions can be written but `isSome`, whose result is `opt is Option<A> & { __some: true }`.
 
 ## The function written by hand
 
