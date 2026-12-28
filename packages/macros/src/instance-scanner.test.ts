@@ -14,6 +14,7 @@ import {
   InstanceScanner,
   parseDoMethodsTag,
   DEFAULT_DO_METHODS,
+  derivedTypeclassesOf,
   type ScannedInstance,
 } from "./instance-scanner.js";
 
@@ -753,6 +754,29 @@ export interface Other { y: number }
     expect(results.map((r) => `${r.typeclassName}:${r.exportName}`)).toEqual(["Eq:Point.Eq"]);
   });
 
+  it.each([
+    ["the file", `"use no typesugar";`, ""],
+    ["the derives of the file", `"use no typesugar derive";`, ""],
+    ["the macros of the file, which the derives are", `"use no typesugar macros";`, ""],
+    ["the declaration's line", "", "// @ts-no-typesugar derive"],
+  ])("in source, nothing where typesugar is off for %s", (_, directive, comment) => {
+    const mod = createTestModule(`${directive}
+import type { Eq } from "typesugar";
+/** @derive(Eq) */
+export interface Point { x: number } ${comment}
+/** @derive(Eq) */
+export interface Other { y: number }
+`);
+    const scanner = new InstanceScanner();
+    const results = scanner.scanModule(mod.typeChecker, mod.moduleSymbol, mod.resolvedPath);
+    expect(results.map((r) => r.exportName)).toEqual(comment ? ["Other.Eq"] : []);
+    const [point] = mod.program
+      .getSourceFile(mod.resolvedPath)!
+      .statements.filter(ts.isInterfaceDeclaration);
+    const derived = derivedTypeclassesOf(mod.typeChecker, point, mod.program, () => {});
+    expect(derived).toEqual([]);
+  });
+
   it("a function whose JSDoc shows an @impl example is not an instance", () => {
     const mod = createTestModule(`
 /**
@@ -773,7 +797,7 @@ export declare function impl<T>(desc: string, body: T): T;
   });
 });
 
-describe("scanLocalDeriveCompanions: a checker failure is reported, not swallowed", () => {
+describe("scanDeriveCompanions: a checker failure is reported, not swallowed", () => {
   it("calls onCheckerFailure with the declaration it skipped", () => {
     const mod = createTestModule(
       `/** @derive(Eq) */\nexport interface P { x: number }\nexport const n = 1;\n`
@@ -793,7 +817,7 @@ describe("scanLocalDeriveCompanions: a checker failure is reported, not swallowe
       },
     });
     const failures: string[] = [];
-    const result = new InstanceScanner().scanLocalDeriveCompanions(
+    const result = new InstanceScanner().scanDeriveCompanions(
       throwing,
       sf,
       mod.program,

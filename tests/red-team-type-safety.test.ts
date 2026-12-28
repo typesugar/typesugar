@@ -515,7 +515,7 @@ describe("Red Team: Type Safety", () => {
       const result = cloneDerivation!.deriveProduct(ctx as any, "State", meta);
 
       expect(result).toBe(
-        "({ clone: (a: State): State => ({ ...a, items: a.items.map((e) => e.slice()) }) })"
+        "({ clone(a: State): State { return { ...a, items: a.items.map((e) => e.slice()) }; } })"
       );
     });
   });

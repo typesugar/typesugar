@@ -44,7 +44,7 @@ import {
   type Value,
 } from "./call-result.js";
 // Circular with extension-imports.ts; the binding is only used at call time.
-import { hasOwnMethod, isGlobalAugmentationStub } from "./extension-imports.js";
+import { entriesNamed, hasOwnMethod, isGlobalAugmentationStub } from "./extension-imports.js";
 
 /** A call of a member: `receiver.method(...)`. */
 export type MethodCall = ts.CallExpression & { readonly expression: ts.PropertyAccessExpression };
@@ -232,13 +232,11 @@ function mayHaveOwn(
     const property = checker.getPropertyOfType(type, name);
     // `"a".capitalize`, which std declares: the extension is what it stands for.
     if (property && isGlobalAugmentationStub(property)) return false;
-    const held = property
-      ? checker.getTypeOfSymbol(property)
-      : checker.getIndexTypeOfType(type, ts.IndexKind.String);
-    if (!held || isPrimitive(held)) return false;
-    return valuesOf(checker, at, { type: held, parameters }).some(
-      ({ type }) => isAny(type) || type.getCallSignatures().length > 0
-    );
+    const held = property ? [checker.getTypeOfSymbol(property)] : entriesNamed(checker, type, name);
+    return held
+      .filter((member) => !isPrimitive(member))
+      .flatMap((member) => valuesOf(checker, at, { type: member, parameters }))
+      .some(({ type }) => isAny(type) || type.getCallSignatures().length > 0);
   };
   const type = checker.getNonNullableType(value.type);
   const parts = type.isUnion() ? type.types : [type];

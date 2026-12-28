@@ -18,9 +18,9 @@ pnpm add @typesugar/std
 
 ## Usage
 
-### Extension Methods (Dot Syntax via Global Augmentation)
+### Extension Methods (Dot Syntax)
 
-With PEP-012 Wave 8, importing `@typesugar/std` adds type-checked methods to `Number`, `String`, `Array`, `Map`, `Promise`, `Date`, and `Boolean` via global augmentation. The transformer rewrites dot-syntax calls to standalone function calls — zero runtime overhead. Import each function you call with dot syntax (or `import * as std from "@typesugar/std"`); the import is what the transformer resolves the method against.
+Import a function (or `import * as std from "@typesugar/std"`) and call it as a method of its first argument. typesugar writes the function call, with no runtime cost, and nothing is added to the built-in types: without the import, `(7).isEven()` is TypeScript's error TS2339.
 
 ```typescript
 import { clamp, isEven, abs, capitalize, head } from "@typesugar/std";
@@ -48,10 +48,9 @@ import { abs, ceil, floor, sqrt, sin, cos } from "@typesugar/std";
 (0).sin(); // 0
 ```
 
-**How it works:** `@typesugar/std` declares `declare global { interface Number { clamp(min: number, max: number): number; ... } }` so TypeScript sees the methods. The transformer rewrites `(42).clamp(0, 100)` → `clamp(42, 0, 100)` — no prototype mutation, no runtime cost.
+A method the type already has natively (`[1, 2].map(...)`) is never rewritten.
 
-**Augmented types:** Number, String, Array, ReadonlyArray, Map, Promise, Date, Boolean. A method the type already has natively (`[1, 2].map(...)`) is never rewritten.
-**Not augmented (intentionally):** Set (conflicts with ES2025 Set methods), Object, Function (too broad).
+**With a ts-patched `tsc`**, which checks the source before typesugar runs, also list `"types": ["@typesugar/std/globals"]` in its tsconfig. It declares these functions as methods of Number, String, Array, ReadonlyArray, Map, Promise, Date and Boolean. Nothing else needs it: see [the tsc guide](https://github.com/typesugar/typesugar/blob/main/docs/getting-started/environments/tsc.md#stds-methods-on-built-in-types).
 
 ### Ranges (Scala/Kotlin-style)
 

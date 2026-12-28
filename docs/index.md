@@ -119,6 +119,7 @@ import { defineExpressionMacro, globalRegistry } from "@typesugar/core";
 export const unlessMacro = defineExpressionMacro({
   name: "unless",
   module: "my-macros", // activates only when `unless` is imported from here
+  mustExpand: true,
   expand(ctx, _call, [cond, body]) {
     const f = ctx.factory;
     return f.createConditionalExpression(cond, undefined, f.createVoidZero(), undefined, body);
@@ -391,7 +392,7 @@ Look up any error code in the [error reference](/errors/) (`https://typesugar.or
 function debug() {
   "use no typesugar";
 } // one function
-(42).clamp(0, 100); // @ts-no-typesugar  // one line
+comptime(() => 1 + 1); // @ts-no-typesugar  // one line
 ("use no typesugar extensions"); // just extensions
 ```
 
@@ -428,11 +429,11 @@ function debug() {
 
 ### Type Safety & Contracts
 
-| Package                                                   | Description                                      |
-| --------------------------------------------------------- | ------------------------------------------------ |
-| [@typesugar/type-system](/reference/packages#type-system) | Refined types, newtype, HKT, phantom types       |
-| [@typesugar/contracts](/reference/packages#contracts)     | `requires:`, `ensures:`, `assert:`, `@invariant` |
-| [@typesugar/validate](/reference/packages#validate)       | Schema validation macros                         |
+| Package                                                   | Description                                              |
+| --------------------------------------------------------- | -------------------------------------------------------- |
+| [@typesugar/type-system](/reference/packages#type-system) | Refined types, newtype, HKT, phantom types               |
+| [@typesugar/contracts](/reference/packages#contracts)     | `requires:`, `ensures:`, `assert:`, `@invariant`         |
+| [@typesugar/validate](/reference/packages#validate)       | Validation macros, and `parse` for any library's schemas |
 
 ### Data Structures & Algorithms
 

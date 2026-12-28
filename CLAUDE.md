@@ -146,6 +146,11 @@ approve-macros` (PEP-055) CLI command's `typesugar.config.ts` writer. When
   TypeScript makes another one of a generic instance than the call asks for, its types are written too:
   `setSink<number>()`. It finds the calls in the AST and types of the program before. A macro that
   shows its argument to the user asks for `sourceTextOf(node)`, not `node.getText()`.
+- `packages/transformer-core/src/derived-code.ts` — for the check of the source, what the derives made
+  is printed and put into the user's text below each type, as someone would write it by hand
+  (`derived-check.ts`). TypeScript has to judge the source, with its places, and only a program can
+  hold what is checked; a printed whole file is what `--strict` checks, and its judgement of code that
+  a macro rewrote is another one. Nothing is generated from the text: it is parsed, checked and dropped.
 
 ## Guard every file the transformer must run on
 
@@ -324,6 +329,18 @@ JSDoc tags matched by bare name, for a stated reason:
   for the reason above. In a source file it counts only when the file imports
   `@typesugar/type-system`; a `.d.ts` may have lost that import, so there it counts by name, only
   with a list of strings, and only to report a call of a marked `@pure` or `@effect` function.
+
+## Methods of built-in types: declared for ts-patch only
+
+An extension is there because the file imports it, so typesugar never declares one as a method of a built-in type
+(`declare global { interface Number { clamp(…) } }`): TypeScript would accept `n.clamp(0, 3)` in every file, and without
+the import the call throws when it runs.
+
+One specific exception (Dean, 2026-12-27): `@typesugar/std/globals` (`packages/std/src/globals.ts`) has such declarations
+for std's functions, for a ts-patched `tsc` only. That checks the source before typesugar runs, so it can't be given the
+function call. Nothing that std exports loads the file; a project lists it in its tsconfig. The transformer reports each
+`n.clamp` that it didn't rewrite (TS9062, `transformer-core/src/std-globals.ts`), by the declaration that the name
+resolves to. If ts-patch support goes, the file and that check go with it.
 
 ## One spelling for each job
 

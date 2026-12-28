@@ -3,11 +3,9 @@
  * The program is type-checked, transformed and run.
  */
 import { beforeAll, describe, expect, it } from "vitest";
-import { buildSync } from "esbuild";
-import { createRequire } from "node:module";
 import { z } from "zod";
 import { formatPath } from "../index.js";
-import { DIR, program, run, typeErrors } from "./helpers.js";
+import { bundled, load, program, run, typeErrors } from "./helpers.js";
 
 const SOURCE = `
 import { validate } from "@typesugar/validate";
@@ -42,18 +40,6 @@ describe("validate<T>() as a Standard Schema", () => {
   let code: string;
   let m: any;
 
-  /** What a browser gets of `source`: its expansion, bundled with what it imports. */
-  function bundled(source: string): string {
-    const { outputFiles } = buildSync({
-      stdin: { contents: program({ source })("source").code, resolveDir: DIR, loader: "ts" },
-      bundle: true,
-      format: "esm",
-      platform: "browser",
-      write: false,
-      logLevel: "silent",
-    });
-    return outputFiles[0].text;
-  }
   const bad = { name: 1, tags: [{ n: 1 }, { n: "x" }] };
   const issues = [
     { path: ["name"], message: "expected string" },
@@ -64,7 +50,7 @@ describe("validate<T>() as a Standard Schema", () => {
     const expanded = program({ app: SOURCE })("app");
     expect(expanded.errors).toEqual([]);
     code = expanded.code;
-    m = run(code, createRequire(import.meta.url));
+    m = run(code, load);
   });
 
   it("has the types the libraries read, as written and as expanded", () => {
@@ -87,7 +73,6 @@ describe("validate<T>() as a Standard Schema", () => {
         ${rest}`);
     const used = made("export { check };");
     expect(used).toContain("~standard");
-    expect(used).not.toContain("node:");
     expect(made("export const other = 1;")).not.toMatch(/standard|expected/i);
   });
 

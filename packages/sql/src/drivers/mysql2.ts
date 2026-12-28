@@ -1,13 +1,13 @@
 /** `mysql2`, its promise API (`mysql2/promise`). @module */
-import type { Connection as Client, Pool, PoolConnection, ResultSetHeader } from "mysql2/promise";
+import type { Connection as Client, Pool, ResultSetHeader } from "mysql2/promise";
 import type { Connection, ConnectionPool } from "../connection.js";
 import { mysql } from "../dialect.js";
 import type { SqlRow } from "../row.js";
 
 const run: Connection<Client>["run"] = async (client, sql, params) => {
-  // Its types take a pool for a connection too, but a pool may run each statement on another.
+  // `NotAPool` refuses a pool when it compiles; this is for a value whose type doesn't say that it is one.
   if ("getConnection" in client) {
-    throw new TypeError("This is a mysql2 pool: use Transactor.fromPool(pool, mysqlPool)");
+    throw new TypeError("This is a mysql2 pool: use Transactor.fromPool(pool, mysqlPool())");
   }
   // `execute` sends the values apart from the SQL. MySQL can't prepare every statement
   // (BEGIN is one), so those without values go through `query`.
@@ -25,24 +25,36 @@ const run: Connection<Client>["run"] = async (client, sql, params) => {
   return { rows, rowCount: last.affectedRows };
 };
 
-/** @impl */
-export const mysqlConnection: Connection<Client> = { dialect: mysql, run };
+/**
+ * In mysql2's types a pool is a connection too, but it may run each statement of a transaction on
+ * another one.
+ */
+type NotAPool = { getConnection?: never };
 
 /**
- * For a connection that you have taken from the pool yourself.
+ * For a connection of its own, one that you have taken from the pool yourself, and a class that
+ * extends one.
  *
  * @impl
  */
-export const mysqlPoolConnection: Connection<PoolConnection> = { dialect: mysql, run };
+export function mysqlConnection<C extends Client & NotAPool>(): Connection<C> {
+  return { dialect: mysql, run };
+}
 
-/** @impl */
-export const mysqlPool: ConnectionPool<Pool> = {
-  acquire: async (pool) => {
-    const connection = await pool.getConnection();
-    return {
-      connection,
-      instance: mysqlPoolConnection,
-      release: (broken) => (broken ? connection.destroy() : connection.release()),
-    };
-  },
-};
+/**
+ * For a `Pool`, and a class that extends it.
+ *
+ * @impl
+ */
+export function mysqlPool<P extends Pool>(): ConnectionPool<P> {
+  return {
+    acquire: async (pool) => {
+      const client = await pool.getConnection();
+      return {
+        connection: client,
+        instance: mysqlConnection(),
+        release: (broken) => (broken ? client.destroy() : client.release()),
+      };
+    },
+  };
+}

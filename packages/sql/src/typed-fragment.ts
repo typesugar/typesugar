@@ -54,7 +54,8 @@ import {
   assertSafeIdentifier,
   renderFragment,
 } from "./dialect.js";
-import { Read, Write, SqlRow } from "./meta.js";
+import type { SqlRow } from "./row.js";
+import type { Read, Write } from "./typeclasses.js";
 
 // ============================================================================
 // Type-Level Utilities

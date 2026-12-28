@@ -75,13 +75,19 @@ class Point {
 }
 (function (Point) {
   Point.Eq = {
-    equals: (a, b) => a.x === b.x && a.y === b.y,
-    notEquals: (a, b) => !(a.x === b.x && a.y === b.y),
+    equals(a, b) {
+      return a.x === b.x && a.y === b.y;
+    },
+    notEquals(a, b) {
+      return !(a.x === b.x && a.y === b.y);
+    },
   };
 })(Point || (Point = {}));
 (function (Point) {
   Point.Clone = {
-    clone: (a) => Object.assign(Object.create(Object.getPrototypeOf(a)), a),
+    clone(a) {
+      return Object.assign(Object.create(Object.getPrototypeOf(a)), a);
+    },
   };
 })(Point || (Point = {}));
 const a = new Point(1, 2);

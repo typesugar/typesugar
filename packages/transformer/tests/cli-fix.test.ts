@@ -14,11 +14,9 @@ import * as os from "os";
 import * as path from "path";
 import { fileURLToPath } from "url";
 import type { JsonDiagnostic, JsonDocument } from "../src/json-output.js";
+import { cliPath, hasBuild, repoRoot } from "./cli-project.js";
 
 const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const repoRoot = path.resolve(pkgRoot, "..", "..");
-const cliPath = path.join(pkgRoot, "dist", "cli.js");
-const hasBuild = fs.existsSync(cliPath);
 const TIMEOUT = 240_000;
 // The repo's: the package's own `typescript` has no tsc.
 const require = createRequire(path.join(repoRoot, "package.json"));
@@ -42,7 +40,7 @@ function makeProject(files: Record<string, string>, options: object = {}): strin
     moduleResolution: "Bundler",
     strict: true,
     skipLibCheck: true,
-    types: ["node"],
+    types: [], // Reading Node's takes a fifth of a `check`.
     outDir: "out",
     rootDir: "src",
     ...options,
@@ -136,9 +134,8 @@ async function fixAndRun(dir: string, main: string, ...args: string[]) {
   const { document, status } = await cliJson<FixDocument>(dir, "fix", ...args);
   expect(document.remaining).toEqual([]);
   expect(status).toBe(0);
-  const checked = await cliJson(dir, "check");
+  const [checked, run] = await Promise.all([cliJson(dir, "check"), cli(dir, "run", main)]);
   expect(checked.document.diagnostics).toEqual([]);
-  const run = await cli(dir, "run", main);
   expect(run.stderr).toBe("");
   return { document, output: run.stdout };
 }
@@ -243,10 +240,7 @@ describe.skipIf(!hasBuild)("check and build --json", { timeout: TIMEOUT }, () =>
   });
 
   it("treats a missing rootDir as the installed tsc does (TS5011 from TypeScript 6)", async () => {
-    const dir = makeProject(
-      { "src/a.ts": `export const n = 1;\n` },
-      { rootDir: undefined, types: [] }
-    );
+    const dir = makeProject({ "src/a.ts": `export const n = 1;\n` }, { rootDir: undefined });
     const emitted = () => {
       const files = fs.readdirSync(path.join(dir, "out"), { recursive: true }).map(String);
       fs.rmSync(path.join(dir, "out"), { recursive: true });
@@ -271,7 +265,7 @@ describe.skipIf(!hasBuild)("check and build --json", { timeout: TIMEOUT }, () =>
   });
 
   it("reads --project=<path> from another directory, and --help is not a passed check", async () => {
-    const dir = makeProject({ "src/a.ts": `export const n: string = 1;\n` });
+    const dir = makeProject({ "src/a.ts": `export const n: string = 1;\n` }, { types: ["node"] });
     const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), "ts-cli-elsewhere-"));
     dirs.push(elsewhere);
     const { document } = await cliJson(elsewhere, "check", `--project=${dir}/tsconfig.json`);
@@ -1068,7 +1062,12 @@ export const three = defineExpressionMacro({ name: "three", module: "app", cache
         "src/dynamic.cts": main("dynamic-b"),
         "src/dynamic-b.cts": `export const b = () => import("./dynamic.cjs");\n`,
       },
-      { module: "NodeNext", moduleResolution: "NodeNext", noUncheckedSideEffectImports: false }
+      {
+        types: ["node"],
+        module: "NodeNext",
+        moduleResolution: "NodeNext",
+        noUncheckedSideEffectImports: false,
+      }
     );
     const { document } = await cliJson<FixDocument>(dir, "fix");
     const applied = document.applied.map((a) => a.file).sort();
@@ -1207,8 +1206,16 @@ export const three = defineExpressionMacro({ name: "three", module: "app", cache
       "src/shorthand.ts": `${SHOW}${use}export const h = { summon };\n`,
     });
     const { document } = await cliJson<FixDocument>(dir, "fix");
-    expect(document).toMatchObject({ ok: true, rolledBack: [], remaining: [] });
-    expect(document.applied).toHaveLength(2);
+    // Using `summon` as a value is an error of its own, which the fix leaves.
+    const { rolledBack, remaining, applied } = document;
+    expect(rolledBack).toEqual([]);
+    expect(remaining.map(({ code, file }) => [code, file])).toEqual([
+      ["TS9236", "src/shorthand.ts"],
+    ]);
+    expect(applied).toHaveLength(2);
+    for (const file of ["src/exported.ts", "src/shorthand.ts"]) {
+      expect(read(dir, file)).toMatch(/import \{[^}]*\bsummon\b[^}]*\} from "typesugar"/);
+    }
   });
 
   describe("when a file can't be written", () => {
@@ -1310,7 +1317,7 @@ describe.skipIf(!hasBuild)("typesugar explain", { timeout: TIMEOUT }, () => {
   });
 });
 
-describe("values without an @impl tag (PEP-073)", { timeout: TIMEOUT }, () => {
+describe.skipIf(!hasBuild)("values without an @impl tag (PEP-073)", { timeout: TIMEOUT }, () => {
   // remove-in 0.7.0: this test, with TS9054
   it("tags those of a project that was written for 0.5.0, which then does what it did", async () => {
     const dir = makeProject({

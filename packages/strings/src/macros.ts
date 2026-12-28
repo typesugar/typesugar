@@ -25,6 +25,7 @@ import { valuePositions } from "./html-positions.js";
 export const regexMacro: TaggedTemplateMacroDef = defineTaggedTemplateMacro({
   name: "regex",
   module: "@typesugar/strings",
+  mustExpand: true,
   description: "Create compile-time validated regular expressions",
 
   expand(ctx: MacroContext, node: ts.TaggedTemplateExpression): ts.Expression {
@@ -79,6 +80,7 @@ function rawTemplateTextFromSource(node: ts.NoSubstitutionTemplateLiteral): stri
 export const htmlMacro: TaggedTemplateMacroDef = defineTaggedTemplateMacro({
   name: "html",
   module: "@typesugar/strings",
+  mustExpand: true,
   description: "Create HTML, escaping each value for its position",
 
   expand(ctx: MacroContext, node: ts.TaggedTemplateExpression): ts.Expression {
@@ -169,6 +171,7 @@ function isTextType(checker: ts.TypeChecker, type: ts.Type): boolean {
 export const fmtMacro: TaggedTemplateMacroDef = defineTaggedTemplateMacro({
   name: "fmt",
   module: "@typesugar/strings",
+  mustExpand: true,
   description: "Printf-style formatting",
 
   expand(ctx: MacroContext, node: ts.TaggedTemplateExpression): ts.Expression {
@@ -439,6 +442,7 @@ function concatStrings(
 export const rawMacro: TaggedTemplateMacroDef = defineTaggedTemplateMacro({
   name: "raw",
   module: "@typesugar/strings",
+  mustExpand: true,
   description: "Raw string without escape processing",
 
   expand(ctx: MacroContext, node: ts.TaggedTemplateExpression): ts.Expression {

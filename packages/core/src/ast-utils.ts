@@ -14,17 +14,48 @@ import { copyErasure } from "./erasure-table.js";
 import { getOrCreateWeak } from "./weak-cache.js";
 
 // =============================================================================
-// hasExportModifier — Check for `export` keyword on a node
+// hasModifier — Check for a keyword like `export` or `static` on a node
 // =============================================================================
 
-/**
- * Check if a node has an `export` modifier.
- */
+/** Does `node` have the modifier `kind`? */
+export function hasModifier(node: ts.Node, kind: ts.ModifierSyntaxKind): boolean {
+  return ts.canHaveModifiers(node) && !!node.modifiers?.some((m) => m.kind === kind);
+}
+
+/** Does `node` have an `export` modifier? */
 export function hasExportModifier(node: ts.Node): boolean {
-  return (
-    ts.canHaveModifiers(node) &&
-    ts.getModifiers(node)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) === true
-  );
+  return hasModifier(node, ts.SyntaxKind.ExportKeyword);
+}
+
+// =============================================================================
+// Namespaces
+// =============================================================================
+
+/** What is in a namespace: of `namespace A.B`, the `namespace B`. */
+export function namespaceStatements({ body }: ts.ModuleDeclaration): readonly ts.Statement[] {
+  if (!body) return [];
+  return ts.isModuleBlock(body) ? body.statements : [body as ts.NamespaceDeclaration];
+}
+
+/**
+ * Is `namespace` in the JavaScript? One of types only isn't, and one of `const enum`s only if they
+ * are kept ({@link preservesConstEnums}).
+ */
+export function isInstantiatedModule(
+  namespace: ts.ModuleDeclaration,
+  preserveConstEnums: boolean
+): boolean {
+  // TypeScript's own answer, which its types don't have.
+  const internal = ts as unknown as { isInstantiatedModule: typeof isInstantiatedModule };
+  return internal.isInstantiatedModule(namespace, preserveConstEnums);
+}
+
+/** Does TypeScript write a `const enum` into the JavaScript under these options? */
+export function preservesConstEnums(options: ts.CompilerOptions): boolean {
+  const internal = ts as unknown as {
+    shouldPreserveConstEnums(options: ts.CompilerOptions): boolean;
+  };
+  return internal.shouldPreserveConstEnums(options);
 }
 
 // =============================================================================
@@ -135,6 +166,29 @@ export function isSyntheticNode(node: ts.Node): boolean {
 }
 
 /**
+ * Is `node` in a `.d.ts`, or in a `declare namespace`, `declare module` or `declare global`? No
+ * JavaScript is written for those, so a macro can't add a value there.
+ */
+export function isInDeclaration(node: ts.Node): boolean {
+  if (ts.isSourceFile(node)) return node.isDeclarationFile;
+  const isDeclared =
+    ts.isModuleDeclaration(node) && hasModifier(node, ts.SyntaxKind.DeclareKeyword);
+  return isDeclared || (node.parent !== undefined && isInDeclaration(node.parent));
+}
+
+/**
+ * The symbol of what `id` reads: in `{ Point }`, that of the variable, where the checker's
+ * `getSymbolAtLocation` gives the property's. In `({ make = Point } = options)`, only `make` is the
+ * name of a property.
+ */
+export function symbolReadBy(checker: ts.TypeChecker, id: ts.Identifier): ts.Symbol | undefined {
+  const { parent } = id;
+  return ts.isShorthandPropertyAssignment(parent) && parent.name === id
+    ? checker.getShorthandAssignmentValueSymbol(parent)
+    : checker.getSymbolAtLocation(id);
+}
+
+/**
  * Whether a node is backed by real source text, i.e. it was produced by the
  * parser (not the node factory) and has a valid position.
  *
@@ -237,13 +291,14 @@ export function argumentType(
 export function forEachDescendant(root: ts.Node, fn: (node: ts.Node) => boolean | void): void {
   const stack: ts.Node[] = [root];
   const children: ts.Node[] = [];
+  const add = (child: ts.Node): void => {
+    children.push(child);
+  };
   while (stack.length > 0) {
     const node = stack.pop()!;
-    if (fn(node) === false) continue;
+    if (fn(node) === false || node.kind <= ts.SyntaxKind.LastToken) continue;
     children.length = 0;
-    ts.forEachChild(node, (child) => {
-      children.push(child);
-    });
+    ts.forEachChild(node, add);
     for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
   }
 }
@@ -332,6 +387,15 @@ const freshNodeArrays = ((
 }) as ts.NodesVisitor;
 
 /**
+ * The `=` of `({ b = 1 } = o)`: `visitEachChild` doesn't visit it, and hands the original's on to the
+ * copy, where it would be stripped for both.
+ */
+function copyEqualsToken(clone: ts.Node, copy: <T extends ts.Node>(node: T) => T): void {
+  if (!ts.isShorthandPropertyAssignment(clone) || !clone.equalsToken) return;
+  (clone as { equalsToken?: ts.EqualsToken }).equalsToken = copy(clone.equalsToken);
+}
+
+/**
  * Deep-clone an AST subtree into fresh synthetic nodes (pos/end -1, comment
  * ranges cleared).
  *
@@ -357,6 +421,7 @@ export function cloneNodeDeep<T extends ts.Node>(node: T): T {
     // NodeFactory typings.
     clone = (ts.factory as unknown as { cloneNode<U extends ts.Node>(n: U): U }).cloneNode(node);
   }
+  copyEqualsToken(clone, cloneNodeDeep);
   ts.setTextRange(clone, { pos: -1, end: -1 });
   ts.setCommentRange(clone, { pos: -1, end: -1 });
   ts.setSyntheticLeadingComments(clone, undefined);
@@ -389,6 +454,7 @@ function cloneKeepingOriginal<T extends ts.Node>(node: T): T {
   if (clone === node) {
     clone = (ts.factory as unknown as { cloneNode<U extends ts.Node>(n: U): U }).cloneNode(node);
   }
+  copyEqualsToken(clone, cloneKeepingOriginal);
   ts.setOriginalNode(clone, node);
   return clone;
 }
@@ -409,6 +475,23 @@ export function cloneWithoutPositions<T extends ts.Node>(node: T): T {
  */
 export function cloneWithoutComments<T extends ts.Node>(node: T): T {
   return stripCommentsDeep(cloneKeepingOriginal(node));
+}
+
+/**
+ * {@link cloneWithoutComments} for the user's own code that a rewrite moves, `a` in `V.Eq.equals(a, b)`:
+ * each copy has the place in the source map of the node it copies. An error about it is reported there.
+ */
+export function cloneMoved<T extends ts.Node>(node: T): T {
+  const clone = cloneWithoutComments(node);
+  const keepPlaces = (copy: ts.Node, from: ts.Node): void => {
+    ts.setSourceMapRange(copy, ts.getSourceMapRange(from));
+    const parts: ts.Node[] = [];
+    ts.forEachChild(from, (part) => void parts.push(part));
+    let at = 0;
+    ts.forEachChild(copy, (part) => keepPlaces(part, parts[at++]));
+  };
+  keepPlaces(clone, node);
+  return clone;
 }
 
 /**
@@ -837,6 +920,12 @@ function findsTag(text: string, tag: string): boolean {
  */
 export function isInCommentLine(before: string): boolean {
   return /^\s*(\*(?!\s*as\b)|\/\/)/.test(before) && !/\*\/|[\r\u2028\u2029]/.test(before);
+}
+
+/** What follows a JSDoc tag's name on its line: `Eq<Point>` for `@impl Eq<Point>`. */
+export function textBesideTag(tag: ts.JSDocTag): string {
+  const text = tag.getSourceFile().text.slice(tag.tagName.end);
+  return /^[^\r\n]*?(?=\s*(?:\*+\/|[\r\n]|$))/.exec(text)![0].trim();
 }
 
 /**

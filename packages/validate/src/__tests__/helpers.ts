@@ -1,7 +1,11 @@
 /** Expands sources with the REAL transformer, and runs and type-checks what it makes of them. */
+import { createRequire } from "node:module";
 import * as path from "path";
+import { buildSync } from "esbuild";
 import * as ts from "typescript";
+import { expect } from "vitest";
 import "../macros.js";
+import { isInvalid, NEL } from "@typesugar/fp";
 import * as runtime from "../index.js";
 // @ts-ignore -- load the transformer's built pipeline directly
 import { TransformationPipeline } from "../../../transformer/dist/pipeline.js";
@@ -18,6 +22,8 @@ const OPTIONS: ts.CompilerOptions = {
   types: [],
 };
 
+const fileOf = (name: string) => path.join(DIR, `__e2e_${name}.ts`);
+
 export interface Expanded {
   code: string;
   errors: string[];
@@ -29,7 +35,6 @@ export function program<K extends string>(
   sources: Record<K, string>,
   options: ts.CompilerOptions = {}
 ): (name: K) => Expanded {
-  const fileOf = (name: string) => path.join(DIR, `__e2e_${name}.ts`);
   const files = new Map(
     Object.entries<string>(sources).map(([name, text]) => [fileOf(name), text])
   );
@@ -48,10 +53,22 @@ export function program<K extends string>(
   };
 }
 
-/** What the module exports. `load` gives what it imports, other than `@typesugar/validate`. */
+/** Loads an installed package, for `run`. */
+export const load = createRequire(import.meta.url);
+
+export const errorsOf = (result: runtime.Checked<unknown>) =>
+  isInvalid(result) ? NEL.toArray(result.error) : [];
+
+/** Source that makes `same<A, B>(true)` a type error unless the two are one type. */
+export const SAME = `
+type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+const same = <A, B>(_: Same<A, B>) => {};
+`;
+
+/** What the module exports. `required` gives what it imports, other than `@typesugar/validate`. */
 export function run(
   code: string,
-  load = (id: string): unknown => {
+  required = (id: string): unknown => {
     throw new Error("unexpected require: " + id);
   }
 ): Record<string, any> {
@@ -59,16 +76,29 @@ export function run(
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
   const mod = { exports: {} as Record<string, any> };
-  const req = (id: string) => (id === "@typesugar/validate" ? runtime : load(id));
+  const req = (id: string) => (id === "@typesugar/validate" ? runtime : required(id));
   new Function("require", "module", "exports", js)(req, mod, mod.exports);
   return mod.exports;
 }
 
+/** What a browser gets of `source`: its expansion, bundled with what it imports. */
+export function bundled(source: string): string {
+  const { outputFiles } = buildSync({
+    stdin: { contents: program({ source })("source").code, resolveDir: DIR, loader: "ts" },
+    bundle: true,
+    format: "esm",
+    platform: "browser",
+    write: false,
+    logLevel: "silent",
+  });
+  const code = outputFiles[0].text;
+  expect(code).not.toMatch(/node:|traverse/); // none of Node.js, nor all of fp's list functions
+  return code;
+}
+
 /** Type errors of modules (name -> text), checked together in one program. */
 export function typeErrors(codes: Record<string, string>): string[] {
-  const files = new Map(
-    Object.entries(codes).map(([name, code]) => [path.join(DIR, `__e2e_out_${name}.ts`), code])
-  );
+  const files = new Map(Object.entries(codes).map(([name, code]) => [fileOf(name), code]));
   const options = { ...OPTIONS, noEmit: true };
   const host = ts.createCompilerHost(options);
   const { getSourceFile, fileExists } = host;
