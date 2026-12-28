@@ -1729,7 +1729,7 @@ function reportDerivedWithoutInstance(
   return false;
 }
 
-// remove-in 0.7.0: this, with TS9054
+// remove-in 1.0.0: this, with TS9805
 /**
  * What `===` and its kind do without an instance, and how to write that on purpose. No other operator
  * has another way to write what JavaScript does with it.

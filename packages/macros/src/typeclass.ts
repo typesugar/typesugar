@@ -3644,7 +3644,7 @@ export function tryExpandGenericDerive(
   // A member of an object or a class shadows nothing, so nothing is hoisted.
   const isMember = isInFunctionOrBlock(node);
   const isExported =
-    node?.modifiers?.some((m: ts.ModifierLike) => m.kind === ts.SyntaxKind.ExportKeyword) ?? false;
+    node.modifiers?.some((m: ts.ModifierLike) => m.kind === ts.SyntaxKind.ExportKeyword) ?? false;
   const nsModifiers = isExported
     ? [ts.factory.createModifier(ts.SyntaxKind.ExportKeyword)]
     : undefined;

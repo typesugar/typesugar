@@ -393,7 +393,7 @@ function* valueImports(sourceFile: ts.SourceFile): Generator<[string, ts.Node]> 
 }
 
 /**
- * What {@link macroReferencedImports} found: the names of the file's imports, and
+ * What a file uses through macros, by {@link macroReferencedImports}: the names of the file's imports, and
  * an alias in a namespace by its identifier (another can have one of that name).
  */
 export type ReferencedImports = ReadonlySet<string | ts.Identifier>;

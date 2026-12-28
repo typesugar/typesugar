@@ -2,9 +2,9 @@
  * "Unused" diagnostics for bindings only the expansion uses: imports, and the
  * instances that a file declares.
  *
- * Under `noUnusedLocals`, TypeScript reports an import as unused (TS6133,
- * TS6196, or TS6192 for a whole declaration) when the source as written
- * never references it. An import used only through sugar the macros expand
+ * Under `noUnusedLocals`, TypeScript reports a binding as unused (TS6133,
+ * TS6196, or TS6192 and TS6199 for a whole declaration) when the source as
+ * written never references it. One used only through sugar the macros expand
  * is used once expanded: `import { chunk } from "remeda"` with
  * `users.chunk(25)`, rewritten to `chunk(users, 25)` (remeda case study F7).
  * The diagnostic suppression rules run before the expansion in `typesugar
@@ -33,7 +33,7 @@ const UNUSED = [DECLARED_NEVER_READ, ALL_IMPORTS_UNUSED, DECLARED_NEVER_USED, AL
  * each file, the bindings the macros use that the source did not, as far as
  * TypeScript sees.
  */
-export function captureMacroReferencedImports(
+export function captureUsedByMacros(
   program: ts.Program,
   referenced: Map<string, ReferencedImports>
 ): ts.TransformerFactory<ts.SourceFile> {
@@ -63,16 +63,16 @@ export function withoutUsedByMacros(
   diagnostics: readonly ts.Diagnostic[],
   referenced: ReadonlyMap<string, ReferencedImports>
 ): ts.Diagnostic[] {
-  return withoutMacroReferencedImports(withoutUsedDirectives(diagnostics), referenced);
+  return withoutUsedBindings(withoutUsedDirectives(diagnostics), referenced);
 }
 
 /**
- * `diagnostics` without the unused-import errors for bindings in
+ * `diagnostics` without the "unused" errors about bindings in
  * `referenced`. A TS6192 or a TS6199 whose declaration has some referenced
  * bindings and some not becomes one TS6133 per binding nothing uses, as
  * TypeScript reports a declaration with only some bindings unused.
  */
-function withoutMacroReferencedImports(
+function withoutUsedBindings(
   diagnostics: readonly ts.Diagnostic[],
   referenced: ReadonlyMap<string, ReferencedImports>
 ): ts.Diagnostic[] {

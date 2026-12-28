@@ -19,8 +19,8 @@ import {
   isInOptedOutScope,
   isUnchecked,
   type MacroContextImpl,
-  nameInFile,
   packageNameOfSourceFile,
+  symbolNamedAt,
   TS9062,
 } from "@typesugar/core";
 import { isGlobalAugmentationStub } from "@typesugar/macros";
@@ -91,7 +91,7 @@ export function reportOnlyDeclared(
 
 /** The advice to call std's function `method` itself, by what the file calls that at `at`. */
 function callInstead(checker: ts.TypeChecker, method: string, at: ts.Node): string {
-  const here = nameInFile(checker, method, at);
+  const here = symbolNamedAt(checker, method, at);
   const target = here && here.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(here) : here;
   if (target && !target.declarations?.some(isOfStd)) {
     return `'${method}' is something else here. Call the function through \`import * as std from "${STD}"\`: \`std.${method}(value)\`.`;
