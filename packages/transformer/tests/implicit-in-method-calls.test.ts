@@ -1894,15 +1894,36 @@ export const y = extend(n).near(4);\n`,
     expect(code).toContain("near(n, 4)");
   });
 
-  it.each([
-    ["without parameter names", "/** @type {function(number): string} */"],
-    ["with a `@this`", `${callback(" * @param {number} a\n")}/** @type {Cb} */`],
-  ])("can't have an instance filled in, as the comment doesn't show it: %s", (_, comment) => {
+  const errorsOf = (comment: string) => {
     const show = `import { implicit } from "typesugar";
 ${comment}
 export const show = (a, S = implicit()) => S.show(a);\n`;
-    expect(transformed({ "show.js": show }, "show.js").errors).toEqual({
-      "show.js": [expect.stringContaining("Calls see the type of its place")],
-    });
+    return transformed({ "show.js": show }, "show.js").errors;
+  };
+  const SHOW = `import("typesugar").Show<number>`;
+  const IMPLICIT = `import("typesugar").Implicit<${SHOW}>`;
+  const ofCallback = (params: string) =>
+    `${callback(` * @param {number} a\n${params}`)}/** @type {Cb} */`;
+
+  it.each([
+    ["without parameter names", "/** @type {function(number): string} */"],
+    ["with a `@this`", ofCallback("")],
+    ["that may be left out", `/** @type {function(number, ${IMPLICIT}=): string} */`],
+    ["that may be left out of a callback", ofCallback(` * @param {${IMPLICIT}} [S]\n`)],
+  ])("can't have an instance filled in, as the comment doesn't show it: %s", (_, comment) => {
+    const { "show.js": errors, ...others } = errorsOf(comment);
+    expect(others).toEqual({});
+    expect(errors).toEqual([expect.stringContaining("Calls see the type of its place")]);
+    expect(errors[0]).toContain(
+      "Write that type as in TypeScript, and add it: (…, S?: Implicit<…>) => …"
+    );
   });
+
+  it.each([
+    ["without parameter names", `/** @type {function(number, ${SHOW}): string} */`],
+    ["in a callback", ofCallback(` * @param {${SHOW}} S\n`)],
+    ["as in TypeScript", `/** @type {(a: number, S?: ${IMPLICIT}) => string} */`],
+  ])("is right where the comment has the instance: %s", (_, comment) =>
+    expect(errorsOf(comment)).toEqual({})
+  );
 });

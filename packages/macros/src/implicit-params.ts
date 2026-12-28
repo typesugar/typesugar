@@ -16,6 +16,11 @@ export function isFillableCall(node: ts.Node): node is FillableCall {
   return ts.isCallExpression(node) || ts.isNewExpression(node);
 }
 
+/** Is `decl` the signature in a comment of a JavaScript file: `function(string): number`, `@callback`? */
+export function isInComment(decl: ts.SignatureDeclaration): boolean {
+  return ts.isJSDocFunctionType(decl) || ts.isJSDocSignature(decl);
+}
+
 /**
  * The parameters a call's arguments line up with: the declared parameters
  * without a leading `this` parameter, which is a type annotation and takes no
@@ -25,7 +30,7 @@ export function isFillableCall(node: ts.Node): node is FillableCall {
  * have no names.
  */
 export function valueParameters(decl: ts.SignatureDeclaration): readonly ts.ParameterDeclaration[] {
-  if (ts.isJSDocFunctionType(decl) || ts.isJSDocSignature(decl)) return [];
+  if (isInComment(decl)) return [];
   const first = decl.parameters[0];
   return first && ts.isIdentifier(first.name) && first.name.escapedText === "this"
     ? decl.parameters.slice(1)
