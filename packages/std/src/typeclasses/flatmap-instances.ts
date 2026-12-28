@@ -101,6 +101,7 @@ export const flatMapPromise: FlatMap<_PromiseTag> = {
  *
  * @impl
  * @do-methods bind=flatMap map=map style=static receiver=flatMapIterable
+ * @do-instance-module @typesugar/std/syntax/do
  */
 export const flatMapIterable: FlatMap<_IterableTag> = {
   map: <A, B>(fa: unknown, f: (a: A) => B): unknown => iterableMap(fa as Iterable<A>, f),
@@ -119,6 +120,7 @@ export const flatMapIterable: FlatMap<_IterableTag> = {
  *
  * @impl
  * @do-methods bind=flatMap map=map style=static receiver=flatMapAsyncIterable
+ * @do-instance-module @typesugar/std/syntax/do
  */
 export const flatMapAsyncIterable: FlatMap<_AsyncIterableTag> = {
   map: <A, B>(fa: unknown, f: (a: A) => B): unknown => asyncIterableMap(fa as AsyncIterable<A>, f),

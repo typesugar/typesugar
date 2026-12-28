@@ -51,6 +51,7 @@ globalRegistry.register(
   defineExpressionMacro({
     name: "double",
     module: "my-macros", // only expand double() imported from "my-macros"
+    mustExpand: true, // the placeholder throws, so `const f = double` is an error
     expand(ctx, callExpr, args) {
       const arg = args[0];
       if (!arg) {
@@ -198,6 +199,12 @@ Common fields on every definition:
   registered ([TS9707](../errors/TS9707.md)). A labeled-block macro has a `syntaxModule`
   instead, which exports its labels. For a macro that is a member of an object you export,
   `name` is both names: `config.when`.
+- `mustExpand: true`: the placeholder throws, does nothing, or does only a part of the job when
+  it runs. Then `const f = myMacro` and `run(myMacro)` are errors
+  ([TS9236](../errors/TS9236.md)). Without it nothing is said, and the call through the
+  value goes wrong when the program runs, so set it on every macro but one whose placeholder
+  does the same job at run time. An export that is both an expression and an attribute macro
+  needs it on each.
 - `expandAfter`: names of macros that must expand first on the same declaration.
 - `description`: shown in tooling.
 

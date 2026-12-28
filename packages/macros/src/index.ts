@@ -305,8 +305,8 @@ export {
   type ScannedInstance,
   type DoNotationMeta,
   type ScannerCheckerFailure,
-  isTypeDeclaration,
 } from "./instance-scanner.js";
+export { isTypeDeclaration } from "./type-declarations.js";
 export { tagAgreement, type TagAgreement } from "./tag-agreement.js";
 export {
   resolveInstance,

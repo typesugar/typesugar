@@ -19,6 +19,7 @@ globalRegistry.register(
   defineExpressionMacro({
     name: "myMacro",
     module: "my-macros", // expand only myMacro() imported from "my-macros"
+    mustExpand: true,
     expand(ctx, callExpr, args) {
       // callExpr: the whole call; args: its arguments
       // Return a new expression to replace the call
@@ -59,6 +60,7 @@ globalRegistry.register(
   defineExpressionMacro({
     name: "check",
     module: "my-macros",
+    mustExpand: true,
     expand(ctx, callExpr, args) {
       const [condition, message] = args;
       if (!condition) {
@@ -148,6 +150,7 @@ globalRegistry.register(
   defineExpressionMacro({
     name: "check",
     module: "my-macros",
+    mustExpand: true,
     expand(ctx, callExpr, args) {
       const [condition, message] = args;
       if (!condition) {
@@ -171,6 +174,7 @@ globalRegistry.register(
   defineExpressionMacro({
     name: "example",
     module: "my-macros",
+    mustExpand: true,
     expand(ctx, callExpr, args) {
       // Check argument count first
       if (args.length < 2) {
@@ -210,6 +214,7 @@ globalRegistry.register(
   defineExpressionMacro({
     name: "stringify",
     module: "my-macros",
+    mustExpand: true,
     expand(ctx, callExpr, args) {
       const arg = args[0];
       if (!arg) {
@@ -249,6 +254,7 @@ globalRegistry.register(
   defineExpressionMacro({
     name: "constant",
     module: "my-macros",
+    mustExpand: true,
     expand(ctx, callExpr, args) {
       const arg = args[0];
       if (!arg || !ctx.isComptime(arg)) {
@@ -321,6 +327,7 @@ globalRegistry.register(
   defineExpressionMacro({
     name: "safe",
     module: "my-macros",
+    mustExpand: true,
     expand(ctx, callExpr, args) {
       // Check arguments
       if (args.length === 0) {
@@ -352,6 +359,7 @@ globalRegistry.register(
   defineExpressionMacro({
     name: "swap",
     module: "my-macros",
+    mustExpand: true,
     expand(ctx, callExpr, args) {
       const [a, b] = args;
       if (!a || !b || !ts.isIdentifier(a) || !ts.isIdentifier(b)) {

@@ -86,14 +86,14 @@ const result =`
   });
 
   it("two imported modules providing FlatMap<Box> are reported", () => {
-    const lib = (name: string) => `
-import type { FlatMap } from "@typesugar/std";
-export type { FlatMap };
-export class Box<A> {
+    const box = `export class Box<A> {
   constructor(public value: A) {}
   flatMap<B>(f: (a: A) => Box<B>): Box<B> { return f(this.value); }
   map<B>(f: (a: A) => B): Box<B> { return new Box(f(this.value)); }
-}
+}`;
+    const lib = (name: string, theBox: string) => `
+import type { FlatMap } from "@typesugar/std";
+${theBox}
 /** @impl FlatMap<Box> */
 export const ${name}: FlatMap<Box<unknown>> = {
   map: (fa: any, f: any) => fa.map(f),
@@ -112,8 +112,8 @@ seq: {
 yield: { x + y }
 `;
     const files: Record<string, string> = {
-      [path.resolve("box-a.ts")]: lib("flatMapBoxA"),
-      [path.resolve("box-b.ts")]: lib("flatMapBoxB"),
+      [path.resolve("box-a.ts")]: lib("flatMapBoxA", box),
+      [path.resolve("box-b.ts")]: lib("flatMapBoxB", `import { Box } from "./box-a";`),
     };
     const result = transformShared(main, { files, extraRootFiles: Object.keys(files) });
     const errors = result.diagnostics.filter((d) => d.severity === "error").map((d) => d.message);

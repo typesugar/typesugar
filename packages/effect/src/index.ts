@@ -5,11 +5,11 @@
  *
  * This `.` entry is **runtime-only** and does NOT import `typescript`. It exposes:
  * - the runtime placeholders that the `@service`, `layer<S>()`, `resolveLayer<R>()`,
- *   `@compiled`/`compileGen()`, `@fused`/`fusePipeline()` and
- *   `specializeSchema()` macros replace at compile time (they throw / no-op if the
- *   transformer didn't run),
+ *   `@compiled`/`compileGen()` and `specializeSchema()` macros replace at compile time
+ *   (they throw / no-op if the transformer didn't run),
  * - the `@derive` tokens (`EffectSchema`, `EffectEqual`, `EffectHash`),
- * - the Effect typeclass instances, extension namespaces and testing utilities, and
+ * - the instances of std's and fp's typeclasses for Effect's types, and the extension
+ *   namespaces, and
  * - the `FlatMap`/`ParCombine` instances for Effect that power @typesugar/std's
  *   generic `seq:/yield:`/`par:` do-notation (PEP-052: resolved from scope —
  *   bring them in with `import "@typesugar/effect/syntax/do"`).
@@ -20,14 +20,7 @@
  * @module
  */
 
-import { Effect } from "effect";
-import type { Context, Layer, Scope } from "effect";
-// std's do-notation typeclasses: the instances below are THEIR instances, by
-// declaration (PEP-060 item 13). Without this import the `@impl FlatMap<EffectF>`
-// tag in the bundled `.d.ts` resolves to this package's own HKT `FlatMap`
-// (instances.ts), and std's `seq:`/`par:` would not find these instances.
-import type { FlatMap, ParCombine } from "@typesugar/std";
-import type { EffectF } from "./hkt.js";
+import type { Context, Effect, Layer, Scope } from "effect";
 
 // ============================================================================
 // Runtime Placeholders (replaced by the macros at compile time)
@@ -141,28 +134,6 @@ export function compiled<T>(
 }
 
 /**
- * Runtime placeholder for `fusePipeline()`.
- */
-export function fusePipeline<A, E, R>(
-  _effect: import("effect").Effect.Effect<A, E, R>
-): import("effect").Effect.Effect<A, E, R> {
-  throw new Error(
-    "fusePipeline() requires the typesugar transformer. Configure it in your build tool."
-  );
-}
-
-/**
- * Decorator placeholder for `@fused`.
- */
-export function fused<T>(
-  target: T,
-  _context?: ClassDecoratorContext | ClassMethodDecoratorContext | ClassFieldDecoratorContext
-): T {
-  console.warn("@fused decorator requires the typesugar transformer.");
-  return target;
-}
-
-/**
  * Runtime placeholder for `specializeSchema()`.
  * Throws at runtime — this call should be compiled away by the transformer.
  */
@@ -216,6 +187,7 @@ export {
   type EffectOptionF,
   type EffectEitherF,
   type StreamF,
+  type STMF,
   type PureEffect,
   type FailableEffect,
   type EffectSuccess,
@@ -227,28 +199,8 @@ export {
 // Typeclass instances for Effect
 // ============================================================================
 
-export {
-  // Effect.Effect instances
-  effectFunctor,
-  effectApply,
-  effectApplicative,
-  effectMonad,
-  effectMonadError,
-  // Chunk instances
-  chunkFunctor,
-  chunkFoldable,
-  chunkTraverse,
-  // Effect's Option instances
-  effectOptionFunctor,
-  effectOptionMonad,
-  effectOptionMonadError,
-  // Effect's Either instances
-  effectEitherFunctor,
-  effectEitherMonad,
-  effectEitherMonadError,
-  // All typeclass instances (auto-specialization candidates)
-  effectInstances,
-} from "./instances.js";
+export * from "./instances.js";
+export * from "./data-instances.js";
 
 // ============================================================================
 // Extension namespaces (import these to enable .method() syntax on Effect types)
@@ -256,90 +208,12 @@ export {
 
 export { EffectExt, OptionExt, EitherExt } from "./extensions.js";
 
-// ============================================================================
-// Testing utilities
-// ============================================================================
-
-export {
-  mockService,
-  testLayer,
-  combineLayers,
-  succeedMock,
-  failMock,
-  dieMock,
-  assertCalled,
-  assertNotCalled,
-  assertCalledTimes,
-  type MockService,
-  type MockMethodConfig,
-  type TestLayerOptions,
-} from "./testing.js";
-
-// ============================================================================
-// Effect FlatMap Instance (for @typesugar/std do-notation)
-// ============================================================================
-
 // remove-in 1.0.0: _EffectTag
 /**
- * What the two instances below were annotated with.
+ * What `flatMapEffect` and `parCombineEffect` were annotated with.
  *
- * @deprecated Use {@link EffectF}.
+ * @deprecated Use `EffectF`.
  */
 export interface _EffectTag {
   readonly _tag: "Effect";
 }
-
-/**
- * FlatMap instance for Effect-TS.
- *
- * Delegates to Effect.map and Effect.flatMap from the Effect module.
- * This enables the generic `seq:/yield:` syntax from @typesugar/std.
- *
- * Effect is imported statically from the 'effect' peer dependency (the
- * package's typeclass instances already require it; a lazy CJS `require`
- * threw under ESM).
- *
- * The instance is typed as `any` to work around HKT type complexity.
- * Runtime behavior is correct - Effect.map and Effect.flatMap are called
- * with the appropriate arguments.
- */
-/**
- * FlatMap instance for Effect (PEP-052 scope resolution — bring it into
- * scope with `import "@typesugar/effect/syntax/do"`).
- *
- * Static-call emission (`Effect.flatMap(fa, f)`, not `fa.flatMap(f)`)
- * preserves E (error) and R (requirements) type inference.
- *
- * @impl FlatMap<EffectF>
- * @do-methods bind=flatMap map=map orElse=catchAll style=static receiver=Effect
- * @do-instance-module @typesugar/effect/syntax/do
- */
-export const flatMapEffect: FlatMap<EffectF> = {
-  map: <A, B>(fa: unknown, f: (a: A) => B): unknown => {
-    return Effect.map(fa as Effect.Effect<A>, f);
-  },
-  flatMap: <A, B>(fa: unknown, f: (a: A) => unknown): unknown => {
-    return Effect.flatMap(fa as Effect.Effect<A>, f as (a: A) => Effect.Effect<B>);
-  },
-};
-
-/**
- * ParCombine instance for Effect (PEP-052 Wave 3). Joins independent effects
- * with `Effect.all` — `par:` blocks emit
- * `Effect.map(Effect.all([a, b]), ([a, b]) => ...)` via the metadata below.
- * (Before this instance existed, `par:` over Effect fell back to the
- * applicative chain and emitted `.map(...).ap(...)` calls Effect doesn't
- * have.)
- *
- * @impl ParCombine<EffectF>
- * @do-methods map=map all=all style=static receiver=Effect
- * @do-instance-module @typesugar/effect/syntax/do
- */
-export const parCombineEffect: ParCombine<EffectF> = {
-  all: (effects: readonly unknown[]): unknown => {
-    return Effect.all(effects as Effect.Effect<unknown>[]);
-  },
-  map: (combined: unknown, f: (results: unknown[]) => unknown): unknown => {
-    return Effect.map(combined as Effect.Effect<unknown[]>, f);
-  },
-};
