@@ -2582,7 +2582,7 @@ function takenTypes(
  * member of another type is for TypeScript's check of the `all(…)` call to find.
  */
 export function partsNotTaken(
-  instance: ResolvedDoNotationInstance,
+  instance: Pick<ResolvedDoNotationInstance, "takes">,
   type: ts.Type
 ): readonly ts.Type[] {
   const { takes } = instance;

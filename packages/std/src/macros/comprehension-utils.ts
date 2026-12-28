@@ -889,7 +889,7 @@ export function warnParCombinePassedOver(
 /** Report the binds in `steps` that can hold a value that `parCombine` doesn't take (TS9235). */
 export function reportBindsNotTaken(
   ctx: MacroContext,
-  parCombine: ResolvedDoNotationInstance,
+  parCombine: Pick<ResolvedDoNotationInstance, "exportName" | "takes">,
   steps: readonly (BindStep | MapStep)[]
 ): void {
   const bindings = new BindingTypes(ctx.program, { constructorOnly: true });
