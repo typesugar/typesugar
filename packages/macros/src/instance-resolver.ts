@@ -2597,12 +2597,14 @@ function resolveDoNotationInstanceUncached(
   // the exact brand spelling, or a namespace's, wins over the `BF`/`_BTag` conventions, so a
   // genuine type named e.g. `RateF` can never shadow a `Rate` instance (or
   // vice versa) just by scan order. Within one of them, the nearest instance is used, and two as
-  // near are ambiguous.
+  // near are ambiguous. A type function that is named by the convention counts as that, whatever it
+  // makes: a file's own `TaskF` is nearer than an imported one.
   const findNamed = (name: string, ok: (inst: ScannedInstance) => boolean) =>
     find(
       (inst) =>
         (typeNameParts(inst.forTypeString)[0] === name ||
-          isForDeclarationOf(ctx.typeChecker, inst, valueType)) &&
+          (!brandMatchesForType(inst.forTypeString, name) &&
+            isForDeclarationOf(ctx.typeChecker, inst, valueType))) &&
         ok(inst)
     ) ?? find((inst) => brandMatchesForType(inst.forTypeString, name) && ok(inst));
   // The best match first: an instance for the bind's alias itself. By the alias's
