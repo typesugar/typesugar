@@ -308,6 +308,7 @@ export {
   derivedTypeclassesOf,
   implTagOf,
   implTextOf,
+  isTextOfImpl,
   parseDoMethodsTag,
   DEFAULT_DO_METHODS,
   isExportedAsType,

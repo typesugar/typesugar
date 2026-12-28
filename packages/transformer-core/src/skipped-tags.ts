@@ -14,6 +14,7 @@ import {
   isJSDocTagAtLineStart,
   mayHaveTag,
   mentions,
+  textBesideTag,
 } from "@typesugar/core";
 import { isMacroTag, isOfMissingPackage, TYPESUGAR_TAGS } from "./macro-helpers.js";
 import { isMacroNameRegistered } from "./import-resolution.js";
@@ -74,9 +75,8 @@ function firstSkippedTag(file: ts.SourceFile, program: ts.Program): ts.JSDocTag 
 
 /** Does `tag` say something about its declaration to the files that use it? */
 function declaresSomething(tag: ts.JSDocTag): boolean {
-  const text = ts.getTextOfJSDocComment(tag.comment)?.trim() ?? "";
   return (
-    !!TYPESUGAR_TAGS.get(nameOf(tag))?.declares?.test(text) &&
+    !!TYPESUGAR_TAGS.get(nameOf(tag))?.declares?.(textBesideTag(tag)) &&
     !isOfMissingPackage(nameOf(tag)) &&
     isJSDocTagAtLineStart(tag)
   );

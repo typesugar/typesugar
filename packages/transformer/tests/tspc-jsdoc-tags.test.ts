@@ -209,33 +209,69 @@ export const result = read({ tag: () => "entry", load: () => "entry" });
       expect(await results()).toEqual(ALL_WORK);
     });
 
+    /** Two projects: `plain`, which has no plugin and is built first, and one that has it. */
+    function withPlainFirst(name: string, plain: string, texts?: Record<string, string>) {
+      const made = project(name, { composite: true, plugins }, texts);
+      const dir = path.join(made.dir, "plain");
+      fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(dir, "index.ts"), plain);
+      const config = JSON.parse(fs.readFileSync(path.join(made.dir, "tsconfig.json"), "utf-8"));
+      const { plugins: _, ...options } = config.compilerOptions;
+      const configurePlain = (compilerOptions: object) =>
+        fs.writeFileSync(
+          path.join(dir, "tsconfig.json"),
+          JSON.stringify({ compilerOptions, files: ["index.ts"] })
+        );
+      configurePlain(options);
+      made.write("tsconfig.json", JSON.stringify({ ...config, references: [{ path: "plain" }] }));
+      return { ...made, addPluginToPlain: () => configurePlain(config.compilerOptions) };
+    }
+
     it("are an error with -b in the `.d.ts` files that a project without the plugin read first", async () => {
-      const { dir, compile, results } = project("plain-first", { composite: true, plugins });
-      const plain = path.join(dir, "plain");
-      fs.mkdirSync(plain);
-      fs.writeFileSync(
-        path.join(plain, "index.ts"),
+      const { compile, results, addPluginToPlain } = withPlainFirst(
+        "plain-first",
         `import "@typesugar/std/syntax/eq/ops";\nexport const plain = 1;\n`
       );
-      const config = JSON.parse(fs.readFileSync(path.join(dir, "tsconfig.json"), "utf-8"));
-      const { plugins: _, ...options } = config.compilerOptions;
-      const write = (file: string, json: object) => fs.writeFileSync(file, JSON.stringify(json));
-      write(path.join(plain, "tsconfig.json"), { compilerOptions: options, files: ["index.ts"] });
-      write(path.join(dir, "tsconfig.json"), { ...config, references: [{ path: "plain" }] });
-
       const output = await compile("-b");
       expect(output).toMatch(/\.d\.ts\(\d+,\d+\): error TS9709: .*`typesugar build`/);
       // The project's own tags are read. The package's aren't, so `===` compares references.
       expect(await results()).toMatchObject({ derive: true, extension: 4, operator: false });
 
       // What TS9709's page says to do. TypeScript has kept the error, so the plugin isn't enough.
-      write(path.join(plain, "tsconfig.json"), {
-        compilerOptions: config.compilerOptions,
-        files: ["index.ts"],
-      });
+      addPluginToPlain();
       expect(await compile("-b")).toContain("TS9709");
       expect(await compile("-b", "--force")).toBe("");
       expect(await results()).toEqual(ALL_WORK);
+    });
+
+    it("are an error there in a `.d.ts` for a macro of an optional package", async () => {
+      const { compile, node, write, addPluginToPlain } = withPlainFirst(
+        "plain-first-codec",
+        `import type { Conf } from "../conf.js";\nexport type Plain = Conf;\n`,
+        {
+          "schema.ts": `import { codecSchema } from "@typesugar/codec";
+import type { Conf } from "./conf.js";
+export const schema = codecSchema<Conf>(2, {});
+`,
+        }
+      );
+      write(
+        "conf.d.ts",
+        `export interface Conf {
+  name: string;
+  /** @since(2) @defaultValue("x") */
+  extra: string;
+}
+`
+      );
+      expect(found(await compile("-b"))).toContain("conf.d.ts(3,7) TS9709");
+      addPluginToPlain();
+      expect(await compile("-b", "--force")).toBe("");
+      const read = `import("./out/schema.js").then((m) => console.log(JSON.stringify(m.schema)))`;
+      const { fields } = JSON.parse(await node("--input-type=module", "-e", read));
+      expect(fields).toContainEqual(
+        expect.objectContaining({ name: "extra", since: 2, defaultValue: "x" })
+      );
     });
   }
 );

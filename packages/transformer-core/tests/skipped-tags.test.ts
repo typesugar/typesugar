@@ -75,7 +75,10 @@ describe("skippedTags", () => {
     "@typeclass",
     "@impl",
     "@impl Eq<number>",
+    "@impl Eq2",
+    "@impl\n   * Compares two numbers.",
     "@derive(Eq)",
+    "@derive Eq, Clone",
     "@opaque number",
     "@refinement $ > 0",
     "@widens Positive",
@@ -101,6 +104,8 @@ describe("skippedTags", () => {
     "@op this does it",
     '@effect("io")',
     "@pure",
+    "@service",
+    "@since(2)",
   ])("leaves out %s of someone else's `.d.ts`", (tag) => {
     expect(skipped({ "/x.d.ts": `/** ${tag} */\nexport declare const a: 1;` })).toEqual([]);
   });
