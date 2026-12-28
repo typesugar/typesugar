@@ -11,7 +11,7 @@
 
 import { linkPackagesWith7 } from "./cli-project.js";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { spawnSync } from "child_process";
+import { execFile } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -644,9 +644,13 @@ describe.skipIf(!hasBuild)("the errors of erased code", () => {
     return project;
   };
 
-  const check = (cwd: string, ...args: string[]) => {
-    const r = spawnSync(process.execPath, [cliPath, "check", ...args], { cwd, encoding: "utf-8" });
-    const output = r.stdout + r.stderr;
+  /** Not spawnSync: a worker that waits for long can't answer vitest, which then fails the run. */
+  const check = async (cwd: string, ...args: string[]) => {
+    const output = await new Promise<string>((resolve) =>
+      execFile(process.execPath, [cliPath, "check", ...args], { cwd }, (_, stdout, stderr) =>
+        resolve(stdout + stderr)
+      )
+    );
     const errors = output.matchAll(/([\w-]+\.ts)(\(\d+,\d+\)): error (TS\d+)/g);
     expect(sorted([...errors].map((m) => `${m[1]}${m[2]} ${m[3]}`)), output).toEqual(
       sorted(expected)
