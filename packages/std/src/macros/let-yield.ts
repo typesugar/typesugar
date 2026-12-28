@@ -661,12 +661,11 @@ function buildChain(
         const parScoped = isAmbiguousDoNotationInstance(parFound)
           ? undefined
           : (parFound ?? resolveStdDoFallback(ctx, "ParCombine", typeConstructor));
-        // remove-in 0.7.0: this call, with TS9054
+        // remove-in 0.7.0: this call, with TS9054. Without the type: 0.5 took one for a group by name only.
         reportOtherInDo(ctx, bindSteps[0].effect, {
           text: "par:",
           typeclass: STD_PAR_COMBINE,
           brand: typeConstructor,
-          valueType: bindType,
           now: parScoped,
         });
         if (parScoped?.doMeta?.all && parScoped.doMeta.receiver) {

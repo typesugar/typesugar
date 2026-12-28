@@ -80,6 +80,23 @@ export const sum = par: { a << task; b << task; } yield: a + b;`);
     });
   });
 
+  // 0.5 took one for a group by its name only.
+  it.each([
+    ["Result", []],
+    ["Ok", [expect.stringContaining("typesugar 0.5 used parOk")]],
+  ])("seq: with a par: group, beside one for %s", (type, warnings) => {
+    const code = `class Ok<A> { constructor(readonly a: A) {} map(f: any): any {} ap(b: any): any {} flatMap(f: any): any {} }
+class Err { map(f: any): any {} ap(b: any): any {} }
+type Result<A> = Ok<A> | Err;
+declare const ok: Ok<number>;
+/** @impl */
+const flatMapOk: FlatMap<Ok<unknown>> = {} as never;
+/** @do-methods all=all map=map style=static receiver=parOk */
+const parOk: ParCombine<${type}<unknown>> = {} as never;
+export const sum = seq: { par: { a << ok; b << ok; } c << ok; } yield: a + b + c;`;
+    expect(said(code)).toEqual(warnings);
+  });
+
   // 0.5 took a type function by its name only, so it didn't use this one.
   it("par: says nothing of one that 0.5 didn't use either", () => {
     const code = `class Ok<A> { constructor(readonly a: A) {} map(f: any): any {} ap(b: any): any {} }
