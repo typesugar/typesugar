@@ -11,7 +11,7 @@ on:
 
 # A new push to a pull request, or to main, cancels the run it replaces. That holds no
 # release back: release.yml only releases main's newest commit. A run started by hand
-# gets its own group, and so does a re-run, which could be of an older commit.
+# gets its own group, and so does a re-run on main, which could be of an older commit.
 concurrency:
   group: ci-${{ github.event.pull_request.number || (github.event_name == 'push' && github.run_attempt == 1 && github.ref) || github.run_id }}
   cancel-in-progress: true
