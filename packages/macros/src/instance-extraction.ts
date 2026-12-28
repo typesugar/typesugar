@@ -21,6 +21,7 @@ import type { MacroContext } from "@typesugar/core";
 import {
   cloneNodeDeep,
   declarationsWithCode,
+  declaringFiles,
   extractTypeArgumentsContent,
   bindingOf,
   isSyntheticNode,
@@ -555,6 +556,13 @@ function isNodeWithin(node: ts.Node, container: ts.Node): boolean {
   );
 }
 
+/** Is `symbol` declared, and not only within `container`, which is source code? */
+function isDeclaredOutside(symbol: ts.Symbol, container: ts.Node): boolean {
+  if (declaringFiles(symbol).length === 0) return false;
+  const declarations = declarationsWithCode(symbol);
+  return declarations.length === 0 || !declarations.every((d) => isNodeWithin(d, container));
+}
+
 /** Is this declaration at module scope (no enclosing function-like)? */
 function isModuleScopeDeclaration(decl: ts.Declaration): boolean {
   let node: ts.Node | undefined = decl.parent;
@@ -631,10 +639,7 @@ function collectTypeSymbols(
         onCheckerFailure?.(id, error);
         symbol = undefined;
       }
-      const decls = symbol?.getDeclarations() ?? [];
-      if (symbol && decls.length > 0 && !decls.every((d) => isNodeWithin(d, methodNode))) {
-        into.set(id.text, symbol);
-      }
+      if (symbol && isDeclaredOutside(symbol, methodNode)) into.set(id.text, symbol);
     }
     ts.forEachChild(n, visit);
   };
@@ -689,11 +694,9 @@ function isSafeToInlineMethod(
       safe = false;
       return;
     }
-    const declarations = symbol?.getDeclarations();
-    if (!symbol || !declarations || declarations.length === 0) return; // e.g. `undefined`
-    if (declarations.every((d) => isNodeWithin(d, methodNode))) return; // method-local
+    if (!symbol || !isDeclaredOutside(symbol, methodNode)) return; // method-local, or `undefined`
     freeSymbols.set(id.text, symbol);
-    for (const decl of declarations) {
+    for (const decl of declarationsWithCode(symbol)) {
       if (decl.getSourceFile().isDeclarationFile) continue; // lib/ambient
       if (isNodeWithin(decl, methodNode)) continue; // method-local binding
       if (

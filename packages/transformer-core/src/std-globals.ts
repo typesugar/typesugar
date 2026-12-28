@@ -37,7 +37,10 @@ function hasStdGlobals(program: ts.Program): boolean {
   let answer = declaresMethods.get(program);
   if (answer === undefined) {
     const isGlobal = (s: ts.Statement) => (s.flags & ts.NodeFlags.GlobalAugmentation) !== 0;
-    answer = program.getSourceFiles().some((f) => f.statements.some(isGlobal) && isOfStd(f));
+    // Its `statements` last: reading those of a declaration file has TypeScript parse it.
+    answer = program
+      .getSourceFiles()
+      .some((f) => f.text.includes("global") && isOfStd(f) && f.statements.some(isGlobal));
     declaresMethods.set(program, answer);
   }
   return answer;
