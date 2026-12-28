@@ -42,7 +42,7 @@ function makeProject(files: Record<string, string>, options: object = {}): strin
     moduleResolution: "Bundler",
     strict: true,
     skipLibCheck: true,
-    types: ["node"],
+    types: [], // Reading Node's takes a fifth of a `check`.
     outDir: "out",
     rootDir: "src",
     ...options,
@@ -136,9 +136,8 @@ async function fixAndRun(dir: string, main: string, ...args: string[]) {
   const { document, status } = await cliJson<FixDocument>(dir, "fix", ...args);
   expect(document.remaining).toEqual([]);
   expect(status).toBe(0);
-  const checked = await cliJson(dir, "check");
+  const [checked, run] = await Promise.all([cliJson(dir, "check"), cli(dir, "run", main)]);
   expect(checked.document.diagnostics).toEqual([]);
-  const run = await cli(dir, "run", main);
   expect(run.stderr).toBe("");
   return { document, output: run.stdout };
 }
@@ -243,10 +242,7 @@ describe.skipIf(!hasBuild)("check and build --json", { timeout: TIMEOUT }, () =>
   });
 
   it("treats a missing rootDir as the installed tsc does (TS5011 from TypeScript 6)", async () => {
-    const dir = makeProject(
-      { "src/a.ts": `export const n = 1;\n` },
-      { rootDir: undefined, types: [] }
-    );
+    const dir = makeProject({ "src/a.ts": `export const n = 1;\n` }, { rootDir: undefined });
     const emitted = () => {
       const files = fs.readdirSync(path.join(dir, "out"), { recursive: true }).map(String);
       fs.rmSync(path.join(dir, "out"), { recursive: true });
@@ -1006,7 +1002,12 @@ export const three = defineExpressionMacro({ name: "three", module: "app", cache
         "src/dynamic.cts": main("dynamic-b"),
         "src/dynamic-b.cts": `export const b = () => import("./dynamic.cjs");\n`,
       },
-      { module: "NodeNext", moduleResolution: "NodeNext", noUncheckedSideEffectImports: false }
+      {
+        types: ["node"],
+        module: "NodeNext",
+        moduleResolution: "NodeNext",
+        noUncheckedSideEffectImports: false,
+      }
     );
     const { document } = await cliJson<FixDocument>(dir, "fix");
     const applied = document.applied.map((a) => a.file).sort();
@@ -1248,7 +1249,7 @@ describe.skipIf(!hasBuild)("typesugar explain", { timeout: TIMEOUT }, () => {
   });
 });
 
-describe("values without an @impl tag (PEP-073)", () => {
+describe.skipIf(!hasBuild)("values without an @impl tag (PEP-073)", { timeout: TIMEOUT }, () => {
   // remove-in 0.7.0: this test, with TS9054
   it("tags those of a project that was written for 0.5.0, which then does what it did", async () => {
     const dir = makeProject({
