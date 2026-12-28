@@ -40,7 +40,7 @@ import {
   receiverOwnMember,
   type ExtensionImportEnv,
 } from "./extension-imports.js";
-import { mayNameInstance, tryExtractInstanceFromSource } from "./instance-extraction.js";
+import { mayNameInstance } from "./instance-extraction.js";
 import { foundText, nameOf, othersOf, type Found, type PlacedInstance } from "./instance-lookup.js";
 import { hasLongTag, isAutomatic, type ScannedInstance } from "./instance-scanner.js";
 import type { InstanceUse } from "./instance-use.js";
@@ -115,7 +115,7 @@ export function reportExtensionCall(ctx: MacroContext, use: CalledMethod): void 
     getTypeclassesDeclaringMethod(ctx.program, method).length > 0 ||
     hasSeveralExtensionsNamed(importsOf(ctx), method) ||
     mayCallOwn(ctx.typeChecker, receiver.type, method) ||
-    wasInlined(ctx, receiver.expression, method)
+    wasEntryInlined(ctx, use)
   ) {
     reportMethodChange(ctx, use, undefined);
   }
@@ -227,7 +227,7 @@ function methodBefore(ctx: MacroContext, use: CalledMethod): MethodBefore {
     // It took a member of type `any` or `Function` for no method, so an extension came first.
     isOwn:
       (!isExtend && !isMaybe && !extension && declaresMethod(checker, receiver.type, method)) ||
-      wasInlined(ctx, receiver.expression, method),
+      wasEntryInlined(ctx, use),
     isStub: !isExtend && !isMaybe && hasStub(checker, receiver.type, method),
     extension,
     again: () => {
@@ -258,18 +258,39 @@ function typeclassesDerivedBy(ctx: MacroContext, type: ts.Type): TypeclassRefSet
 }
 
 /**
- * Did 0.5.0 put the body of the value's own `method` here? It took a constant with a type like
- * `Record<string, any>` for an instance, whose type is written the same way (`Eq<Point>`).
+ * Did 0.5.0 put the body of the entry `method` of `value` in place of a call with `args`? `call` is
+ * undefined where `value` is an argument itself: `label(value)`.
  */
-function wasInlined(
+export type EntryCheck = (
   ctx: MacroContext,
-  written: ts.Expression | undefined,
-  method: string
-): boolean {
-  const value = written && isAddedNonNull(written) ? written.expression : written;
-  if (!value || !ts.isIdentifier(value) || isSyntheticNode(value)) return false;
-  if (!mayNameInstance(value)) return false;
-  return !!tryExtractInstanceFromSource(ctx, value)?.methods.has(method);
+  value: ts.Identifier,
+  method: string,
+  args: readonly ts.Expression[],
+  call: ts.CallExpression | undefined
+) => boolean;
+
+let entryCheck: EntryCheck | undefined;
+
+/** Install the check, once: transformer-core puts the bodies in, and imports this package. */
+export function setEntryCheck(check: EntryCheck): void {
+  entryCheck = check;
+}
+
+/**
+ * Did 0.5.0 put the body of an entry of the value here? It took a constant with a type like
+ * `Record<string, F>` for an instance, whose type is written the same way (`Eq<Point>`).
+ */
+function wasEntryInlined(ctx: MacroContext, { method, receiver, at }: CalledMethod): boolean {
+  const { expression } = receiver;
+  const value = expression && isAddedNonNull(expression) ? expression.expression : expression;
+  if (!value || !ts.isIdentifier(value) || isSyntheticNode(value) || !mayNameInstance(value)) {
+    return false;
+  }
+  const call = at === expression ? expression.parent : (ts.getParseTreeNode(at) ?? at);
+  if (!entryCheck || !ts.isCallExpression(call)) return false;
+  return at === expression
+    ? entryCheck(ctx, value, method, call.arguments.slice(1), undefined)
+    : entryCheck(ctx, value, method, call.arguments, call);
 }
 
 /** Which of `null` and `undefined` are among `types`. */

@@ -34,6 +34,7 @@ import {
   methodDependsOnReceiverExceptAsync,
 } from "./specialize.js";
 import { findInstanceInScopeByName } from "./instance-resolver.js";
+import { entriesNamed } from "./extension-imports.js";
 import { implTagOf } from "./instance-scanner.js";
 import { rewrittenSyntax, type RewriteCheckHost } from "./rewritten-syntax.js";
 
@@ -884,7 +885,10 @@ export function mayNameInstance(name: ts.Identifier): boolean {
  */
 export function tryExtractInstanceFromSource(
   ctx: InstanceExtractionContext,
-  argExpr: ts.Expression
+  argExpr: ts.Expression,
+  // remove-in 0.7.0: this, with TS9054
+  /** 0.5 took the entries of a `Record<string, F>` for the methods of an instance. */
+  isBefore = false
 ): DictMethodMap | undefined {
   const argName = getInstanceName(argExpr);
   if (!argName) return undefined;
@@ -921,8 +925,16 @@ export function tryExtractInstanceFromSource(
     );
     if (extracted.size === 0) return undefined;
 
+    const { varDecl } = resolved;
+    const type = varDecl?.type && checker.getTypeFromTypeNode(varDecl.type);
+    // An entry of a `Record<string, F>` is no method of an instance: an instance for the record can
+    // have the method, and comes first.
+    const isEntry = (name: string): boolean =>
+      !!type && !type.getProperty(name) && entriesNamed(checker, type, name).length > 0;
+
     const methods = new Map<string, DictMethod>();
     for (const [name, method] of extracted) {
+      if (!isBefore && isEntry(name)) continue;
       if (!method.node) {
         methods.set(name, method);
         continue;
@@ -956,8 +968,8 @@ export function tryExtractInstanceFromSource(
     if (methods.size > 0) {
       // Cached under the instance's declaration (never its name): a later
       // lookup of the same declaration that fails extraction finds it.
-      if (resolved.varDecl)
-        registerInstanceMethodsFromAST(ctx.program, resolved.varDecl, brand, methods);
+      if (varDecl && !isBefore)
+        registerInstanceMethodsFromAST(ctx.program, varDecl, brand, methods);
       return { brand, methods };
     }
   } catch (error) {

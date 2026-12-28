@@ -48,7 +48,12 @@ export { reportFieldUses } from "./field-warnings.js";
 // remove-in 0.7.0: this, with TS9054
 export { reportOtherInDo, reportOtherNamed, reportOtherUse } from "./previous-answers.js";
 // remove-in 0.7.0: this, with TS9054
-export { changeOfInstance, reportExtensionCall, reportMethodChange } from "./previous-methods.js";
+export {
+  changeOfInstance,
+  reportExtensionCall,
+  reportMethodChange,
+  setEntryCheck,
+} from "./previous-methods.js";
 export { listed, untaggedDoText } from "./instance-messages.js";
 export type { ImportedName } from "./supposed.js";
 export {

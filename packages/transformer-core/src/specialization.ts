@@ -37,6 +37,7 @@ import {
   implicitFillInTarget,
   dictionaryOperatorDispatch,
   activatedOperatorTypeclasses,
+  setEntryCheck,
   type DictMethod,
   type DictMethodMap,
   type InlineOptions,
@@ -2800,6 +2801,22 @@ export function tryInlineDerivedInstanceCall(
     node
   );
 }
+
+// remove-in 0.7.0: this, with TS9054
+/** Asks what {@link tryInlineDerivedInstanceCall} does, which took entries too in 0.5.0. */
+setEntryCheck((context, value, name, args, call) => {
+  const ctx = context as MacroContextImpl;
+  // 0.5.0 took a package's body as well.
+  const method = sharedTryExtractInstanceFromSource(ctx, value, true)?.methods.get(name);
+  if (!method || methodFreeNameMismatch(ctx, method, value)) return false;
+  if (call && narrowedArgumentsBlockInlining(ctx, call, method)) return false;
+  // It put the body in with whatever arguments; now some that it doesn't take keep the call.
+  const { parameters } = method.node as ts.FunctionLikeDeclaration;
+  const taken = args.some(ts.isSpreadElement) ? [] : args.slice(0, parameters.length);
+  const body = inlineMethod(ctx, method, [...taken], { methodsOf: instanceMethodsOf(ctx) });
+  const typed = body && reexpressInlinedTypes(ctx, body, method, value, call);
+  return !!typed && !typed.approximated;
+});
 
 /** Is `e` all there is of an initializer, an argument, an element or what is returned? */
 export function isAloneAt(e: ts.Node | undefined): boolean {

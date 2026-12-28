@@ -1167,6 +1167,40 @@ export const is = [row.label(), extend(row).label()];`,
       Array(2).fill(expect.stringContaining("Ambiguous method 'label'"))
     );
   });
+
+  describe("comes after an instance also where the value is a constant of the file", () => {
+    const main = (value: string, use = "lib.tag(2)"): Files => ({
+      "main.ts": `/** @typeclass */ interface Tag<A> { tag(a: A, n: number): string }
+type Tags = Record<string, (n: number) => string>;
+interface Lib { [name: string]: (n: number) => string }
+/** @impl */ const tagTags: Tag<Tags> = { tag: (_, n) => "instance" + n };
+const plus = (n: number): string => "entry" + (n + 1);
+${value}
+export const is = ${use};`,
+    });
+
+    it.each([
+      `const lib: Tags = { tag: (n) => "entry" + n };`,
+      `const lib: Record<string, (n: number) => string> = { tag: (n) => "entry" + n };`,
+      `const lib: Record<string, (n: number) => string> = { tag: plus };`,
+      `const lib: Record<string, (n: number) => string> = { tag(n) { let s = ""; while (n--) s += n; return s; } };`,
+      `const lib: Lib = { tag: (n) => "entry" + n };`,
+      `const lib = { tag: (n: number) => "entry" + n } as Tags;`,
+    ])("%s", (value) => {
+      for (const use of ["lib.tag(2)", "((lib: Tags) => lib.tag(2))(lib)"]) {
+        expect(run(transformAll(main(value, use)).code, "main.ts").is).toBe("instance2");
+      }
+    });
+
+    it("but not where none fits, or the type declares the method", () => {
+      const declared = `const lib: Record<"tag", (n: number) => string> = { tag: plus };`;
+      const files = main(declared);
+      files["main.ts"] = files["main.ts"].replace("Tag<Tags>", "Tag<string>");
+      for (const each of [main(declared), files]) {
+        expect(run(transformAll(each).code, "main.ts").is).toBe("entry3");
+      }
+    });
+  });
 });
 
 describe("a method that is called on `this`", () => {

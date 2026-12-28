@@ -195,3 +195,40 @@ export const is = c.go("");`,
     expect(both(main(use, has))).toEqual({ is: runs, says: [] });
   });
 });
+
+describe("0.5 put the body of an entry of a constant in place of the call", () => {
+  const main = (tag: string, use: string): Files => ({
+    "main.ts": `/** @typeclass */ interface Tag<A> { tag(a: A, n?: number): string }
+type Fn = (n?: number) => string;
+/** @impl */ const tagLib: Tag<Record<string, Fn>> = { tag: () => "instance" };
+const word = "entry";
+const lib: Record<string, Fn> = { tag: ${tag} };
+let n = 0;
+export const is = ${use};`,
+  });
+
+  it.each([
+    [`() => "entry"`, "lib.tag()"],
+    [`() => word`, "lib.tag()"],
+    // With an argument that it doesn't take, too.
+    [`() => "entry"`, "lib.tag(n++)"],
+    [`() => "entry"`, "lib?.tag()"],
+  ])("{ tag: %s }, and %s", (tag, use) => {
+    const { is, says } = both(main(tag, use));
+    expect(is).toBe("instance");
+    expect(says).toEqual([
+      expect.stringMatching(
+        /This tag\(\) now uses tagLib. typesugar 0.5 called the value's own\n.*write lib(\?\.)?\["tag"\]\(/
+      ),
+    ]);
+  });
+
+  it.each([
+    // Nor could 0.5: it called the instance.
+    [`() => { let s = ""; for (const c of word) s += c; return s; }`, "lib.tag()"],
+    [`() => word`, "((word: string) => lib.tag())(word)"],
+    [`() => "entry"`, "((lib: Record<string, Fn>) => lib.tag())(lib)"],
+  ])("nothing for { tag: %s }, and %s", (tag, use) => {
+    expect(both(main(tag, use))).toEqual({ is: "instance", says: [] });
+  });
+});
