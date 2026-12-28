@@ -455,9 +455,7 @@ export function parseDoMethodsTag(node: ts.Node): DoNotationMeta | undefined {
  */
 export function parseDoInstanceModuleTag(node: ts.Node): string | undefined {
   const tag = ts.getJSDocTags(node).find((t) => t.tagName.text === "do-instance-module");
-  if (!tag) return undefined;
-  const { text } = tag.getSourceFile();
-  return /^[ \t]+([^\s*]+)/.exec(text.slice(tag.tagName.end))?.[1];
+  return (tag && textBesideTag(tag).split(/\s/)[0]) || undefined;
 }
 
 /**
