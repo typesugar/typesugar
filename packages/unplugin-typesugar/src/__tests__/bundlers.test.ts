@@ -639,6 +639,7 @@ describe("Vite's hot updates", () => {
   interface Environment {
     transformRequest(url: string): Promise<{ code: string } | null>;
     hot: { send(payload: { type: string }): void };
+    moduleGraph: { invalidateAll(): void };
   }
   async function createServer(
     root: string,
@@ -744,7 +745,10 @@ describe("Vite's hot updates", () => {
     try {
       const { client } = server.environments;
       const named = (timestamp: number) => namedAfter(plugin, client, file("src/b.ts"), timestamp);
-      const open = () => client.transformRequest("/src/a.ts");
+      const open = () => {
+        client.moduleGraph.invalidateAll(); // As Vite does with the modules that a hook names.
+        return client.transformRequest("/src/a.ts");
+      };
       await open();
       dropImport();
       expect(named(1)).toEqual([file("src/a.ts")]);
