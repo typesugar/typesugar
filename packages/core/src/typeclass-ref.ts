@@ -253,7 +253,7 @@ export function isDeclaredOnlyInDefaultLib(symbol: ts.Symbol): boolean {
  * here (`program.isSourceFileDefaultLibrary` only knows the root lib file
  * anyway), and in the playground there is no lib directory to compare with.
  */
-function isDefaultLibFile(sf: ts.SourceFile): boolean {
+export function isDefaultLibFile(sf: ts.SourceFile): boolean {
   if (sf.hasNoDefaultLib) return true;
   if (!sf.isDeclarationFile || ts.isExternalModule(sf)) return false;
   return /(?:^|[\\/])lib(?:\.[\w-]+)*\.d\.ts$/.test(sf.fileName);

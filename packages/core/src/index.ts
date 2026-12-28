@@ -142,6 +142,7 @@ export {
   typeclassRefOfSymbol,
   typeclassModuleOf,
   isDeclaredOnlyInDefaultLib,
+  isDefaultLibFile,
   packageNameOfSourceFile,
   packageVersionOfSourceFile,
   registerProgramHost,

@@ -254,8 +254,9 @@ function aliasNamedBy(
   while (ts.isParenthesizedTypeNode(node)) node = node.type;
   if (!ts.isTypeReferenceNode(node)) return undefined;
   const named = aliased(checker, checker.getSymbolAtLocation(node.typeName));
-  const target = named?.declarations?.find(ts.isTypeAliasDeclaration);
-  if (!named || !target) return undefined;
+  if (!named || !(named.flags & ts.SymbolFlags.TypeAlias)) return undefined;
+  const target = named.declarations?.find(ts.isTypeAliasDeclaration);
+  if (!target) return undefined;
   /** The type that `written` stands for, with `given` in place of `params`. */
   const typeOf = (
     written: ts.TypeNode,
@@ -339,11 +340,9 @@ export function isSameType(checker: ts.TypeChecker, a: ts.Type, b: ts.Type, dept
   }
   if (hasNoName(a) && hasNoName(b)) return isOneType(checker, a, b);
   // `Record<string, number>` is `{ [key: string]: number }`.
-  const [x, y] = [
-    recordOf(checker, a) ?? indexOf(checker, a),
-    recordOf(checker, b) ?? indexOf(checker, b),
-  ];
-  return !!x && !!y && all(x, y);
+  const x = entryOf(checker, a);
+  const y = x && entryOf(checker, b);
+  return !!y && all(x, y);
 }
 
 /** {@link isSameType} for two unions, or two intersections, by their members. */
@@ -409,10 +408,14 @@ export function matchHead(
     const [mine, theirs] = [head, goal].map((t) => checker.getTypeArguments(t).slice(0, arity(t)));
     return all(mine, theirs);
   }
-  const entry = recordOf(checker, head);
-  const index = entry && indexOf(checker, goal);
-  return !!entry && !!index && all(entry, index);
+  const index = indexOf(checker, goal);
+  const entry = index && recordOf(checker, head);
+  return !!entry && all(entry, index);
 }
+
+/** The keys and values of `Record<K, V>` or `{ [key: string]: V }`. */
+const entryOf = (checker: ts.TypeChecker, t: ts.Type): readonly ts.Type[] | undefined =>
+  indexOf(checker, t) ?? recordOf(checker, t);
 
 /** `string` and `V` of a type that is only `{ [key: string]: V }`. */
 function indexOf(checker: ts.TypeChecker, t: ts.Type): readonly ts.Type[] | undefined {
@@ -423,8 +426,12 @@ function indexOf(checker: ts.TypeChecker, t: ts.Type): readonly ts.Type[] | unde
   return [index.keyType, index.type];
 }
 
-/** `K` and `V` of `Record<K, V>`: an alias for `{ [P in K]: V }`, whichever it is. */
+/**
+ * `K` and `V` of `Record<K, V>`: an alias for `{ [P in K]: V }`, whichever it is. Asked last: with the
+ * project's checker, the file that declares the alias is parsed for it, and `Record` is in `lib.es5.d.ts`.
+ */
 function recordOf(checker: ts.TypeChecker, t: ts.Type): readonly ts.Type[] | undefined {
+  if (!((t as ts.ObjectType).objectFlags & ts.ObjectFlags.Mapped)) return undefined;
   const args = t.aliasTypeArguments;
   const decl = t.aliasSymbol?.declarations?.find(ts.isTypeAliasDeclaration);
   if (!args || !decl?.typeParameters || !ts.isMappedTypeNode(decl.type)) return undefined;
