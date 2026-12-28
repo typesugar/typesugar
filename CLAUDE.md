@@ -332,6 +332,18 @@ JSDoc tags matched by bare name, for a stated reason:
   `@typesugar/type-system`; a `.d.ts` may have lost that import, so there it counts by name, only
   with a list of strings, and only to report a call of a marked `@pure` or `@effect` function.
 
+## Methods of built-in types: declared for ts-patch only
+
+An extension is there because the file imports it, so typesugar never declares one as a method of a built-in type
+(`declare global { interface Number { clamp(…) } }`): TypeScript would accept `n.clamp(0, 3)` in every file, and without
+the import the call throws when it runs.
+
+One specific exception (Dean, 2026-12-27): `@typesugar/std/globals` (`packages/std/src/globals.ts`) has such declarations
+for std's functions, for a ts-patched `tsc` only. That checks the source before typesugar runs, so it can't be given the
+function call. Nothing that std exports loads the file; a project lists it in its tsconfig. The transformer reports each
+`n.clamp` that it didn't rewrite (TS9062, `transformer-core/src/std-globals.ts`), by the declaration that the name
+resolves to. If ts-patch support goes, the file and that check go with it.
+
 ## One spelling for each job
 
 Each job has one spelling (PEP-070, accepted 2026-12-23). A second is added only for a job

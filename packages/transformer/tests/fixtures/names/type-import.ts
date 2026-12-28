@@ -1,5 +1,5 @@
 import "typesugar/required";
-import { reversed, toArray } from "@typesugar/std";
+import { reversed, to, toArray } from "@typesugar/std";
 import type { Rng } from "./type-import-lib.js";
 
 const Rng = (0).to(5).reversed();

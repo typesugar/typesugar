@@ -11,7 +11,7 @@
  *   - @typesugar/codec: SchemaBuilder for schema evolution
  *   - @typesugar/collections: HashSet, HashMap
  *   - @typesugar/fusion: lazy, range for iterator fusion
- *   - @typesugar/validate: nativeSchema, is<T>()
+ *   - @typesugar/validate: is<T>()
  */
 
 // ============================================================================
@@ -28,8 +28,7 @@ import { makeEq, makeHash } from "@typesugar/std";
 import { SchemaBuilder } from "@typesugar/codec";
 import { HashSet, HashMap } from "@typesugar/collections";
 import { lazy, range } from "@typesugar/fusion";
-import { nativeSchema } from "@typesugar/validate";
-import type { ValidationError } from "@typesugar/validate";
+import { is } from "@typesugar/validate";
 
 // ============================================================================
 // Compile-time constants
@@ -100,30 +99,22 @@ const rawRecords: unknown[] = [
 
 type ParseError = { recordIndex: number; message: string };
 
+const isSale = is<SalesRecord>();
+
 function parseRecord(raw: unknown, index: number): Either<ParseError, SalesRecord> {
   if (typeof raw !== "object" || raw === null) {
     return Left({ recordIndex: index, message: "Not an object" });
   }
-  const r = raw as Record<string, unknown>;
-
-  if (typeof r.id !== "number" || typeof r.region !== "string" ||
-      typeof r.product !== "string" || typeof r.amount !== "number" ||
-      typeof r.quantity !== "number" || typeof r.date !== "string") {
+  if (!isSale(raw)) {
     return Left({ recordIndex: index, message: "Missing or invalid fields" });
   }
 
-  if (r.amount <= 0 || r.quantity <= 0 || (r.product as string).length === 0) {
-    return Left({ recordIndex: index, message: `Business rule violation: amount=${r.amount}, qty=${r.quantity}, product='${r.product}'` });
+  const { id, region, product, amount, quantity, date } = raw;
+  if (amount <= 0 || quantity <= 0 || product.length === 0) {
+    return Left({ recordIndex: index, message: `Business rule violation: amount=${amount}, qty=${quantity}, product='${product}'` });
   }
 
-  return Right(new SalesRecord(
-    r.id as number,
-    r.region as string,
-    r.product as string,
-    r.amount as number,
-    r.quantity as number,
-    r.date as string,
-  ));
+  return Right(new SalesRecord(id, region, product, amount, quantity, date));
 }
 
 console.log("--- Step 1: Parse & Validate ---");

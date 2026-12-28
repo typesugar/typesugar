@@ -476,7 +476,6 @@ describe("the instances that typesugar's packages declare", () => {
     ["effect", 6],
     ["fp", 5],
     ["math", 6],
-    ["validate", 1],
     ["collections", 1],
   ];
 
