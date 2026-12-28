@@ -180,7 +180,7 @@ Refused, each by name: 38 exports. A constraint is always refused, also where th
 
 The first trial pasted the tag's text and looked for untrue types by their form. A review found 19 exports that it got wrong without an error: those with a name between, the constraints, a guard, whole modules, and tags that mean something else where they are pasted.
 
-**A generic type** is compared once by its declaration, and again only for uses in which a type changed. Before that, `State` with `map<B>(…): State<S, B>` had no end.
+**A generic type of another file** is compared once by its declaration, and again only for uses in which a type changed. Before that, `State` with `map<B>(…): State<S, B>` had no end.
 
 **`@typesugar/fp`:** the same script over the `.d.ts` of its `Option` module can write all its functions but `isSome` and `isNone`, which are guards. For its whole main entry it took 1.4 seconds, with starting TypeScript, and named 34 places: 32 through which a user gets to an `Option`, and the two guards.
 
