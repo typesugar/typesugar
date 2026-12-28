@@ -203,8 +203,7 @@ Common fields on every definition:
   `const f = myMacro` and `run(myMacro)` are errors ([TS9236](../errors/TS9236.md)). Without
   it nothing is said, and the call through the value fails when the program runs, so set it
   on every macro but one whose placeholder does the same job at run time. An export that is
-  both an expression and an attribute macro needs it on each. It has no effect on a member
-  of an object, such as `config.when`.
+  both an expression and an attribute macro needs it on each.
 - `expandAfter`: names of macros that must expand first on the same declaration.
 - `description`: shown in tooling.
 

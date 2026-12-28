@@ -191,11 +191,16 @@ it("a macro without the flag stays a value", () => {
     });
   globalRegistry.register(macro("valueTestWorks"));
   globalRegistry.register(macro("valueTestThrows", true));
+  globalRegistry.register(macro("valueTest.works"));
+  globalRegistry.register(macro("valueTest.throws", true));
   const own = `export function valueTestWorks() { return 1; }
 export function valueTestThrows(): number { throw new Error("not expanded"); }
+export const valueTest = { works: valueTestWorks, throws: valueTestThrows };
 `;
-  const main = `import { valueTestWorks, valueTestThrows } from "./own";
+  const main = `import { valueTestWorks, valueTestThrows, valueTest } from "./own";
 export const all = [valueTestWorks, valueTestThrows];
+export const members = [valueTest.works, valueTest.throws, valueTest.throws()];
 `;
-  expect(reportedIn(main, { "own.ts": own })).toEqual(["valueTestThrows"]);
+  const reported = ["valueTestThrows", "valueTest.throws"];
+  expect(reportedIn(main, { "own.ts": own })).toEqual(reported);
 });
