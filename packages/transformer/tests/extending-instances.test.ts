@@ -462,4 +462,40 @@ ${imports}export const s = summon<Eq<RegExp>>();
     },
     CLI_TIMEOUT
   );
+
+  const TYPES = `export interface Inner { n: number }
+export interface Outer { box: Box<Inner> }
+export class Box<A> { #x = 0; constructor(public value: A) {} }
+`;
+  const use = (code: string, type: string) => (isThere: boolean) => `import "typesugar/required";
+import { derived, summon, type Eq, type Ord } from "typesugar";
+import { Box, type Inner, type Outer } from "./types.js";
+void [derived, summon, Box];
+/** @impl */ function eqBox<A>(e: Eq<A>): Eq<Box<A>> {
+  return { equals: (a, b) => e.equals(a.value, b.value), notEquals: (a, b) => !e.equals(a.value, b.value) };
+}
+void eqBox;
+${isThere ? `/** @impl */ export const there: Ord<${type}> = {} as Ord<${type}>;\n` : ""}${code}
+`;
+
+  it.each([
+    ["TS9001", "what an instance needs", "Inner", "export const s = summon<Eq<Box<Inner>>>();"],
+    ["TS9001", "what is summoned", "Outer", "export const s = summon<Eq<Outer>>();"],
+    ["TS9106", "a field", "Inner", "/** @derive(Eq) */ export interface App { box: Box<Inner> }"],
+  ])(
+    "fix leaves the choice to you for %s, %s",
+    async (code, name, type, text) => {
+      const main = use(text, type);
+      const fixes = [true, false].map(async (isThere) => {
+        const files = { "main.ts": main(isThere), "types.ts": TYPES };
+        const dir = project(`${name}-${isThere}`.replaceAll(" ", "-"), files);
+        return (await dir.cli("fix", "--dry-run", "--code", code)).output;
+      });
+      const [there, not] = await Promise.all(fixes);
+      expect(there).toContain(`\`there\` is an \`Ord<${type}>\``);
+      expect(there).toContain("fix to review: Add @derive(Eq) to Inner");
+      expect(not).toContain(`${code} Add @derive(Eq) to Inner`);
+    },
+    CLI_TIMEOUT
+  );
 });
