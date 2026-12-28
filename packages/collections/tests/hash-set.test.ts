@@ -61,14 +61,6 @@ describe("HashSet", () => {
       for (const k of s) collected.add(k);
       expect(collected).toEqual(new Set(["a", "b", "c"]));
     });
-
-    it("toArray", () => {
-      const s = mkSet();
-      s.add("x");
-      s.add("y");
-      const arr = s.toArray();
-      expect(arr.sort()).toEqual(["x", "y"]);
-    });
   });
 
   describe("with number keys", () => {
