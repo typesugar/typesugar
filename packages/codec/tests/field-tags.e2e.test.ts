@@ -359,13 +359,16 @@ describe("a decorator with the name of an annotation", () => {
     expect(versions).toEqual([undefined, undefined]);
   });
 
-  it("is codec's without a declaration, and with an ambient one", () => {
-    for (const declared of ["", "declare function since(n: number): any;\n"]) {
-      const { code, errors } = outside(`${IMPORT}${declared}${user("/** @codec(3) */")}`);
-      expect(errors).toHaveLength(2);
-      for (const error of errors) expect(error).toContain("`@since` as a decorator was removed");
-      expect(code).not.toContain("since: ");
-    }
+  it.each([
+    ["without a declaration", "", "@since"],
+    ["with an ambient one", "declare function since(n: number): any;\n", "@since"],
+    ["through a namespace", `import * as C from "@typesugar/codec";\n`, "@C.since"],
+  ])("is codec's %s", (_, declared, written) => {
+    const source = `${IMPORT}${declared}${user("/** @codec(3) */")}`;
+    const { code, errors } = outside(source.replaceAll("@since", written));
+    expect(errors).toHaveLength(2);
+    for (const error of errors) expect(error).toContain("`@since` as a decorator was removed");
+    expect(code).not.toContain("since: ");
   });
 
   it("is @codec under the name that the file imports it by", () => {

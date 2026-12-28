@@ -19,6 +19,8 @@ import {
   scanImportsForScope,
   createCodePrinter,
   createMacroContext,
+  type MacroContextImpl,
+  type MacroDiagnostic,
   HygieneContext,
   type ExpansionRecord,
   type RawSourceMap,
@@ -43,6 +45,9 @@ import {
   registerProgramHost,
   followCrossFileFacts,
   crossFileReadsOf,
+  importModeOf,
+  packageNameOfSourceFile,
+  packageNameOfSpecifier,
   parseAsWritten,
   recordExpanded,
   commentDirectives,
@@ -57,6 +62,7 @@ import {
 import { setCfgConfig, clearDerivationCaches } from "@typesugar/macros";
 import {
   MacroTransformer,
+  reportOnlyDeclaredIn,
   REQUIRED_GUARD_MODULE,
   isCoveredByRequiredGuard,
   labelImportFixes,
@@ -91,6 +97,7 @@ import {
   VirtualCompilerHost,
   firstCandidate,
   importKey,
+  packagePlace,
   type PreprocessedFile,
 } from "./virtual-host.js";
 import { composeSourceMapChain } from "./source-map-utils.js";
@@ -502,7 +509,23 @@ export function macroTransformerFactory(
     );
   }
 
-  return (context: ts.TransformationContext) => {
+  return (context: ts.TransformationContext & { addDiagnostic?: (d: ts.Diagnostic) => void }) => {
+    const report = (diagnostic: ts.Diagnostic): void => {
+      context.addDiagnostic?.(diagnostic);
+      // Side channel: program.emit() drops context.addDiagnostic output.
+      reportDiagnostic(diagnostic);
+    };
+    const reportMacroDiagnostics = (ctx: MacroContextImpl): void => {
+      for (const diagnostic of ctx.getDiagnostics()) {
+        const tsDiagnostic = asTsDiagnostic(diagnostic, ctx.sourceFile);
+        report(tsDiagnostic);
+        if (!verbose) continue;
+        const { line } = ctx.sourceFile.getLineAndCharacterOfPosition(tsDiagnostic.start!);
+        const loc = diagnostic.node ? ` at ${ctx.sourceFile.fileName}:${line + 1}` : "";
+        const prefix = diagnostic.severity.toUpperCase();
+        console.log(`[typesugar ${prefix}]${loc} ${diagnostic.message}`);
+      }
+    };
     return (sourceFile: ts.SourceFile) => {
       if (verbose) {
         console.log(`[typesugar] Processing: ${sourceFile.fileName}`);
@@ -532,10 +555,7 @@ export function macroTransformerFactory(
           source: "typesugar",
         };
         attachDiagnosticData(diagnostic, diagnosticDataFromDescriptor(descriptor, { message }));
-        (
-          context as ts.TransformationContext & { addDiagnostic?: (d: ts.Diagnostic) => void }
-        ).addDiagnostic?.(diagnostic);
-        reportDiagnostic(diagnostic);
+        report(diagnostic);
       }
 
       // Scan for imports and opt-out directives
@@ -552,6 +572,9 @@ export function macroTransformerFactory(
         if (verbose) {
           console.log(`[typesugar] Skipping: ${sourceFile.fileName} (opted out)`);
         }
+        const ctx = createMacroContext(program, sourceFile, context, hygiene);
+        reportOnlyDeclaredIn(ctx);
+        reportMacroDiagnostics(ctx);
         return sourceFile;
       }
 
@@ -584,92 +607,11 @@ export function macroTransformerFactory(
             })
           );
         } else {
-          (
-            context as ts.TransformationContext & { addDiagnostic?: (d: ts.Diagnostic) => void }
-          ).addDiagnostic?.(warning);
-          reportDiagnostic(warning);
+          report(warning);
         }
       }
 
-      // Report diagnostics through the TS diagnostic pipeline
-      const macroDiagnostics = ctx.getDiagnostics();
-      for (const diag of macroDiagnostics) {
-        // Safely get start position - synthetic nodes throw on getStart
-        let start = 0;
-        let length = 0;
-        if (diag.node) {
-          if (diag.node.pos >= 0 && diag.node.end > diag.node.pos) {
-            start = diag.node.pos;
-            length = diag.node.end - diag.node.pos;
-            try {
-              const nodeSourceFile = diag.node.getSourceFile?.();
-              if (nodeSourceFile) {
-                const textStart = diag.node.getStart(nodeSourceFile);
-                if (textStart >= start && textStart < diag.node.end) {
-                  start = textStart;
-                  length = diag.node.end - textStart;
-                }
-              }
-            } catch {
-              // Keep the pos/end values if getStart fails
-            }
-          } else {
-            try {
-              start = diag.node.getStart(sourceFile);
-              length = diag.node.getWidth(sourceFile);
-            } catch {
-              // Keep zero values
-            }
-          }
-        }
-        // A synthetic node (a JSDoc tag's parsed arguments) has no position:
-        // getStart() returns -1, and a negative start crashed the CLI's
-        // diagnostic printer ("position cannot precede the beginning of the
-        // file") instead of reporting the error.
-        if (start < 0 || length < 0) {
-          start = 0;
-          length = 0;
-        }
-
-        const errorCode =
-          diag.code ??
-          (() => {
-            const m = diag.message.match(/\[TS(\d{4})\]/);
-            return m ? parseInt(m[1], 10) : 9999;
-          })();
-
-        const tsDiag: ts.Diagnostic & { __typesugarSuggestion?: string } = {
-          file: sourceFile,
-          start,
-          length,
-          messageText: `[typesugar] ${diag.message}`,
-          category: categoryOf(diag.severity),
-          code: errorCode,
-          source: "typesugar",
-        };
-        if (diag.suggestion) {
-          tsDiag.__typesugarSuggestion = diag.suggestion;
-        }
-
-        attachDiagnosticData(tsDiag, diag.data);
-
-        const ctxWithDiag = context as ts.TransformationContext & {
-          addDiagnostic?: (diag: ts.Diagnostic) => void;
-        };
-        if (ctxWithDiag.addDiagnostic) {
-          ctxWithDiag.addDiagnostic(tsDiag);
-        }
-        // Side channel: program.emit() drops context.addDiagnostic output.
-        reportDiagnostic(tsDiag);
-
-        if (verbose) {
-          const prefix = diag.severity.toUpperCase();
-          const loc = diag.node
-            ? ` at ${sourceFile.fileName}:${sourceFile.getLineAndCharacterOfPosition(start).line + 1}`
-            : "";
-          console.log(`[typesugar ${prefix}]${loc} ${diag.message}`);
-        }
-      }
+      reportMacroDiagnostics(ctx);
 
       detachScratchArrowTokens(result as ts.SourceFile);
 
@@ -679,6 +621,31 @@ export function macroTransformerFactory(
       return result as ts.SourceFile;
     };
   };
+}
+
+/** A macro's `diagnostic` of `file`, as TypeScript has them. */
+function asTsDiagnostic(diagnostic: MacroDiagnostic, file: ts.SourceFile): ts.Diagnostic {
+  const { node, message, severity, suggestion, data } = diagnostic;
+  const code = diagnostic.code ?? Number(/\[TS(\d{4})\]/.exec(message)?.[1] ?? 9999);
+  const result: ts.Diagnostic & { __typesugarSuggestion?: string } = {
+    file,
+    ...spanOf(node),
+    messageText: `[typesugar] ${message}`,
+    category: categoryOf(severity),
+    code,
+    source: "typesugar",
+  };
+  if (suggestion) result.__typesugarSuggestion = suggestion;
+  attachDiagnosticData(result, data);
+  return result;
+}
+
+/** Where `node` stands in its file: at the start, for a synthetic one, whose position is -1. */
+function spanOf(node: ts.Node | undefined): { start: number; length: number } {
+  if (!node || node.pos < 0) return { start: 0, length: 0 };
+  // `getStart` needs the parents that lead to the file.
+  const start = node.getSourceFile() ? node.getStart() : node.pos;
+  return { start, length: node.end - start };
 }
 
 function categoryOf(severity: TransformDiagnostic["severity"]): ts.DiagnosticCategory {
@@ -1752,6 +1719,14 @@ export class TransformationPipeline {
     const ledTo = this.leadsFrom([normalizedFileName, ...dependencies]);
     const isBroughtIn = [...(reads?.packages ?? [])].some((file) => !ledTo(file));
     if (isBroughtIn && !isRetry && this.lacksFoundFile()) return this.transformAfresh(fileName);
+    // A package that a macro looked for in vain counts as an import of this file that leads
+    // nowhere: the result stands only while it does.
+    const mode = importModeOf(sourceFile, this.compilerOptions);
+    const missing = [...(reads?.missing ?? [])].map(
+      (name): ResolvedImport => [normalizedFileName, name, null, mode]
+    );
+    imports.push(...missing);
+    if (!isRetry && !leadToTheSame(missing, this.leadsTo)) return this.transformAfresh(fileName);
 
     // Expanded with what other files say: their types, or what a function there
     // promises. An edit of one that nobody reported would leave a check out that
@@ -2494,6 +2469,8 @@ export class TransformationPipeline {
       // Any file may decide which calls are of an extension: found anew below.
       this.host.setCallTexts(new Map());
       this.program = this.createProgram(this.oldProgram);
+      // The project was looked at before this Program was made: without a package that has only now arrived.
+      this.projectFiles?.forget();
       this.held = { key, project: before ?? this.project(), manifests };
       const elapsed = profiler.end("ensureProgram");
       if (PROFILING_ENABLED && elapsed > 100) {
@@ -2994,10 +2971,13 @@ export class TransformationPipeline {
           specifiersIn: (file) => this.specifiersIn(file),
           leadsTo: (file, spec, mode) => {
             const given = this.host.resolutionGiven(file, spec, mode);
-            if (given?.module || (given && this.ambientModules().names.has(spec)))
-              return pathOf(given.module);
-            // A file may have been added since the Program was made.
-            return this.leadsTo(file, spec, mode);
+            const { names, patterns } = this.ambientModules();
+            if (given && (given.module || names.has(spec))) return pathOf(given.module);
+            // A file may have been added since the Program was made. Where a pattern stands in, only the
+            // project's own matter: packages take long, and a project may have many such imports.
+            return given && patterns.some((p) => fits(spec, p))
+              ? pathOf(this.host.resolveOwn(file, spec, mode))
+              : this.leadsTo(file, spec, mode);
           },
           typesForAll: () => this.host.typesForAll(this.projectFolder()),
         },
@@ -3310,7 +3290,8 @@ export class TransformationPipeline {
   /**
    * What every file depends on, though no import of its own leads there: the
    * project's files that declare something for all, with what these import or
-   * would if it were installed, the packages that do, and the {@link untypedImports} of packages. Found once per Program.
+   * would if it were installed, the packages that do, and the {@link untypedImports} `forRecords`.
+   * Found once per Program.
    */
   private behindAll(): Behind {
     const { program } = this;
@@ -3326,19 +3307,26 @@ export class TransformationPipeline {
         .flatMap((f) => this.importsOf(f))
         .filter(([, spec, to]) => this.isUntyped(spec, to) || (to !== null && !isInstalled(to)));
       const files = new Set([...own, ...installed]);
-      const { ofPackages } = this.untypedImports(program);
-      found = { files, imports: [...this.thatCanMove(imports), ...ofPackages] };
+      found = {
+        files,
+        imports: [...this.thatCanMove(imports), ...this.untypedImports(program).forRecords],
+      };
       behindAllOf.set(program, found);
     }
     return found;
   }
 
   /**
-   * The imports that give no types: the package they name, or its types, may be installed later.
-   * `ofPackages`: those of linked packages, and of installed ones that no package manager's list has.
-   * Every file may rest on what a package gets from another. `all` has the project's own imports of
-   * packages too, where the project has no list either: a file's record has its own, but a host that
-   * keeps results asks only for the key. Found once per Program.
+   * The imports that give no types, of packages that may be installed later: in linked packages, in
+   * installed ones that no package manager's list has, and, where the project has no list, in its own
+   * files. Found once per Program.
+   *
+   * `forRecords`: those that every file may rest on. A file may rest on what one package gets from
+   * another. Of the project's own, it may rest on those of a package that the Program has files of, by
+   * way of another package: once any file can import it, the functions of its `@opaque` types can be
+   * imported everywhere. The others matter to a file that imports them, whose record has its imports,
+   * or by what they declare for all, which is compared for the whole project ({@link project}).
+   * `all`: for a host that keeps results and asks only for the key.
    */
   private untypedImports(program: ts.Program): UntypedImports {
     let found = untypedIn.get(program);
@@ -3347,17 +3335,42 @@ export class TransformationPipeline {
       const { own, others } = this.filesByOwner(program);
       const untypedOf = (files: readonly string[]): ResolvedImport[] =>
         files.flatMap((f) => this.importsOf(f)).filter(([, spec, to]) => this.isUntyped(spec, to));
-      const ofPackages = this.thatCanMove(
-        untypedOf(others.filter((f) => !isInstalled(f) || unlisted.has(manifestOf(f) ?? "")))
+      const ofPackages = untypedOf(
+        others.filter((f) => !isInstalled(f) || unlisted.has(manifestOf(f) ?? ""))
       );
       const isListed = installListsFor([this.projectFolder()]).length > 0;
       const ofProject = (isListed ? [] : untypedOf(own)).filter(
         ([, spec]) => !ts.isExternalModuleNameRelative(spec)
       );
-      found = { ofPackages, all: [...ofPackages, ...this.thatCanMove(ofProject)] };
+      const isInProgram = ofProject.length > 0 ? this.packagesIn(program) : new Set<string>();
+      const ofThose = ofProject.filter(([, spec]) =>
+        isInProgram.has(packageNameOfSpecifier(spec) ?? "")
+      );
+      found = {
+        forRecords: this.thatCanMove([...ofPackages, ...ofThose]),
+        all: this.thatCanMove([...ofPackages, ...ofProject]),
+      };
       untypedIn.set(program, found);
     }
     return found;
+  }
+
+  /**
+   * The names that the packages of the Program are imported by. A linked package is outside
+   * `node_modules`, so it is found by the folders of its files.
+   */
+  private packagesIn(program: ts.Program): ReadonlySet<string> {
+    const oneOfEach = new Map<string, ts.SourceFile>();
+    for (const file of program.getSourceFiles()) {
+      if (program.isSourceFileDefaultLibrary(file)) continue;
+      oneOfEach.set(manifestOf(file.fileName) ?? path.dirname(file.fileName), file);
+    }
+    return new Set(
+      [...oneOfEach.values()].flatMap((file) => {
+        const name = packageNameOfSourceFile(file);
+        return name === undefined ? [] : importedAs(name);
+      })
+    );
   }
 
   /** The files of the Program, without TypeScript's: the project's own, and those of packages. */
@@ -3376,19 +3389,23 @@ export class TransformationPipeline {
   /**
    * Has `spec`, which leads to `to`, no types, nor a declaration of them in a file of the Program,
    * such as `declare module "*.svg"`? A module that is there would come before such a pattern, but
-   * is not to be expected, and a project may have many of these imports to look up.
+   * isn't looked for here: a project may have many of these imports. {@link project} finds one of its own.
    */
   private isUntyped(spec: string, to: string | null): boolean {
     const { names, patterns } = this.ambientModules();
     return givesNoTypes(to) && !names.has(spec) && !patterns.some((p) => fits(spec, p));
   }
 
-  /** The modules that a file of the Program declares (`declare module "fs"`). Found once per Program. */
+  /**
+   * The modules that a file of the Program declares (`declare module "fs"`), or of the last one while
+   * there is none, as after an edit. Found once per Program.
+   */
   private ambientModules(): AmbientModules {
-    if (this.ambient?.program !== this.program) {
+    const program = this.program ?? this.oldProgram;
+    if (this.ambient?.program !== program) {
       const names = new Set<string>();
       const patterns: Pattern[] = [];
-      for (const file of this.program?.getSourceFiles() ?? []) {
+      for (const file of program?.getSourceFiles() ?? []) {
         if (ts.isExternalModule(file)) continue; // There it only adds to a module.
         for (const statement of file.statements) {
           if (ts.isModuleDeclaration(statement) && ts.isStringLiteral(statement.name)) {
@@ -3400,7 +3417,7 @@ export class TransformationPipeline {
           }
         }
       }
-      this.ambient = { program: this.program, names, patterns };
+      this.ambient = { program, names, patterns };
     }
     return this.ambient!;
   }
@@ -3544,7 +3561,7 @@ const fits = (spec: string, [start, end]: Pattern): boolean =>
   spec.length >= start.length + end.length && spec.startsWith(start) && spec.endsWith(end);
 
 /** {@link TransformationPipeline.untypedImports} */
-type UntypedImports = Record<"ofPackages" | "all", readonly ResolvedImport[]>;
+type UntypedImports = Record<"forRecords" | "all", readonly ResolvedImport[]>;
 const untypedIn = new WeakMap<ts.Program, UntypedImports>();
 
 /** {@link TransformationPipeline.linkedBehindInstalled} */
@@ -3586,6 +3603,13 @@ const givesNoTypes = (to: string | null): boolean => to === null || /\.[cm]?jsx?
 
 const isManifest = (file: string): boolean => path.basename(file) === "package.json";
 
+/** The name that the package is imported by: `@s/money` for `@types/s__money`, which has its types. */
+function importedAs(packageName: string): string {
+  const [, scope, name] = /^@types\/(?:(.+)__)?(.+)$/.exec(packageName) ?? [];
+  if (!name) return packageName;
+  return scope ? `@${scope}/${name}` : name;
+}
+
 /**
  * What a relative import names, before the extension; undefined for a package or a
  * `paths` entry. With the slash that `./floor/` ends in: it isn't `./floor.ts`.
@@ -3600,7 +3624,7 @@ const relativeTarget = (file: string, spec: string): string | undefined =>
  * format decides which of a package's files it is, but not which relative one.
  */
 const placeOf = (file: string, spec: string, mode: ts.ResolutionMode): string =>
-  relativeTarget(file, spec) ?? `${path.dirname(file)}\0${mode ?? ""} ${spec}`;
+  relativeTarget(file, spec) ?? packagePlace(file, spec, mode);
 
 /** A module specifier, and what it names if it is a relative one. */
 interface Specifier {

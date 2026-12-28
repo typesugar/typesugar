@@ -384,7 +384,7 @@ The typeclass system implements Scala 3-style typeclasses with zero-cost special
 
 When the transformer encounters `value.method(args)`, it resolves the method through:
 
-1. **Native property check** — If `method` is a callable property on the type, skip rewriting; no import replaces it. A property that can't be called (a `step: number` field) doesn't block an imported function
+1. **Native property check** — If `method` is a callable property on the type, or an entry of it that can be called, skip rewriting; no imported function replaces it. The [guide](./guides/extension-methods.md#resolution-order) says what counts
 2. **Standalone extensions**:
    - The file's own `@extension` declarations (`findLocalExtensionMatches()`, read from the declarations and checked by symbol identity at the call; there is no registry, PEP-060 D2)
    - Import-scoped resolution via `resolveExtensionFromImports()`. A candidate's first parameter must accept the receiver, and it must take the rewritten call's argument count (the receiver plus the call's arguments; unknown with a spread argument)

@@ -19,7 +19,6 @@ export { HashMap } from "./hash-map.js";
 // Instances
 export {
   arraySeqOf,
-  readonlyArraySeqOf,
   stringSeq,
   nativeSetLike,
   nativeMutableSetLike,

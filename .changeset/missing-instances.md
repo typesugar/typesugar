@@ -16,8 +16,8 @@
 
 - TS9016: a default that no call can fill in, such as `{ S = implicit() }`. It is reported where the function is declared, so a library finds it before its users do. Before, each call was an error, and in another package none was.
 - TS9017: `undefined` passed for such a parameter. This was TS9999.
-- TS9018: the function used as a value of a type without the parameter, as in `const make: (pool: Pool) => Transactor = Transactor.fromPool`. This passed the check and threw when it was called. Write `(pool) => Transactor.fromPool(pool)`. A class with such a constructor, as in `make(HashSet<number>)`, is reported too.
+- TS9018: the function used as a value of a type without the parameter, as in `const print: (n: number) => string = log`, for a `log(value, S = implicit())`. This passed the check and threw when it was called. Write `(n) => log(n)`. A class with such a constructor, as in `make(HashSet<number>)`, is reported too.
 
-**fp's, math's and sql's functions that make an instance are found**, such as `getOptionEq` for an `Eq<Option<number>>`, `moneyOrd` and `arrayMeta`. `List`'s have to be passed still: an empty list is `null`, which such an instance can't be for (TS9012).
+**fp's, math's and sql's functions that make an instance are found**, such as `getOptionEq` for an `Eq<Option<number>>`, `moneyOrd` and `Meta.array`. `List`'s have to be passed still: an empty list is `null`, which such an instance can't be for (TS9012).
 
 **math's `normedNumberArray` and effect's `effectOptionMonadError` are found too.** They had no tag.

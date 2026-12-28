@@ -26,7 +26,7 @@ import type * as ts from "typescript";
 import { sharedAcrossBuilds } from "./shared-state.js";
 import { resolveModuleFileName } from "./typeclass-ref.js";
 
-/** What the expansion of one file read in others, by the names of those files. */
+/** What the expansion of one file read in others: the names of those files, unless a member says otherwise. */
 export interface CrossFileReads {
   /** They say something the output, or an error, rests on. */
   readonly used: ReadonlySet<string>;
@@ -38,9 +38,14 @@ export interface CrossFileReads {
   readonly seen: ReadonlySet<string>;
   /**
    * The modules of packages that were looked up by name ({@link packageModule}), whether the
-   * program has them or not: an import in any file can bring one in. "" if one leads nowhere.
+   * program has them or not: an import in any file can bring one in.
    */
   readonly packages: ReadonlySet<string>;
+  /**
+   * The names, as in an import, that {@link packageModule} was asked for and that led nowhere:
+   * such a package may be installed, or linked, later.
+   */
+  readonly missing: ReadonlySet<string>;
   /**
    * A macro changed the file, or reported something in it. That can rest on any type
    * the checker gave it, of anything the file imports, directly or not.
@@ -52,6 +57,7 @@ interface RecordedReads {
   readonly used: Set<string>;
   readonly seen: Set<string>;
   readonly packages: Set<string>;
+  readonly missing: Set<string>;
   isExpanded: boolean;
 }
 
@@ -62,7 +68,7 @@ interface CrossFileFacts {
   readonly byReader: Map<string, RecordedReads>;
 }
 
-const byProgram = sharedAcrossBuilds("crossFileFacts@4", () => {
+const byProgram = sharedAcrossBuilds("crossFileFacts@5", () => {
   return new WeakMap<ts.Program, CrossFileFacts>();
 });
 
@@ -109,21 +115,22 @@ export function recordCrossFileRead(
 /**
  * The module that `name`, a package or an entry of one, is for `from`, the file being expanded:
  * to read what it exports, though no import of `from` may lead there. Undefined if the program
- * doesn't have it. `member` is a file that the package is known to have.
+ * doesn't have it.
  */
 export function packageModule(
   program: ts.Program,
   name: string,
-  from: ts.SourceFile,
-  member?: ts.SourceFile
+  from: ts.SourceFile
 ): ts.SourceFile | undefined {
   const resolved = resolveModuleFileName(program, name, from);
   const file = resolved === undefined ? undefined : program.getSourceFile(resolved);
   // What an installed package says changes only with what is installed, which is compared anyway.
   if (file && !isInstalled(file)) recordCrossFileRead(program, file, "used");
   const { reader } = factsOf(program);
-  if (reader && (resolved !== undefined || (member && !isInstalled(member)))) {
-    readsOf(program, reader).packages.add(file?.fileName ?? resolved ?? "");
+  if (reader) {
+    const reads = readsOf(program, reader);
+    if (resolved === undefined) reads.missing.add(name);
+    else reads.packages.add(file?.fileName ?? resolved);
   }
   return file;
 }
@@ -139,7 +146,13 @@ function readsOf(program: ts.Program, { fileName }: ts.SourceFile): RecordedRead
   const { byReader } = factsOf(program);
   let reads = byReader.get(fileName);
   if (!reads) {
-    reads = { used: new Set(), seen: new Set(), packages: new Set(), isExpanded: false };
+    reads = {
+      used: new Set(),
+      seen: new Set(),
+      packages: new Set(),
+      missing: new Set(),
+      isExpanded: false,
+    };
     byReader.set(fileName, reads);
   }
   return reads;

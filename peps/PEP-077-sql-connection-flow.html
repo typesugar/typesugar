@@ -228,7 +228,7 @@
         ><span style="background: var(--w3)">Wave 1</span
         ><span style="background: var(--w1)">Wave 2</span
         ><span style="background: var(--w4)">Wave 3</span
-        ><span style="background: var(--w2)">Wave 4</span
+        ><span style="background: var(--w2)">Waves 4 and 5</span
         ><span style="background: var(--w5)">Deprecated in Wave 1</span>
       </div>
     </header>
@@ -268,14 +268,14 @@
           fill: "--w2",
           title: "sql`…` with values",
           tag: "Put turns a Money into a column value",
-          wave: "Wave 4 (M)",
+          wave: "Wave 4 (S) for the tags, Wave 5 (M) for the derives",
           today:
             "<code>Put</code>'s documented instances aren't found by <code>summon</code>, and <code>@derive(Write)</code> refuses a field such as <code>Money</code>.",
           prop: "The instances have a tag, and the derives take a field of any type with an instance.",
           inputs: "SQL text and values.",
           outputs: "A fragment: text and parameters apart.",
           decisions:
-            "Dean's: delete the older copy of the typeclasses and the <code>Simple*</code> API?",
+            "The older copy of the typeclasses and the <code>Simple*</code> API are deleted, without a deprecation (Dean).",
           checks: "<code>summon&lt;Put&lt;string&gt;&gt;()</code> gives <code>Put.string</code>.",
         },
         {
@@ -414,7 +414,7 @@
           fill: "--w2",
           title: "A typed value",
           tag: "Read and Get decode each row",
-          wave: "Wave 4 (M)",
+          wave: "Wave 5 (M)",
           today: "<code>Read</code> decodes a row, with <code>Get</code> for each column.",
           prop: "The same, and <code>@derive(Read)</code> takes a field of any type that has a <code>Get</code>.",
           inputs: "Rows by column name.",

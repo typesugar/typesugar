@@ -31,6 +31,7 @@ import {
   type Way,
 } from "./advice.js";
 import {
+  declaresMethod,
   entriesNamed,
   hasOwnMethod,
   mayHaveMethod,
@@ -43,7 +44,6 @@ import {
   foundText,
   instanceDeclaredAt,
   isNearest,
-  isReadable,
   nameOf,
   othersOf,
   placedAs,
@@ -64,6 +64,7 @@ import {
   doInstanceWithoutTags,
   findInstanceForArguments,
   hasUntagged,
+  isReadable,
   isSameTypeIdentity,
   resolveDoNotationInstance,
   resolveInModules,
@@ -342,8 +343,6 @@ function foundOf(
 /** What a call of a method gets: an instance, the value's own method, or an error. */
 export type MethodNow =
   | Pick<MethodInstance, "typeclass" | "type" | "result">
-  /** The companion of a type that has no name here (method-sugar.ts). */
-  | { readonly companion: PlacedInstance["identity"]; readonly name: string }
   | { readonly extension: CalledExtension }
   | "own"
   | "error";
@@ -382,8 +381,9 @@ export function reportOtherMethod(
     if (now === "error") return;
     const called = then === "own" ? undefined : then.called;
     if (called !== undefined) {
-      // That both have the method is an error too.
-      const isBoth = !!found && !asked.isExtend;
+      // That both have the method is an error too, unless an entry stops the function.
+      const isStopped = hasOwnMethod(ctx.typeChecker, receiver.type, method);
+      const isBoth = !!found && !asked.isExtend && !isStopped;
       if (isBoth || called === named?.called) return;
     }
     const [subject, before] = called
@@ -411,7 +411,7 @@ export function reportOtherMethod(
   const isFixed =
     !asked.isExtend &&
     (now === "own"
-      ? hasOwnMethod(ctx.typeChecker, receiver.type, method)
+      ? declaresMethod(ctx.typeChecker, receiver.type, method)
       : typeof now === "object" && "extension" in now);
   if (isFixed) {
     const name = nameOf(previous);
@@ -453,7 +453,6 @@ function nowNamed(
     }
   | undefined {
   if (typeof now !== "object" || "result" in now) return undefined;
-  if ("companion" in now) return { text: `uses ${now.name}`, identity: now.companion };
   const { name, instance } = now.extension;
   if (!instance) return { text: `calls the function ${name}`, called: name };
   const placed = placedConstant(ctx, instance.typeclass, instance, type);

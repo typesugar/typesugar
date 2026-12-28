@@ -21,12 +21,29 @@ import { globalRegistry } from "./registry.js";
  * caller's check ({@link isJSDocTagAtLineStart}).
  */
 export function jsDocTagSpelledNames(tag: ts.JSDocTag): string[] {
+  return [...new Set([tag.tagName.text, ...namesInTag(tag).map(({ name }) => name)])];
+}
+
+/** A name in the text of a tag, and what it can mean there. */
+interface NameInTag {
+  readonly name: string;
+  readonly meaning: ts.SymbolFlags;
+}
+const TYPE_NAME = ts.SymbolFlags.Type | ts.SymbolFlags.Namespace;
+const VALUE_NAME = ts.SymbolFlags.Value | ts.SymbolFlags.Namespace;
+
+function namesInTag(tag: ts.JSDocTag): NameInTag[] {
   const macro = tag.tagName.text;
-  if (macro === "derive" || macro === "deriving") return [macro, ...deriveTagNames(tag)];
-  if (macro !== "impl") return [macro];
+  if (macro === "derive" || macro === "deriving") {
+    // A typeclass, or a macro of the user's. Each by itself: a nearer value `Eq` hides no type.
+    return deriveTagNames(tag).flatMap((name) =>
+      [TYPE_NAME, VALUE_NAME].map((meaning) => ({ name, meaning }))
+    );
+  }
+  if (macro !== "impl") return [];
   const comment =
     typeof tag.comment === "string" ? tag.comment : ts.getTextOfJSDocComment(tag.comment);
-  return [macro, ...namesInTypeText(comment ?? "")];
+  return namesInTypeText(comment ?? "");
 }
 
 /**
@@ -34,10 +51,10 @@ export function jsDocTagSpelledNames(tag: ts.JSDocTag): string[] {
  * `Point` for `Show<[std.Option, Point]>`. Property names, literals and any
  * prose after the type are not among them.
  */
-function namesInTypeText(text: string): string[] {
+function namesInTypeText(text: string): NameInTag[] {
   const parsed = ts.createSourceFile("tag.ts", `type _ = ${text.trim()}`, ts.ScriptTarget.Latest);
   const alias = parsed.statements[0];
-  const names: string[] = [];
+  const names: NameInTag[] = [];
   const visit = (node: ts.Node): void => {
     let root: ts.Node | undefined = ts.isTypeReferenceNode(node)
       ? node.typeName
@@ -45,7 +62,9 @@ function namesInTypeText(text: string): string[] {
         ? node.exprName
         : undefined;
     while (root && ts.isQualifiedName(root)) root = root.left;
-    if (root && ts.isIdentifier(root) && root.text) names.push(root.text);
+    if (root && ts.isIdentifier(root) && root.text) {
+      names.push({ name: root.text, meaning: ts.isTypeQueryNode(node) ? VALUE_NAME : TYPE_NAME });
+    }
     ts.forEachChild(node, visit);
   };
   if (alias && ts.isTypeAliasDeclaration(alias)) visit(alias.type);
@@ -54,12 +73,13 @@ function namesInTypeText(text: string): string[] {
 
 /**
  * Does a JSDoc macro tag in its file use the import binding `binding`? A name
- * in a tag's text does whatever module it comes from (the user's own type in
- * `@impl Show<Point>`). A tag's own name does only when the import is that
+ * in a tag's text does where it means that import, whatever module it comes from
+ * (the user's own type in `@impl Show<Point>`): not `import Item = Shop.Item` for
+ * a tag inside `Shop`. A tag's own name does only when the import is that
  * macro: `@deprecated` is documentation, and says nothing about an imported
  * `deprecated`. A namespace import never is used by one.
  */
-export function isImportUsedByJSDocTag(binding: ts.Identifier): boolean {
+export function isImportUsedByJSDocTag(binding: ts.Identifier, checker: ts.TypeChecker): boolean {
   const parent = binding.parent;
   const named =
     (ts.isImportSpecifier(parent) ||
@@ -67,11 +87,16 @@ export function isImportUsedByJSDocTag(binding: ts.Identifier): boolean {
       ts.isImportEqualsDeclaration(parent)) &&
     parent.name === binding;
   if (!named) return false;
-  const names = tagNamesOf(binding.getSourceFile());
-  if (names.get(binding.text) === "text") return true;
+  const { tags, inText } = tagNamesOf(binding.getSourceFile());
+  const isBinding = ({ name, meaning, at }: NameInTag & { at: ts.Node }): boolean => {
+    if (name !== binding.text) return false;
+    const symbol = checker.resolveName(name, at, meaning, /* excludeGlobals */ true);
+    return !!symbol?.declarations?.includes(parent);
+  };
+  if (inText.some(isBinding)) return true;
   // A tag has the macro's name, also where its import has another one.
   const imported = ts.isImportSpecifier(parent) ? parent.propertyName : undefined;
-  return names.get((imported ?? binding).text) === "tag" && isAttributeMacroImport(binding);
+  return tags.has((imported ?? binding).text) && isAttributeMacroImport(binding);
 }
 
 /**
@@ -94,8 +119,13 @@ function isAttributeMacroImport(binding: ts.Identifier): boolean {
     .some((macro) => isTypesugars || (macro.module !== undefined && isFrom(macro.module)));
 }
 
-/** The names a file's JSDoc tags use, and how: as the tag, or in its text. */
-type TagNames = ReadonlyMap<string, "tag" | "text">;
+/** The names that a file's JSDoc tags use. */
+interface TagNames {
+  /** Of the tags themselves. */
+  readonly tags: ReadonlySet<string>;
+  /** In the text of one, `at` the declaration that has it. */
+  readonly inText: readonly (NameInTag & { readonly at: ts.Node })[];
+}
 
 const tagNamesByFile = new WeakMap<ts.SourceFile, TagNames>();
 
@@ -108,19 +138,20 @@ const tagNamesByFile = new WeakMap<ts.SourceFile, TagNames>();
 function tagNamesOf(sourceFile: ts.SourceFile): TagNames {
   const cached = tagNamesByFile.get(sourceFile);
   if (cached) return cached;
-  const names = new Map<string, "tag" | "text">();
+  const tags = new Set<string>();
+  const inText: (NameInTag & { at: ts.Node })[] = [];
   const visit = (node: ts.Node): void => {
     if (ts.isStatement(node) || ts.isClassElement(node) || ts.isTypeElement(node)) {
       for (const tag of ts.getJSDocTags(node)) {
         if (!isJSDocTagAtLineStart(tag)) continue;
-        const [macro, ...inText] = jsDocTagSpelledNames(tag);
-        if (!names.has(macro)) names.set(macro, "tag");
-        for (const name of inText) names.set(name, "text");
+        tags.add(tag.tagName.text);
+        inText.push(...namesInTag(tag).map((name) => ({ ...name, at: node })));
       }
     }
     ts.forEachChild(node, visit);
   };
   ts.forEachChild(sourceFile, visit);
+  const names = { tags, inText };
   tagNamesByFile.set(sourceFile, names);
   return names;
 }

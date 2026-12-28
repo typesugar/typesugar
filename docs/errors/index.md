@@ -38,7 +38,7 @@ compiler.
 | [TS9053](./TS9053.md) | Warning | `{fields} {uses} {instance}, which {module} also exports, not {instead}` |
 | [TS9054](./TS9054.md) | Warning | `{subject} now {answer}. typesugar 0.5 {before}` |
 | [TS9060](./TS9060.md) | Warning | ``Typeclass `{name}` is not in scope`` |
-| [TS9062](./TS9062.md) *(reserved)* | Error | `` Method `{method}` does not exist on type `{type}` `` |
+| [TS9062](./TS9062.md) | Error | `` Method `{method}` does not exist on type `{type}` `` |
 | [TS9063](./TS9063.md) *(reserved)* | Info | ``Did you mean to import `{symbol}` from `{module}`?`` |
 
 ## Macro Syntax

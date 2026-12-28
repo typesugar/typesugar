@@ -92,7 +92,7 @@ export function importOf(
   if (!home || home === packageNameOfSourceFile(file)) {
     return new SpecifierResolver(program, checker, file).specifierFor(target, nameOf);
   }
-  const entry = packageModule(program, home, file, declaring);
+  const entry = packageModule(program, home, file);
   const module = entry && checker.getSymbolAtLocation(entry);
   const name = module && exportedAs(checker, module, target, nameOf);
   return name === undefined ? undefined : { module: home, name };
@@ -100,8 +100,8 @@ export function importOf(
 
 type ExportName = (exported: ts.Symbol) => string | undefined;
 
-/** The first name by which `module` exports `target`. */
-function exportedAs(
+/** The first name by which `module`, or a namespace, exports `target`. */
+export function exportedAs(
   checker: ts.TypeChecker,
   module: ts.Symbol,
   target: ts.Symbol,

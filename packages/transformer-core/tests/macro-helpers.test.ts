@@ -391,8 +391,7 @@ describe("parseDecorator", () => {
     const parsed = parseDecorator(dec);
     expect(parsed.macroName).toBe("derive");
     expect(parsed.args).toEqual([]);
-    expect(parsed.identNode).toBeDefined();
-    expect(ts.isIdentifier(parsed.identNode!)).toBe(true);
+    expect(parsed.callee).toBe(dec.expression);
   });
 
   it("extracts name and args from a call-expression decorator", () => {
@@ -409,18 +408,23 @@ describe("parseDecorator", () => {
     expect((parsed.args[1] as ts.Identifier).text).toBe("Ord");
   });
 
-  it("returns empty macroName/identNode for unsupported decorator shapes", () => {
-    // e.g. a property-access decorator like @foo.bar — not handled
-    const dec = ts.factory.createDecorator(
-      ts.factory.createPropertyAccessExpression(
-        ts.factory.createIdentifier("foo"),
-        ts.factory.createIdentifier("bar")
-      )
+  it("extracts the member's name from `@T.derive(Eq)`, and gives all of the callee", () => {
+    const f = ts.factory;
+    const callee = f.createPropertyAccessExpression(f.createIdentifier("T"), "derive");
+    const dec = f.createDecorator(
+      f.createCallExpression(callee, undefined, [f.createIdentifier("Eq")])
     );
     const parsed = parseDecorator(dec);
-    expect(parsed.macroName).toBe("");
-    expect(parsed.args).toEqual([]);
-    expect(parsed.identNode).toBeUndefined();
+    expect(parsed.macroName).toBe("derive");
+    expect(parsed.args).toHaveLength(1);
+    expect(parsed.callee).toBe(callee);
+  });
+
+  it("returns an empty macroName and no callee for unsupported decorator shapes", () => {
+    const f = ts.factory;
+    const nested = f.createPropertyAccessExpression(f.createIdentifier("a"), "b");
+    const parsed = parseDecorator(f.createDecorator(f.createPropertyAccessExpression(nested, "c")));
+    expect(parsed).toEqual({ macroName: "", args: [], callee: undefined });
   });
 });
 
