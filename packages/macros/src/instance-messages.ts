@@ -443,9 +443,12 @@ function laterText(instance: PlacedInstance, notes: readonly string[]): FailureT
   const name = nameOf(instance);
   return {
     notes: [...notes, `${name} is made ${origin ? `at ${lineOf(origin)}` : "later"}, below this`],
-    help: `Move the declaration of ${name.split(".")[0]} above this use`,
+    help: moveUp(instance),
   };
 }
+
+const moveUp = (instance: PlacedInstance): string =>
+  `Move the declaration of ${nameOf(instance).split(".")[0]} above this use`;
 
 /** {@link untaggedText} for what was asked, or else for the first of its needs that has any. */
 function untaggedOnTheWay(ctx: MacroContext, { sought, steps }: Failure): FailureText {
@@ -795,20 +798,26 @@ export function oldPackageOf(
 export function extendingHelp(
   ctx: MacroContext,
   sought: InstanceType,
-  at: ts.Node
+  at: ts.Node,
+  all = extendingInstances(ctx, sought, at)
 ): readonly string[] {
   const { typeclass, type } = sought;
+  const lookAgain = (): Found | Failure => findInstance(ctx, sought, { at });
+  if (all.length === 0) return [];
+  // The type derives the one that is sought too, too late for this use.
+  const now = lookAgain();
+  if (!isFound(now) && now.why === "missing" && now.later) return [moveUp(now.later)];
   const gets: Use["gets"] = (target) => {
-    const found = findInstance(ctx, sought, { at });
+    const found = lookAgain();
     return !!target && isFound(found) && isSameTarget(found, target);
   };
-  return extendingInstances(ctx, sought, at).map((found) => {
+  return all.map((found) => {
     const what = soughtText(ctx, found.sought);
     const fact =
       `\`${textInFile(ctx, found)}\` is ${article(what)} \`${what}\`, ` +
       `which extends \`${soughtText(ctx, sought)}\``;
-    const words = { to: "To use it here" };
-    const advice = adviceFor(ctx, { typeclass, types: [type], gets }, found, words, ["declare"]);
+    const use: Use = { typeclass, types: [type], gets, at };
+    const advice = adviceFor(ctx, use, found, { to: "To use it here" }, ["declare"]);
     return advice ? `${fact}. ${advice.help}` : fact;
   });
 }
@@ -855,7 +864,7 @@ export function reportOnlyExtending(
           typeclass: typeclass.name,
           type: typesText(ctx, sought),
         })
-        .help(...extendingHelp(ctx, sought, node), ...(keep ? [keep] : []))
+        .help(...extendingHelp(ctx, sought, node, passedOver), ...(keep ? [keep] : []))
         .emit();
       return;
     }

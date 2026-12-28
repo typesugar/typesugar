@@ -8,7 +8,7 @@
 
 import * as ts from "typescript";
 import type { DiagnosticFix, MacroContext } from "@typesugar/core";
-import { topLevelNames } from "@typesugar/core";
+import { isSyntheticNode, topLevelNames } from "@typesugar/core";
 import { freeInstanceName } from "./derived-in-place.js";
 import type { OtherTypes } from "./generic-instance.js";
 import { addTagFix } from "./instance-fixes.js";
@@ -45,6 +45,8 @@ export interface Use {
   /** What it is applied to here. Undefined for a type that the checker has none for. */
   readonly types: readonly (ts.Type | undefined)[];
   readonly others?: OtherTypes;
+  /** Where it is, if the line has to say that it goes below something further down in the file. */
+  readonly at?: ts.Node;
   /**
    * Asks the lookup again: does the use get `target`, and is there no such warning any more?
    * Only called with a line that is supposed to be there.
@@ -163,12 +165,12 @@ export function isSameTarget(a: Part | Target, b: Part | Target): boolean {
 /** `declare: /** @impl *\/ const eqMoney: Eq<Money> = Money.Eq;`, and how the lookup reads that. */
 function declaration(
   ctx: MacroContext,
-  { typeclass, types, others }: Use,
+  { typeclass, types, others, at }: Use,
   target: Target,
   taken: readonly string[]
 ): { readonly text: string; readonly supposed: Omit<Supposed, "file"> } | undefined {
   const { sourceFile } = ctx;
-  const { origin } = target.instance.resolved;
+  const { origin, detectedVia, source } = target.instance.resolved;
   const [type] = types;
   const written = types.map((t) => t && writtenHere(ctx, t));
   if (!origin || !type || !written.every((t) => t !== undefined)) return undefined;
@@ -189,6 +191,7 @@ function declaration(
   const value = textInFile(ctx, target);
   const name = constantName(ctx, typeclass, typeText, [...names.all, ...taken]);
   const line = declarationLine(names.typeclass, name, typeText, value);
+  const later = at && lastBelow(ctx, target, at);
   const declared: ScannedInstance = {
     typeclassName: typeclass.name,
     typeclass: typeclass.symbol,
@@ -198,13 +201,14 @@ function declaration(
     tagArguments: types.length > 1 ? types : undefined,
     exportName: name,
     sourceModule: sourceFile.fileName,
-    detectedVia: "impl-tag",
+    // The value of a companion that the file has yet to make comes no earlier under another name.
+    detectedVia: source === "local-scope" && detectedVia === "derived" ? "derived" : "impl-tag",
     origin,
   };
   // remove-in 0.7.0: `before`, with TS9054. 0.5 read an annotation with one type only.
   const before = { ...declared, forType: undefined };
   return {
-    text: `${names.how.map((h) => `${h} and `).join("")}declare: ${line}`,
+    text: `${names.how.map((h) => `${h} and `).join("")}declare${later ? ` below ${later}` : ""}: ${line}`,
     supposed: {
       declares: types.length > 1 ? { ...declared, before } : declared,
       imports: names.imports,
@@ -226,6 +230,24 @@ function writtenHere({ typeChecker, program, sourceFile }: MacroContext, type: t
 /** `foundText` of `part` with the names that the file has for what it is made of. */
 export function textInFile(ctx: MacroContext, part: Part | Target): string {
   return foundText(part, (instance) => instanceNameIn(ctx, instance));
+}
+
+/** The last thing that `target` is made of and that the file declares below `at`. */
+function lastBelow({ sourceFile }: MacroContext, target: Target, at: ts.Node): string | undefined {
+  const use = ts.getOriginalNode(at);
+  if (isSyntheticNode(use)) return undefined;
+  let last: { readonly end: number; readonly name: string } | undefined;
+  const read = (part: Part | Target): void => {
+    if (isTakenApart(part)) return;
+    const { origin } = part.instance.resolved;
+    const isBelow = origin?.getSourceFile() === sourceFile && origin.pos > use.pos;
+    if (isBelow && origin.end > (last?.end ?? 0)) {
+      last = { end: origin.end, name: nameOf(part.instance).split(".")[0] };
+    }
+    part.needs.forEach(read);
+  };
+  read(target);
+  return last?.name;
 }
 
 /** The names that a line with `typeclass` and `target` needs. */
