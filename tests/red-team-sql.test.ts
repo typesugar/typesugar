@@ -750,7 +750,8 @@ describe("SQL DSL Edge Cases", () => {
       const write = Write.column("value", Put.number);
       const codec = Codec.fromReadWrite(read, write);
 
-      expect(codec._tag).toBe("Codec");
+      expect(codec.read({ value: 42 })).toBe(42);
+      expect(codec.write(42)).toEqual([42]);
       expect(codec.columns).toEqual(["value"]);
     });
 
