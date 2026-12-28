@@ -140,7 +140,7 @@ describe("the copies share no token or NodeArray with the original", () => {
   ])("%s", (_name, strip) => {
     const sf = ts.createSourceFile(
       "a.ts",
-      "(n + 1, v.slice(), (x) => x ?? 0, a?.b!, f<T>());",
+      "(n + 1, v.slice(), (x) => x ?? 0, a?.b!, f<T>(), ({ b = 1 } = v));",
       ts.ScriptTarget.Latest,
       true
     );

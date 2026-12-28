@@ -52,6 +52,7 @@ import {
   TS9104,
   isJSDocTagAtLineStart,
   jsDocTagPosition,
+  textBesideTag,
   tagsOfEarlierComments,
   deriveTagNames,
   jsDocTagSpelledNames,
@@ -60,6 +61,9 @@ import {
   deriveMacroAt,
   isJSDocDeriveActive,
   fileImportsModule,
+  decoratorCallee,
+  macroCalleeName,
+  type MacroCallee,
   type TypeclassRef,
 } from "@typesugar/core";
 
@@ -239,15 +243,13 @@ function ignoredTags(node: ts.Node): { tag: ts.JSDocTag; message: string }[] {
     ts.isClassDeclaration(node) ||
     ts.isTypeAliasDeclaration(node);
   const hasList = (tag: ts.JSDocTag): boolean => file.text[tag.tagName.end] === "(";
-  const textBeside = (tag: ts.JSDocTag): string =>
-    /^[^\r\n]*?(?=\s*(?:\*+\/|[\r\n]|$))/.exec(file.text.slice(tag.tagName.end))![0].trim();
   // As a decorator is written: `pure`, `cfgAttr("debug")`, `impl Eq<Point>`.
   const written = (tag: ts.JSDocTag): string => {
     const name = tag.tagName.text;
     if (hasList(tag)) {
       return file.text.slice(tag.tagName.pos, readJSDocTagArguments(tag).end ?? tag.end).trim();
     }
-    return TAGS_WITH_TEXT.has(name) ? `${name} ${textBeside(tag)}` : name;
+    return TAGS_WITH_TEXT.has(name) ? `${name} ${textBesideTag(tag)}` : name;
   };
 
   // What runs on the node: a tag that repeats it misses nothing.
@@ -298,7 +300,7 @@ function ignoredTags(node: ts.Node): { tag: ts.JSDocTag; message: string }[] {
       macro.checkMember !== undefined ||
       (macro.expandsTaggedMembers === true && ts.isClassElement(node));
     // `@effect of the change`, `@pure helpers only below`: that is prose.
-    return runsHere && (hasList(tag) || TAGS_WITH_TEXT.has(name) || textBeside(tag) === "");
+    return runsHere && (hasList(tag) || TAGS_WITH_TEXT.has(name) || textBesideTag(tag) === "");
   };
   // `@cfgAttr("see @effect(io)")`: only text, in the list of the tag before it.
   const isInList = (tag: ts.JSDocTag): boolean =>
@@ -823,28 +825,17 @@ export function createSyntheticDecorator(
 // Decorator parsing and sorting
 // ---------------------------------------------------------------------------
 
+/** `macroName` is as written, without what it is a member of: `derive` for `@T.derive(Eq)`. */
 export function parseDecorator(decorator: ts.Decorator): {
   macroName: string;
   args: ts.Expression[];
-  identNode: ts.Identifier | undefined;
+  callee: MacroCallee | undefined;
 } {
-  const expr = decorator.expression;
-
-  if (ts.isIdentifier(expr)) {
-    return { macroName: expr.text, args: [], identNode: expr };
-  }
-
-  if (ts.isCallExpression(expr)) {
-    if (ts.isIdentifier(expr.expression)) {
-      return {
-        macroName: expr.expression.text,
-        args: Array.from(expr.arguments),
-        identNode: expr.expression,
-      };
-    }
-  }
-
-  return { macroName: "", args: [], identNode: undefined };
+  const callee = decoratorCallee(decorator);
+  if (!callee) return { macroName: "", args: [], callee };
+  const { expression } = decorator;
+  const args = ts.isCallExpression(expression) ? [...expression.arguments] : [];
+  return { macroName: macroCalleeName(callee), args, callee };
 }
 
 export function sortDecoratorsByDependency(decorators: readonly ts.Decorator[]): ts.Decorator[] {

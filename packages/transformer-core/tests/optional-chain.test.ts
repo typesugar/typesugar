@@ -71,7 +71,7 @@ interface Expanded {
   code: string;
   /** The text the type check and the declarations are made from. */
   checked: string;
-  /** What `typesugar check` and the editor report of TypeScript's own errors. */
+  /** What the suppression rules leave of TypeScript's own errors in the source as written. */
   errorsLeft: string[];
   /** typesugar's own errors. */
   errors: string[];
@@ -925,7 +925,8 @@ export const out = [run({ name: "ann" }, { n: 2 }), log.splice(0), run(), log.sp
       [undefined, undefined, undefined, undefined, undefined],
       [],
     ]);
-    expect(left).toMatchObject(NO_ERRORS);
+    // `P` is a value once the derive has run: `check` takes such a file's errors from its expansion.
+    expect(left).toMatchObject({ ...NO_ERRORS, errorsLeft: ["TS2693 P"] });
   });
 });
 

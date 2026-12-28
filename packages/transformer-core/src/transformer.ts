@@ -39,6 +39,9 @@ import {
   type LeftOut,
   tagParts,
   decoratorMacro,
+  isMacroCallee,
+  macroCalleeName,
+  type MacroCallee,
   MacroContextImpl,
   globalRegistry,
   type MacroDefinition,
@@ -130,6 +133,7 @@ import {
   type JSDocExpansionOut,
 } from "./macro-helpers.js";
 import { expandAttributeSources, type AttributeSource } from "./attribute-dispatch.js";
+import { withCompanionExports } from "./companion-exports.js";
 import { reportDecoratorForms } from "./retired-decorators.js";
 
 import {
@@ -1534,6 +1538,11 @@ class MacroTransformer {
         this.inlinedInstanceNames,
         this.verbose
       );
+      cleanedStatements = withCompanionExports(
+        this.ctx.transformContext,
+        this.ctx.program,
+        cleanedStatements
+      );
     }
 
     // PEP-064: an `@extension` tag on an import that no rewrite in this file
@@ -2149,27 +2158,10 @@ class MacroTransformer {
       return undefined;
     }
 
-    let macroName: string | undefined;
-    let identNode: ts.Node | undefined;
-
-    if (ts.isIdentifier(node.expression)) {
-      macroName = node.expression.text;
-      identNode = node.expression;
-    } else if (ts.isPropertyAccessExpression(node.expression)) {
-      if (ts.isIdentifier(node.expression.expression)) {
-        if (node.expression.expression.text === "macro") {
-          macroName = node.expression.name.text;
-          identNode = node.expression.name;
-        } else {
-          macroName = node.expression.name.text;
-          identNode = node.expression;
-        }
-      }
-    }
-
-    if (!macroName || !identNode) return undefined;
-
-    const macro = this.resolveMacroFromSymbol(identNode, macroName, "expression") as
+    const callee = node.expression;
+    if (!isMacroCallee(callee)) return undefined;
+    const macroName = macroCalleeName(callee);
+    const macro = this.resolveMacroFromSymbol(callee, macroName, "expression") as
       | ExpressionMacro
       | undefined;
     if (!macro) return undefined;
@@ -2510,17 +2502,8 @@ class MacroTransformer {
     // `match(x)…` or, through a namespace import, `std.match(x)…`: resolved
     // by the callee's symbol either way.
     const rootCallee = rootCall.expression;
-    let macroName: string;
-    if (ts.isIdentifier(rootCallee)) {
-      macroName = rootCallee.text;
-    } else if (
-      ts.isPropertyAccessExpression(rootCallee) &&
-      ts.isIdentifier(rootCallee.expression)
-    ) {
-      macroName = rootCallee.name.text;
-    } else {
-      return undefined;
-    }
+    if (!isMacroCallee(rootCallee)) return undefined;
+    const macroName = macroCalleeName(rootCallee);
 
     const macro = this.resolveMacroFromSymbol(rootCallee, macroName, "expression") as
       | ExpressionMacro
@@ -2640,18 +2623,21 @@ class MacroTransformer {
     // (attribute-dispatch.ts). The others stay.
     const sources = new Map<ts.Decorator, AttributeSource>();
     for (const decorator of decorators) {
-      const { macroName, args, identNode } = parseDecorator(decorator);
-      const macro =
-        identNode && isNodeInProgram(this.ctx.program, identNode)
-          ? decoratorMacro(this.ctx.typeChecker, identNode)
-          : { name: macroName, isDerive: isDeriveName(macroName) };
+      const { macroName, args, callee } = parseDecorator(decorator);
+      if (!callee) continue;
+      // In a declaration that another macro made, only a plain name says which macro its decorator is.
+      const byName = ts.isIdentifier(callee)
+        ? { name: macroName, isDerive: isDeriveName(macroName) }
+        : undefined;
+      const macro = isNodeInProgram(this.ctx.program, callee)
+        ? decoratorMacro(this.ctx.typeChecker, callee)
+        : byName;
       if (!macro) continue;
       sources.set(decorator, {
         macroName: macro.name,
         isDerive: macro.isDerive,
-        macro: macro.isDerive ? undefined : this.attributeMacro(macro.name, identNode),
+        macro: macro.isDerive ? undefined : this.attributeMacro(macro.name, callee, macroName),
         args,
-        identNode,
         decorator,
         reportAt: decorator,
         optOutAt: decorator,
@@ -2745,12 +2731,17 @@ class MacroTransformer {
   }
 
   /**
-   * The macro a decorator names. The bare-name fallback picks among same-named
-   * macros of several modules by the file's imports (lookupMacroByName), as
-   * every other bare-name site does.
+   * The macro a decorator names: `written` in the file, `name` where it is
+   * exported. The bare-name fallback picks among same-named macros of several
+   * modules by the file's imports (lookupMacroByName), as every other bare-name
+   * site does.
    */
-  private attributeMacro(name: string, ident?: ts.Identifier): AttributeMacro | undefined {
-    const resolved = ident && this.resolveMacroFromSymbol(ident, ident.text, "attribute");
+  private attributeMacro(
+    name: string,
+    callee: MacroCallee,
+    written: string
+  ): AttributeMacro | undefined {
+    const resolved = this.resolveMacroFromSymbol(callee, written, "attribute");
     return (resolved ?? lookupMacroByName(this.ctx.sourceFile, name, "attribute")) as
       | AttributeMacro
       | undefined;

@@ -8,7 +8,7 @@
  */
 
 import * as ts from "typescript";
-import { forEachDescendant, isSyntheticNode } from "./ast-utils.js";
+import { forEachDescendant, isSyntheticNode, symbolReadBy } from "./ast-utils.js";
 import {
   printFixNode,
   removeImportEdit,
@@ -118,14 +118,11 @@ export function usesOf(
 ): ts.Identifier[] {
   const symbol = typeChecker.getSymbolAtLocation(declaration.name);
   const symbolOf = (id: ts.Identifier): ts.Symbol | undefined => {
-    // `{ summon }` and `export { summon }` name a property and an export too.
-    if (ts.isShorthandPropertyAssignment(id.parent)) {
-      return typeChecker.getShorthandAssignmentValueSymbol(id.parent);
-    }
+    // `export { summon }` names an export too.
     if (ts.isExportSpecifier(id.parent) && !id.parent.parent.parent.moduleSpecifier) {
       return typeChecker.getExportSpecifierLocalTargetSymbol(id.parent);
     }
-    return typeChecker.getSymbolAtLocation(id);
+    return symbolReadBy(typeChecker, id);
   };
   const uses: ts.Identifier[] = [];
   forEachDescendant(sourceFile, (n) => {

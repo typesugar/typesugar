@@ -101,7 +101,6 @@ import {
   extractReturnExpr,
   collectReferencedIdentifiers,
   createArrowFn,
-  createMethodCall,
   createIIFE,
   createStyleAwareCall,
   createMetadataJoin,

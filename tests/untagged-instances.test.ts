@@ -38,20 +38,17 @@ const PASSED_ONLY: Reasons = {
     "the Monoid<string[]> that LogWriter passes to Writer; std's monoidArray is the one for arrays",
   "packages/fp/src/laws/traverse.ts#idApplicative":
     "an Applicative<any> that the traverse laws pass; as an instance it would fit every type",
-  "packages/graph/src/algorithms.ts#numberMonoid":
-    "the default weight of shortest paths, passed; std's monoidNumber is the one for numbers",
   "packages/collections/src/deprecated.ts#arraySeq": "deprecated; arraySeqOf gives the instance",
   "packages/collections/src/immutable.ts#list":
     "private to the file, whose listSeqOf gives it for each type of element",
   "packages/collections/src/instances.ts#indexed":
     "private to the file, whose functions give it for each type of element",
-  ...each(
-    "packages/graph/src/typeclass.ts",
-    "graphLike weightedGraphLike",
-    "passed: the package's functions don't ask for an instance"
-  ),
+  "packages/graph/src/graphology.ts#anyGraph":
+    "private to the file, whose functions give it for each class of graphology",
+  "packages/graph/src/typeclass.ts#ownGraph":
+    "private to the file, whose functions give it for every type that extends Graph",
   "packages/effect/src/macros/layer-graph.ts#layerGraphLike":
-    "passed, to those functions of @typesugar/graph",
+    "passed, to the functions of @typesugar/graph",
   // Not exported: what the companions `Get.string`, `Put.string` and `Meta.string` hold.
   ...["get", "put", "meta"]
     .map((kind) =>

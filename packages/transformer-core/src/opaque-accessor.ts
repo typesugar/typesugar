@@ -41,6 +41,7 @@ import {
   questionOf,
   skipErasures,
   skipNonNull,
+  isWriteTarget,
 } from "@typesugar/core";
 import type { VisitFn } from "./transformer-utils.js";
 import { generatedScopesOf } from "./generated-scope.js";
@@ -531,41 +532,4 @@ function isDeleted(node: ts.Expression): boolean {
   let child: ts.Node = node;
   while (isCast(child.parent)) child = child.parent;
   return ts.isDeleteExpression(child.parent);
-}
-
-/** Is the source expression `node` assigned to (`x = 1`, `x++`, `[x] = a`, `for (x of a)`)? */
-function isWriteTarget(node: ts.Expression): boolean {
-  let child: ts.Node = node;
-  for (let parent = node.parent; parent; child = parent, parent = parent.parent) {
-    if (ts.isBinaryExpression(parent)) {
-      const op = parent.operatorToken.kind;
-      if (op < ts.SyntaxKind.FirstAssignment || op > ts.SyntaxKind.LastAssignment) return false;
-      return parent.left === child;
-    }
-    if (ts.isPrefixUnaryExpression(parent) || ts.isPostfixUnaryExpression(parent)) {
-      return (
-        parent.operator === ts.SyntaxKind.PlusPlusToken ||
-        parent.operator === ts.SyntaxKind.MinusMinusToken
-      );
-    }
-    if (ts.isForInStatement(parent) || ts.isForOfStatement(parent)) {
-      return parent.initializer === child;
-    }
-    if (ts.isPropertyAssignment(parent)) {
-      if (parent.initializer !== child) return false;
-      continue;
-    }
-    // A pattern's parts, when what encloses them is a target itself.
-    if (
-      isCast(parent) ||
-      ts.isArrayLiteralExpression(parent) ||
-      ts.isObjectLiteralExpression(parent) ||
-      ts.isSpreadElement(parent) ||
-      ts.isSpreadAssignment(parent)
-    ) {
-      continue;
-    }
-    return false;
-  }
-  return false;
 }
