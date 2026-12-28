@@ -14,7 +14,7 @@
  */
 
 import * as ts from "typescript";
-import { isOwnSourceFile } from "@typesugar/core";
+import { isOwnSourceFile, moveSourceOfText } from "@typesugar/core";
 import { moveAddedInstances } from "@typesugar/macros";
 import { type DerivedPart, TextWithDerivedCode } from "./derived-code.js";
 import {
@@ -23,7 +23,7 @@ import {
   makeExpandedProgram,
   NOT_ERASABLE,
 } from "./expanded-check.js";
-import { leftOperators } from "./left-method-calls.js";
+import { leftOperators, withInstanceAdvice } from "./left-method-calls.js";
 
 /** What is derived and what someone wrote have one name, or can't be merged. */
 const NAME_TAKEN: ReadonlySet<number> = new Set([2300, 2434, 2451]);
@@ -48,6 +48,8 @@ export interface CheckWithDerivedCodeParams {
   readonly key: (fileName: string) => string;
   /** The keys of the files to check. */
   readonly files: ReadonlySet<string>;
+  /** What the suppression rules hid of the errors of `program`. */
+  readonly suppressed: readonly HiddenDiagnostic[];
   /** The suppression rules, over what the program with the derived code says. */
   readonly filter: (
     diagnostics: readonly ts.Diagnostic[],
@@ -131,7 +133,13 @@ export function checkWithDerivedCode(
     const written = source.getSourceFile(file.fileName);
     const text = texts.get(key(file.fileName));
     if (written) ofSyntax.push(...source.getSyntacticDiagnostics(written));
-    if (written && text) moveAddedInstances(written, file, (start) => text.fromSource(start));
+    if (written && file !== written) {
+      moveAddedInstances(written, file, (start) => text?.fromSource(start) ?? start);
+      moveSourceOfText(written, file, (offset) => {
+        const place = text?.toSource(offset) ?? offset;
+        return typeof place === "number" ? place : place.at;
+      });
+    }
     const directives = written && new Directives(written);
     // `namespace Shop { interface Item {} }` is erasable as written, and no longer with `Item.Eq` in it.
     const isOwn = ({ code, start }: ts.Diagnostic): boolean =>
@@ -159,9 +167,21 @@ export function checkWithDerivedCode(
     }
   }
 
+  /**
+   * An instance that doesn't go with its call, where the source has no error: a type in the call
+   * comes from a derived value. The rule leaves such an error to the macros, which didn't see it.
+   */
+  const isOnlyHere = ({ diagnostic: { file, start }, rule }: HiddenDiagnostic): boolean =>
+    rule === "DecidingInstance" &&
+    !params.suppressed.some(
+      ({ diagnostic: d, rule: r }) => r === rule && d.file === file && d.start === start
+    );
   const suppressed: HiddenDiagnostic[] = [];
-  const filtered = params.filter(found, program, (diagnostic, rule) => {
-    suppressed.push({ diagnostic: placedOf.get(diagnostic) ?? diagnostic, rule });
+  const ofInstances: ts.Diagnostic[] = [];
+  const filtered = params.filter(found, program, (d, rule) => {
+    const hidden = { diagnostic: placedOf.get(d) ?? d, rule };
+    if (isOnlyHere(hidden)) ofInstances.push(withInstanceAdvice(hidden.diagnostic));
+    else suppressed.push(hidden);
   });
   // A rule can put an error of its own in place of one that it hides.
   const ofTypes = filtered.flatMap((d) => placedOf.get(d) ?? place(d) ?? []);
@@ -173,7 +193,13 @@ export function checkWithDerivedCode(
         d.start === operator.start
     );
   return {
-    diagnostics: [...ofSyntax, ...ofTypes, ...operators.filter((d) => !isSaid(d)), ...unused],
+    diagnostics: [
+      ...ofSyntax,
+      ...ofTypes,
+      ...ofInstances,
+      ...operators.filter((d) => !isSaid(d)),
+      ...unused,
+    ],
     suppressed,
     placeOf({ fileName }, start) {
       const file = program.getSourceFile(fileName);

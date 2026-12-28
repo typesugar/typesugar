@@ -21,7 +21,7 @@ import {
 } from "@typesugar/core";
 import {
   calledExtension,
-  hasOwnMethod,
+  declaresMethod,
   hasSeveralExtensionsNamed,
   mayHaveMethod,
   type ExtensionImportEnv,
@@ -503,6 +503,9 @@ export function reportMethodChange(
     if (extension) return { extension };
     const [instance] = left ? instancesForMethod(ctx, left) : [];
     if (instance) return instance;
+    // `extend(x)` of an `x` that may be `undefined` is an error (`reportNothingExtends`).
+    const { type } = use.receiver;
+    if (use.isExtend && ctx.typeChecker.getNonNullableType(type) !== type) return "error";
     return mayHaveMethod(ctx.typeChecker, receiver.type, method) ? "own" : "error";
   };
   reportOtherMethod(ctx, use.at, methodBefore(ctx, use), now ?? instead());
@@ -549,14 +552,14 @@ function methodBefore(ctx: MacroContext, use: MethodUse): MethodBefore {
     isMaybe ? checker.getNullableType(type, missing) : type;
   const asked = asBefore(receiver.type);
   const before = { ...importsOf(ctx), isBefore: true, isLaterInChain };
+  const extension = calledExtension(before, use.at, method, asked, argumentCount);
   const type = withoutThis(checker, receiver.type);
   const written = isExtend
     ? [...new Set([checker.getBaseTypeOfLiteralType(type), type])]
     : (use.types ?? [type]);
-  const extension = calledExtension(before, use.at, method, asked, argumentCount);
   // For `this`, it found no constant, and what the class derives only after an extension.
   const isThis = type !== receiver.type;
-  const isExtensionFirst = isThis && !!extension && !hasOwnMethod(checker, receiver.type, method);
+  const isExtensionFirst = isThis && !!extension;
   const derived = isThis ? typeclassesDerivedBy(ctx, type) : undefined;
   return {
     method,
@@ -573,8 +576,9 @@ function methodBefore(ctx: MacroContext, use: MethodUse): MethodBefore {
         (t) => !(t.flags & ts.TypeFlags.TypeParameter) && (isExtend || !isBuiltinMethodReceiver(t))
       )
       .map(asBefore),
+    // It took a member of type `any` or `Function` for no method, so an extension came first.
     isOwn:
-      (!isExtend && !isMaybe && hasOwnMethod(checker, receiver.type, method)) ||
+      (!isExtend && !isMaybe && !extension && declaresMethod(checker, receiver.type, method)) ||
       wasInlined(ctx, receiver.expression, method),
     extension,
     again: () => instancesForMethod(ctx, use),

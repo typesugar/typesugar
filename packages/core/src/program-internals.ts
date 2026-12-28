@@ -53,15 +53,29 @@ export function fileNameImported(
 }
 
 /**
- * The file that an import in `file` leads to in `program`. Of a package that is installed twice,
- * TypeScript reads one copy, and only that one has imports: the file in the other leads to it.
+ * The file that `program` read for `fileName`, if it did. Of a package that is installed twice,
+ * TypeScript reads one copy, and only that one has imports: a file in the other leads to it.
  */
+export function fileRead(program: ts.Program, fileName: string): ts.SourceFile | undefined {
+  const file = program.getSourceFile(fileName);
+  const { redirectInfo } = (file ?? {}) as { redirectInfo?: { redirectTarget: ts.SourceFile } };
+  return redirectInfo?.redirectTarget ?? file;
+}
+
+/** The file that an import in `file` leads to in `program`. */
 export function fileImported(
   program: ts.Program,
   file: ts.SourceFile,
   specifier: ts.StringLiteralLike
 ): ts.SourceFile | undefined {
-  const target = program.getSourceFile(fileNameImported(program, file, specifier) ?? "");
-  const { redirectInfo } = (target ?? {}) as { redirectInfo?: { redirectTarget: ts.SourceFile } };
-  return redirectInfo?.redirectTarget ?? target;
+  return fileRead(program, fileNameImported(program, file, specifier) ?? "");
+}
+
+/**
+ * What `program` reads files by: those that its caller has only in memory are there too. Without
+ * `directoryExists`, which may know only the disk; module resolution does without it.
+ */
+export function hostOf(program: ts.Program): ts.ModuleResolutionHost {
+  const { fileExists, readFile, realpath } = program as unknown as ts.ModuleResolutionHost;
+  return { fileExists, readFile, realpath };
 }

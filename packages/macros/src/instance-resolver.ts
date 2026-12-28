@@ -1736,16 +1736,15 @@ export function homeModules(ctx: AskingContext, tc: TypeclassRef): readonly Impo
 /** The entry of the package that declares the typeclass, if the file can import it. */
 export function declaringModule(ctx: AskingContext, tc: TypeclassRef): readonly ImportedModule[] {
   const name = declaringPackage(tc);
-  return name ? moduleAt(ctx, name, declaringFile(tc)) : [];
+  return name ? moduleAt(ctx, name) : [];
 }
 
 /** `specifier` as if the file imported it, so an emitted import of it resolves the same way. */
 function moduleAt(
   { typeChecker, program, sourceFile }: AskingContext,
-  specifier: string,
-  member?: ts.SourceFile
+  specifier: string
 ): readonly ImportedModule[] {
-  const file = packageModule(program, specifier, sourceFile, member);
+  const file = packageModule(program, specifier, sourceFile);
   const module = file && file !== sourceFile && typeChecker.getSymbolAtLocation(file);
   if (!module) return [];
   return [{ specifier, resolvedPath: file.fileName, module, namedImports: [] }];

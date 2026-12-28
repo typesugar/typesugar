@@ -249,6 +249,8 @@ export {
 export {
   collectedFrom,
   fileImported,
+  fileRead,
+  hostOf,
   fileNameImported,
   isAlsoGlobal,
   modulesDeclaredIn,
@@ -260,11 +262,13 @@ export { tagParts, type TagParts } from "./member-tag.js";
 export {
   recordFileDependency,
   recordAnswer,
+  recordImport,
   recordProjectRead,
   recordNotCacheable,
   answerNow,
   collectFileDependencies,
   type ExpansionReads,
+  type ResolvedImport,
   type Question,
   type RecordedAnswer,
 } from "./file-dependencies.js";
@@ -319,6 +323,7 @@ export {
 export { createCodePrinter, typeScriptParentheses, withParentheses } from "./code-printer.js";
 export {
   isWrittenChain,
+  moveSourceOfText,
   recordSourceOfText,
   sourceRangeOf,
   writtenImportsOf,
@@ -332,12 +337,16 @@ export {
   fileImportsModule,
 } from "./derive-activation.js";
 export {
+  decoratorCallee,
   decoratorMacro,
   isDeriveName,
+  isMacroCallee,
+  macroCalleeName,
   typesugarDecoratorName,
   deriveMacroAt,
   hasDeriveMacro,
   type DecoratorMacro,
+  type MacroCallee,
 } from "./decorator-macro.js";
 export { isImportUsedByJSDocTag, jsDocTagSpelledNames } from "./jsdoc-tag-imports.js";
 

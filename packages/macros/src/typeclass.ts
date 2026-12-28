@@ -3953,7 +3953,7 @@ function declaringPackageExport(
   const declFile = declaringFiles(symbol)[0];
   const module = declFile && packageNameOfSourceFile(declFile);
   if (!module) return undefined;
-  const root = packageModule(ctx.program, module, ctx.sourceFile, declFile);
+  const root = packageModule(ctx.program, module, ctx.sourceFile);
   if (root) {
     const rootSymbol = ctx.typeChecker.getSymbolAtLocation(root);
     const own = rootSymbol && ctx.typeChecker.tryGetMemberInModuleExports(name, rootSymbol);

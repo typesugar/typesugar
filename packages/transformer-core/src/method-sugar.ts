@@ -18,6 +18,7 @@ import {
   hasMethodInstance,
   instancesForMethod,
   isBuiltinMethodReceiver,
+  isMethodOnlyNow,
   mayHaveMethod,
   methodInstanceReference,
   receiverViews,
@@ -159,9 +160,11 @@ export function tryResolveTypeclassMethod(
     // remove-in 0.7.0: this, with TS9054
     argumentCount: rewrittenArgumentCount(node),
   };
+  // remove-in 0.7.0: this and its calls, with TS9054
+  const isOnlyNow = (): boolean => isMethodOnlyNow(ctx.typeChecker, receiverType, methodName);
   if (existingProp && !ext && !isExtend) {
     // remove-in 0.7.0: this, with TS9054. 0.5 went by `T | undefined`, which has no method.
-    if (activated.length > 0 && ts.isOptionalChain(propAccess)) {
+    if ((activated.length > 0 && ts.isOptionalChain(propAccess)) || isOnlyNow()) {
       reportMethodChange(ctx, { ...asked, at }, undefined);
     }
     return undefined;
@@ -169,7 +172,11 @@ export function tryResolveTypeclassMethod(
   /** An import of an instance offers the method, whatever is activated. */
   const offers = ext?.offers;
 
-  if (activated.length === 0 && !isExtend && !offers) return undefined;
+  if (activated.length === 0 && !isExtend && !offers) {
+    // remove-in 0.7.0: this, with TS9054
+    if (!ext && isOnlyNow()) reportMethodChange(ctx, { ...asked, at }, undefined);
+    return undefined;
+  }
 
   const views = receiverViews(ctx, value, offers);
   const types = views.map((view) => view.type);

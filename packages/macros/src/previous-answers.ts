@@ -31,6 +31,7 @@ import {
   type Way,
 } from "./advice.js";
 import {
+  declaresMethod,
   entriesNamed,
   hasOwnMethod,
   mayHaveMethod,
@@ -381,8 +382,9 @@ export function reportOtherMethod(
     if (now === "error") return;
     const called = then === "own" ? undefined : then.called;
     if (called !== undefined) {
-      // That both have the method is an error too.
-      const isBoth = !!found && !asked.isExtend;
+      // That both have the method is an error too, unless an entry stops the function.
+      const isStopped = hasOwnMethod(ctx.typeChecker, receiver.type, method);
+      const isBoth = !!found && !asked.isExtend && !isStopped;
       if (isBoth || called === named?.called) return;
     }
     const [subject, before] = called
@@ -410,7 +412,7 @@ export function reportOtherMethod(
   const isFixed =
     !asked.isExtend &&
     (now === "own"
-      ? hasOwnMethod(ctx.typeChecker, receiver.type, method)
+      ? declaresMethod(ctx.typeChecker, receiver.type, method)
       : typeof now === "object" && "extension" in now);
   if (isFixed) {
     const name = nameOf(previous);

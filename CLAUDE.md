@@ -218,9 +218,10 @@ everything the derivation reads is written by the user, not by a macro.
 **What else an expansion reads is recorded too** (PEP-075), or a kept result would be used after it
 changed: a file (`ctx.addDependency`), whether a file is there, a folder's list or an environment
 variable (`recordAnswer`), every file of the project (`recordProjectRead`), a package's module that no
-import of the file may lead to (`packageModule`, which finds it and records that), and anything that can't be
-asked again, such as the time (`ctx.doNotCache`). A setting of the typesugar config needs nothing: the
-whole config is in the cache's key.
+import of the file may lead to (`packageModule`, which finds it and records that), where an import that
+the file doesn't have would lead (`recordImport`), and anything that can't be asked again, such as the
+time (`ctx.doNotCache`). A setting of the typesugar config needs nothing: the whole config is in the
+cache's key.
 
 If you add a new resolution/discovery mechanism, or add a new _consumer_ of
 an existing one (see: `findInstanceInScopeByName`, which didn't get the
@@ -299,6 +300,9 @@ Macros matched by bare name, for a stated reason:
 - `isUnknownMacro` and `isMacroStatement` in `contracts/src/prover/effects.ts` ask whether any
   registered macro has the name a call, template or JSDoc tag uses. They only end facts and
   proofs: a function that merely shares a macro's name keeps a check, and never loses one.
+- `isMacro` in `macros/src/rewritten-syntax.ts`, where its caller has no resolver to give, asks whether any
+  registered macro has the name that a call in a method's body uses, or is a member of that name (`config.when`).
+  It only ends an inlining: a method that merely shares the name is called instead of copied.
 
 JSDoc tags matched by bare name, for a stated reason:
 

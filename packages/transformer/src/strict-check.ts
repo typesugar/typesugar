@@ -58,7 +58,11 @@ import type { WrittenTexts } from "./written-texts.js";
 import { enclosingSourceSite, sourceTokenLength } from "./generated-diagnostic-site.js";
 import { deepestNodeAt, isCallee, statementAround, widestNodeAt } from "./tree-places.js";
 import { isUntypedAsWritten } from "./untyped-as-written.js";
-import { adviseOnWrongInstance, withArgumentType } from "./wrong-instance.js";
+import {
+  adviseOnWrongInstance,
+  isAboutWrittenInstance,
+  withArgumentType,
+} from "./wrong-instance.js";
 
 /**
  * Type-check `rootNames` with `expanded` (absolute path → expanded text of
@@ -823,6 +827,7 @@ export function expandedCheckRegions(
     files: new Set([...regions.keys(), ...withMatch, ...withUntyped]),
     reported(d, isGenerated) {
       if (!d.file || d.start === undefined) return undefined;
+      if (derived && isAboutWrittenInstance(d, derived.placeOf)) return undefined;
       const advised = derived && adviseOnWrongInstance(d, isGenerated, checker, derived);
       if (advised) return advised;
       return isBlind(d, derived?.placeOf(d.file, d.start)) ? d : undefined;
