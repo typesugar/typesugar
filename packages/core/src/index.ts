@@ -82,6 +82,7 @@ export * from "./retired-form.js";
 export * from "./retired-decorator.js";
 export * from "./import-fixes.js";
 export * from "./project-source.js";
+export { fileImportsOf, type FileImports } from "./file-imports.js";
 
 // Resolution Scope Tracking
 export {
@@ -247,6 +248,7 @@ export {
   collectedFrom,
   fileImported,
   fileNameImported,
+  isAlsoGlobal,
   modulesDeclaredIn,
 } from "./program-internals.js";
 export { importModeOf, isNode10Resolution } from "./import-mode.js";
@@ -280,6 +282,7 @@ export {
   cloneWithoutComments,
   cloneNodeDeep,
   forEachDescendant,
+  pathsTo,
   jsValueToExpression,
   numberToExpression,
   bigintToExpression,
@@ -301,6 +304,7 @@ export {
   tagsOfEarlierComments,
   deriveTagNames,
   parseDeriveList,
+  argumentType,
   type JsValueContext,
 } from "./ast-utils.js";
 export { createCodePrinter, typeScriptParentheses, withParentheses } from "./code-printer.js";
@@ -412,9 +416,13 @@ export {
   rewrittenArgumentCount,
   type TypeArguments,
 } from "./extension-receiver.js";
+export { filesOfImport } from "./import-steps.js";
 export {
   packageNameOfFile,
+  packageFolderOfFile,
   packageOfSpecifier,
+  isFileOfPackage,
+  isInNodeModules,
   clearPackageIdentityCache,
   declaredExportOf,
 } from "./package-identity.js";

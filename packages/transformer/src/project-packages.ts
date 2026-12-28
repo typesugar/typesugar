@@ -10,6 +10,7 @@ export type PackageJson = {
   dependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;
   scripts?: Record<string, string>;
+  typesugar?: { macros?: string };
 };
 
 export function readPackageJson(dir: string): PackageJson | undefined {

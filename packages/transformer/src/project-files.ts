@@ -20,7 +20,7 @@ import {
   type LeadsTo,
   type ProjectState,
 } from "./result-record.js";
-import { declaresForOthers } from "./module-graph.js";
+import { declaresForOthers } from "@typesugar/core";
 
 /** What one file says, apart from its code. Plain data: it is stored as JSON. */
 export interface FileFacts {
