@@ -405,3 +405,21 @@ function fieldsOf(t: ts.Type): ReadonlyMap<ts.__String, ts.Symbol> | undefined {
 export function isFunctionType(t: ts.Type): boolean {
   return t.getCallSignatures().length > 0 || t.getConstructSignatures().length > 0;
 }
+
+/** A literal, or an object of them (`{ readonly Person: true }`): its values are all alike. */
+export function hasOneValue(checker: ts.TypeChecker, type: ts.Type, depth = 0): boolean {
+  if (type.flags & ts.TypeFlags.Unit) return true;
+  const fields = type.getProperties();
+  return (
+    depth < 3 &&
+    (type.flags & (ts.TypeFlags.Object | ts.TypeFlags.Intersection)) !== 0 &&
+    fields.length > 0 &&
+    !isFunctionType(type) &&
+    checker.getIndexInfosOfType(type).length === 0 &&
+    fields.every(
+      (f) =>
+        !(f.flags & ts.SymbolFlags.Optional) &&
+        hasOneValue(checker, checker.getTypeOfSymbol(f), depth + 1)
+    )
+  );
+}

@@ -388,7 +388,7 @@ export const text = summon<Debug<T>>().debug(t);`)
 /** @impl */ const times: Semigroup<number> = { combine: (a, b) => a * b };
 /** @impl */ const product: Monoid<number> = { empty: () => 1, combine: (a, b) => a * b };
 /** @impl */ const firstOnly: Semigroup<string[]> = { combine: (a) => a };
-/** @impl */ const isShort: TypeGuard<string> = { is: (v) => typeof v === "string" && v.length < 3 };
+/** @impl */ const isShort: TypeGuard<string> = { is: (v): v is string => typeof v === "string" && v.length < 3 };
 /** @derive(Default) */ interface D { n: number; list: number[]; more?: number }
 /** @derive(Semigroup) */ interface S { n: number; tags: string[]; more?: number }
 /** @derive(Monoid) */ interface M { n: number; s: string }

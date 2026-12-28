@@ -210,7 +210,7 @@ interface ApiResponse {
   success: boolean;
 }
 
-const isApiResponse = (value: unknown): boolean => ApiResponse.TypeGuard.is(value);
+const isApiResponse = (value: unknown): value is ApiResponse => ApiResponse.TypeGuard.is(value);
 
 assert(isApiResponse({ status: 200, message: "OK", success: true }) === true);
 assert(isApiResponse({ status: "200", message: "OK", success: true }) === false);
@@ -285,7 +285,7 @@ assert(Product.TypeGuard.is({ sku: 123, name: "bad", price: "free" }) === false)
 //   @derive(Hash)      → Point.Hash.hash(value): number
 //   @derive(Default)   → Point.Default.default(): Point
 //   @derive(Json)      → Point.Json.toJson(value) / Point.Json.fromJson(parsed)
-//   @derive(TypeGuard) → Point.TypeGuard.is(value): boolean
+//   @derive(TypeGuard) → Point.TypeGuard.is(value): value is Point
 //
 // Method syntax (p.equals(q), p.clone(), ...) is opt-in per file through the
 // @typesugar/std/syntax/* activation imports.

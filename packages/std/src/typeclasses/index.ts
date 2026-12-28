@@ -1413,7 +1413,7 @@ export interface Default<A> {
  * @typeclass
  */
 export interface TypeGuard<A> {
-  is(value: unknown): boolean;
+  is(value: unknown): value is A;
 }
 
 /**

@@ -11,5 +11,12 @@ export default defineConfig({
   dts: true,
   sourcemap: true,
   clean: true,
-  external: ["typescript", "@typesugar/core", "@typesugar/fp", "@typesugar/typeclass"],
+  external: [
+    "typescript",
+    "@typesugar/core",
+    "@typesugar/fp",
+    "@typesugar/macros",
+    "@typesugar/macros/runtime",
+    "@typesugar/typeclass",
+  ],
 });
