@@ -64,7 +64,6 @@ import {
   isDerivedValueName,
 } from "./derived-values.js";
 import {
-  chainBinary,
   isPrimitiveByFlags,
   PRIMITIVE_RESULT_OPERATORS,
   isDerivedFor,
@@ -4001,7 +4000,7 @@ function containsRewritten(
   hooks: OperatorChainHooks
 ): boolean {
   if (
-    ts.isBinaryExpression(node) &&
+    (ts.isBinaryExpression(node) || ts.isPrefixUnaryExpression(node)) &&
     operatorRewriteResult(ctx, node, activated, hooks) !== undefined
   ) {
     return true;

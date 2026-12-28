@@ -67,6 +67,18 @@ files that already activate the typeclass or declare it, or in
 `Object.is(a, b)` instead: it is a call, so it is never rewritten, in a file that
 activates Eq or one that doesn't.
 
+<!-- remove-in 1.0.0: the next two paragraphs and the code between them, with TS9805 -->
+
+An operator uses an instance of its own typeclass only. `Ord` extends `Eq`, but a type that has
+just an `Ord` keeps JavaScript's `===`, with a warning ([TS9805](/errors/TS9805)):
+
+```
+warning [TS9805] This === compares references: no instance for `Eq<Version>` in scope
+  = help: `ordVersion` is an `Ord<Version>`, which extends `Eq<Version>`. To use it here, declare: /** @impl */ const eqVersion: Eq<Version> = ordVersion;
+```
+
+Declare that instance, or derive an `Eq` if `===` should compare all fields.
+
 Typeclasses define methods with `@op` JSDoc tags, which the transformer uses to dispatch operators:
 
 ```typescript
@@ -303,6 +315,18 @@ interface VecOps<A> {
 Prefix `-`, `+`, `!` and `~` can be dispatched. `++`/`--` never are, and a unary
 operator on a primitive (`-n` for a `number`) stays plain JavaScript.
 
+The operand can be another operator's result, and the result another's operand: `-(v + w)` is
+`vecOps.negate(vecOps.add(v, w))`, and `-v + w` is `vecOps.add(vecOps.negate(v), w)`.
+Where a unary operator's result is used as a number, `const n: number = -v`, only
+`typesugar check --strict` reports it.
+
+::: warning `NaN` without a message
+The operand has to be a value of the type, an operator's result, or a `const` bound to one.
+Any other expression whose value comes from a unary operator stays JavaScript's, and gives
+`NaN`: `-q` after `let q = -a`, `-f()` for `const f = () => -a`, `-(cond ? -a : a)` and `-(-a)!`.
+Give the result its type first: `const q: Vec2 = -a;`, then `-q`.
+:::
+
 ## Comparison with @derive
 
 `@op` and `@derive(Eq, Ord)` serve different purposes:
@@ -362,8 +386,6 @@ No runtime overhead.
 ### Values Without a Type Yet
 
 An operator needs the types of its operands before the macros run. What you make from a derived constructor, as in `Point(1) + Point(2)`, has none then: see [Values Made from a Derived One](./derive.md#values-made-from-a-derived-one).
-
-Nor does a unary operator know the type that another operator gives: `-(a + b)` stays as written, is `NaN`, and isn't reported. Write `const sum: Vec2 = a + b;`, then `-sum`.
 
 ## Best Practices
 

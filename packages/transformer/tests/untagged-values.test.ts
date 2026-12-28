@@ -177,7 +177,7 @@ export declare const eqPart: Eq<Part>;`
         = note:   2. auto-derive via Generic: Eq<Part> — FAILED — see child attempts
         = note:     generic-meta: GenericMeta for Part: { id: number } — FAILED — \`run\` can hold a function
         = note: eqPart ("old-library") is an Eq<Part>, but has no @impl tag, so nothing uses it by itself
-        = help: Declare it here: /** @impl */ const myEqPart: Eq<Part> = eqPart;",
+        = help: Declare it here: /** @impl */ const myEqPart: Eq<Part> = eqPart; (first import { eqPart } from "old-library")",
       ]
     `);
   });

@@ -708,16 +708,15 @@ export const is = [p.combine(p), extend(p).combine(p), monoidP.combine(p, p)];`;
     expect(shows({ "main.ts": main })).toEqual([{ a: 2 }, { a: 2 }, { a: 0 }]);
   });
 
-  it("the numbers of std: three typeclasses that extend nothing have a combine, and three a div", () => {
+  it("the numbers of std: a Group is a Monoid is a Semigroup, but three others have a div", () => {
     const main = (imports: string): string =>
       `${HEAD}${imports}\nexport const is = [\n  extend(5).combine(3),\n  extend(7).div(2),\n];`;
     const errors = said({ "main.ts": main('import "@typesugar/std";') });
-    expect(errors).toHaveLength(2);
-    expect(errors[0]).toContain("Ambiguous method 'combine' for type 'number'");
-    expect(errors[0]).toContain("semigroupNumber.combine(...) or monoidNumber.combine(...)");
-    expect(errors[1]).toContain("numericNumber.div(...) or integralNumber.div(...)");
-    const named = `import { fractionalNumber, semigroupNumber } from "@typesugar/std";
-void [fractionalNumber, semigroupNumber];`;
+    expect(errors).toEqual([
+      expect.stringContaining("numericNumber.div(...) or integralNumber.div(...)"),
+    ]);
+    const named = `import { fractionalNumber } from "@typesugar/std";
+void fractionalNumber;`;
     const { code } = transformAll({ "main.ts": main(named) });
     expect(run(code, "main.ts", PACKAGES).is).toEqual([8, 3.5]);
     // `typesugar` exports the Semigroup and the Monoid, not the Group, and none that has a div.

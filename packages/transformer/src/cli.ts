@@ -38,7 +38,7 @@ import { listingFoldersAgain } from "./watched-folders.js";
 import { bindGeneratedNames } from "./bind-names.js";
 import { keepMacroReferencedImports, type ReferencedImports } from "./keep-imports.js";
 import { bareWriteTargets } from "./write-targets.js";
-import { captureMacroReferencedImports, withoutUsedByMacros } from "./unused-import-diagnostics.js";
+import { captureUsedByMacros, withoutUsedByMacros } from "./unused-import-diagnostics.js";
 import { filesWithDerivedValues } from "./derived-files.js";
 import { CrossFileEmitter } from "./cross-file-emit.js";
 import {
@@ -567,7 +567,7 @@ function expandLinkedSources(
   options: ExpandedTextOptions
 ): void {
   const include = (file: ts.SourceFile): boolean => isLinkedSource(program, file);
-  const after = [captureMacroReferencedImports(program, macroReferenced)];
+  const after = [captureUsedByMacros(program, macroReferenced)];
   const expanded = expandProgramSources(program, transformerFactory, {
     ...options,
     include,
@@ -944,7 +944,7 @@ function build(options: CliOptions): void {
       options.emitExpanded !== undefined ||
       diagnosticSetsFile !== undefined ||
       needsExpansion(suppressed, derivedFiles(), program);
-    const after = [captureMacroReferencedImports(program, macroReferenced)];
+    const after = [captureUsedByMacros(program, macroReferenced)];
     const javaScript = !noEmit && !declarationOnly;
     const expansion = { print, after, javaScript, ...textFor };
     for (const [f, file] of expandProgramSources(program, transformerFactory, expansion)) {
@@ -960,7 +960,7 @@ function build(options: CliOptions): void {
       before: [
         transformerFactory,
         captureExpandedSource(program, expandedSources, textFor),
-        captureMacroReferencedImports(program, macroReferenced),
+        captureUsedByMacros(program, macroReferenced),
         bareWriteTargets(),
         keepMacroReferencedImports(program),
         bindGeneratedNames(program),
@@ -1707,7 +1707,7 @@ function watch(options: CliOptions): void {
           forgetExpansion,
           ...crossFileEmitter.around(transformerFactory),
           captureExpandedSource(program, expandedSources),
-          captureMacroReferencedImports(program, macroReferenced),
+          captureUsedByMacros(program, macroReferenced),
           bareWriteTargets(),
           keepMacroReferencedImports(program),
           bindGeneratedNames(program),

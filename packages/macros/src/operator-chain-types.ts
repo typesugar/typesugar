@@ -66,17 +66,21 @@ export const PRIMITIVE_RESULT_OPERATORS: ReadonlySet<ts.SyntaxKind> = new Set<ts
   ts.SyntaxKind.InstanceOfKeyword,
 ]);
 
+/** An operator that a typeclass can have: `a + b`, `-a`. */
+export type OperatorExpression = ts.BinaryExpression | ts.PrefixUnaryExpression;
+
 /** `e` without parentheses, when it is an operator expression TypeScript types as a primitive. */
-export function chainBinary(e: ts.Expression): ts.BinaryExpression | undefined {
+export function chainOperator(e: ts.Expression): OperatorExpression | undefined {
   while (ts.isParenthesizedExpression(e)) e = e.expression;
-  return ts.isBinaryExpression(e) && PRIMITIVE_RESULT_OPERATORS.has(e.operatorToken.kind)
-    ? e
-    : undefined;
+  const isOne = ts.isBinaryExpression(e)
+    ? PRIMITIVE_RESULT_OPERATORS.has(e.operatorToken.kind)
+    : ts.isPrefixUnaryExpression(e) && !!getPrefixUnaryOperatorString(e.operator);
+  return isOne ? (e as OperatorExpression) : undefined;
 }
 
-/** `e` (parentheses aside) is a binary expression whose TypeScript type is primitive or any. */
-export function isPrimitiveTypedBinary(e: ts.Expression): boolean {
-  return chainBinary(e) !== undefined;
+/** `e` (parentheses aside) is an operator expression whose TypeScript type is primitive or any. */
+export function isPrimitiveTypedOperator(e: ts.Expression): boolean {
+  return chainOperator(e) !== undefined;
 }
 
 export function isNullOrUndefinedExpr(node: ts.Expression): boolean {
@@ -158,9 +162,9 @@ export function rewrittenChainType(
   hooks: OperatorChainHooks
 ): ts.Type | undefined {
   const cache = cacheFor(ctx.typeChecker);
-  const stack: Array<{ node: ts.BinaryExpression; expanded: boolean }> = [];
+  const stack: Array<{ node: OperatorExpression; expanded: boolean }> = [];
   const push = (e: ts.Expression) => {
-    const b = chainBinary(e);
+    const b = chainOperator(e);
     if (b && !cache.has(b)) stack.push({ node: b, expanded: false });
   };
   push(expr);
@@ -168,14 +172,14 @@ export function rewrittenChainType(
     const top = stack[stack.length - 1];
     if (!top.expanded) {
       top.expanded = true;
-      push(top.node.right);
-      push(top.node.left);
+      if (ts.isBinaryExpression(top.node)) push(top.node.right);
+      push(firstOperandOf(top.node));
       continue;
     }
     stack.pop();
     if (cache.has(top.node)) continue;
-    const left = chainOperandType(ctx, top.node.left, activated, hooks);
-    cache.set(top.node, left ? chainStepType(ctx, top.node, left, activated, hooks) : null);
+    const first = chainOperandType(ctx, firstOperandOf(top.node), activated, hooks);
+    cache.set(top.node, first ? chainStepType(ctx, top.node, first, activated, hooks) : null);
   }
   return chainOperandType(ctx, expr, activated, hooks) ?? undefined;
 }
@@ -194,7 +198,7 @@ export function rewrittenOperandType(
   hooks: OperatorChainHooks
 ): ts.Type | undefined {
   if (activated.size === 0) return undefined;
-  if (chainBinary(expr)) return rewrittenChainType(ctx, expr, activated, hooks);
+  if (chainOperator(expr)) return rewrittenChainType(ctx, expr, activated, hooks);
   const init = rewrittenConstInitializer(ctx, expr);
   return init ? rewrittenChainType(ctx, init, activated, hooks) : undefined;
 }
@@ -211,7 +215,7 @@ function rewrittenConstInitializer(
   let e = expr;
   for (let depth = 0; depth < 8; depth++) {
     while (ts.isParenthesizedExpression(e)) e = e.expression;
-    if (chainBinary(e)) return e;
+    if (chainOperator(e)) return e;
     if (!ts.isIdentifier(e) || isSyntheticNode(e)) return undefined;
     // `{ total }` reads the variable: the name's own symbol is the property's.
     const sym = ts.isShorthandPropertyAssignment(e.parent)
@@ -234,6 +238,11 @@ function rewrittenConstInitializer(
   return undefined;
 }
 
+/** The operand that an operator dispatches on. */
+function firstOperandOf(node: OperatorExpression): ts.Expression {
+  return ts.isBinaryExpression(node) ? node.left : node.operand;
+}
+
 /** An operand's type in a chain: computed (and cached) for an operator, else {@link chainLeafType}. */
 function chainOperandType(
   ctx: AskingContext,
@@ -241,7 +250,7 @@ function chainOperandType(
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks
 ): ts.Type | null {
-  const b = chainBinary(e);
+  const b = chainOperator(e);
   if (b) return cacheFor(ctx.typeChecker).get(b) ?? null;
   while (ts.isParenthesizedExpression(e)) e = e.expression;
   return chainLeafType(ctx, e, activated, hooks);
@@ -275,15 +284,17 @@ function chainLeafType(
   }
 }
 
-/** `node`'s type once rewritten, given its left operand's type `left`; null if it isn't rewritten to one. */
+/** `node`'s type once rewritten, given its first operand's type; null if it isn't rewritten to one. */
 function chainStepType(
   ctx: AskingContext,
-  node: ts.BinaryExpression,
-  left: ts.Type,
+  node: OperatorExpression,
+  first: ts.Type,
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks
 ): ts.Type | null {
-  const step = operatorRewriteStep(ctx, node, left, activated, hooks);
+  const step = ts.isBinaryExpression(node)
+    ? operatorRewriteStep(ctx, node, first, activated, hooks)
+    : unaryRewriteStep(ctx, node, first, activated, hooks);
   return step?.resultIsSelf ? step.dispatchType : null;
 }
 
@@ -487,7 +498,7 @@ function operatorRewriteStep(
     if (found.rightOperandIsSelf) {
       // An operator operand: already typed inside rewrittenChainType's
       // post-order walk (a cache hit, no recursion), computed here otherwise.
-      const r = isPrimitiveTypedBinary(node.right)
+      const r = isPrimitiveTypedOperator(node.right)
         ? (rewrittenChainType(ctx, node.right, activated, hooks) ?? undefined)
         : rightType();
       if (!r || !ctx.typeChecker.isTypeAssignableTo(r, forType ?? dispatchType)) return undefined;
@@ -511,17 +522,17 @@ function operatorRewriteStep(
 /** What {@link operatorRewriteStep} decided: the method and instance the operator is rewritten to. */
 interface OperatorRewriteStep {
   resultIsSelf: boolean;
-  /** The type the instance was found for (the left operand's, or a declared type). */
+  /** The type the instance was found for (the first operand's, or a declared type). */
   dispatchType: ts.Type;
   method: string;
   resolved: ResolvedInstance;
 }
 
 /**
- * Is the binary expression `node` rewritten by the typeclass-operator
+ * Is the operator expression `node` rewritten by the typeclass-operator
  * rewrite? For the diagnostic filter, which must suppress TypeScript's
  * operand errors (TS2362/TS2363/TS2365) exactly where the operator goes away.
- * Mirrors `tryRewriteTypeclassOperator`'s decision: both operands typed as
+ * Mirrors the decision of `tryRewriteTypeclassUnaryOperator`, or `tryRewriteTypeclassOperator`'s: both operands typed as
  * rewritten (a chain, a const bound to a rewritten operator), the operand
  * types' nullability removed, a non-primitive left type, one instance from
  * scope (trying the operands' declared types for a narrowed operand, as the
@@ -531,11 +542,11 @@ interface OperatorRewriteStep {
  */
 export function operatorRewriteResult(
   ctx: AskingContext,
-  node: ts.BinaryExpression,
+  node: OperatorExpression,
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks
 ): ts.Type | true | undefined {
-  const step = binaryOperatorStep(ctx, node, activated, hooks);
+  const step = operatorStep(ctx, node, activated, hooks);
   if (!step) return undefined;
   return step.resultIsSelf ? step.dispatchType : true;
 }
@@ -555,7 +566,7 @@ export function operatorRewriteResult(
  */
 export function dictionaryOperatorDispatch(
   ctx: AskingContext,
-  node: ts.BinaryExpression | ts.PrefixUnaryExpression,
+  node: OperatorExpression,
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks
 ): { binding: string; method: string; nullable: boolean } | undefined {
@@ -567,9 +578,9 @@ export function dictionaryOperatorDispatch(
     try {
       const checker = ctx.typeChecker;
       nullable =
-        (!isPrimitiveTypedBinary(node.left) &&
+        (!isPrimitiveTypedOperator(node.left) &&
           admitsNullish(checker.getTypeAtLocation(node.left))) ||
-        (!isPrimitiveTypedBinary(node.right) &&
+        (!isPrimitiveTypedOperator(node.right) &&
           admitsNullish(checker.getTypeAtLocation(node.right)));
     } catch (error) {
       hooks.warn(node, `typesugar could not resolve the operand types of an operator (${error}).`);
@@ -591,14 +602,12 @@ export function dictionaryOperatorDispatch(
  */
 export function operatorRewriteKind(
   ctx: AskingContext,
-  node: ts.BinaryExpression | ts.PrefixUnaryExpression,
+  node: OperatorExpression,
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks
 ): "dictionary" | "instance" | undefined {
   if (activated.size === 0 || isSyntheticNode(node) || hooks.optedOut(node)) return undefined;
-  const step = ts.isBinaryExpression(node)
-    ? binaryOperatorStep(ctx, node, activated, hooks)
-    : unaryOperatorStep(ctx, node, activated, hooks);
+  const step = operatorStep(ctx, node, activated, hooks);
   return step && (step.resolved.binding ? "dictionary" : "instance");
 }
 
@@ -617,7 +626,7 @@ export interface TypeclassOperator {
  */
 export function operandsOfTypeclass(
   ctx: AskingContext,
-  node: ts.BinaryExpression | ts.PrefixUnaryExpression,
+  node: OperatorExpression,
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks
 ): TypeclassOperator | undefined {
@@ -635,7 +644,7 @@ export function operandsOfTypeclass(
   try {
     const first = isBinary
       ? leftOperandType(ctx, node, activated, hooks)
-      : checker.getTypeAtLocation(node.operand);
+      : unaryOperandType(ctx, node, activated, hooks);
     if (!first || isPrimitiveByFlags(first)) return undefined;
     const second = isBinary ? rightOperandType(ctx, node, activated, hooks) : undefined;
     const types = [
@@ -647,9 +656,7 @@ export function operandsOfTypeclass(
     );
     const isDerived = (type: ts.Type) => isDerivedFor(ctx, type, candidates, failed);
     if (!hasInstance && !types.some(isDerived)) return undefined;
-    const step = isBinary
-      ? binaryOperatorStep(ctx, node, activated, hooks)
-      : unaryOperatorStep(ctx, node, activated, hooks);
+    const step = operatorStep(ctx, node, activated, hooks);
     return { operands: second ? [first, second] : [first], isCall: step !== undefined };
   } catch (error) {
     failed(error);
@@ -672,30 +679,69 @@ export function isDerivedFor(
   );
 }
 
+/** What `node` is rewritten to, if it is: as the rewrite decides, without its diagnostics. */
+function operatorStep(
+  ctx: AskingContext,
+  node: OperatorExpression,
+  activated: TypeclassRefSet,
+  hooks: OperatorChainHooks
+): OperatorRewriteStep | undefined {
+  return ts.isBinaryExpression(node)
+    ? binaryOperatorStep(ctx, node, activated, hooks)
+    : unaryOperatorStep(ctx, node, activated, hooks);
+}
+
 /** {@link binaryOperatorStep} for `-v`: as `tryRewriteTypeclassUnaryOperator` decides. */
 function unaryOperatorStep(
   ctx: AskingContext,
   node: ts.PrefixUnaryExpression,
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks
-): Pick<OperatorRewriteStep, "method" | "resolved"> | undefined {
-  const op = getPrefixUnaryOperatorString(node.operator);
-  if (!op || isSyntheticNode(node.operand) || isNullOrUndefinedExpr(node.operand)) {
+): OperatorRewriteStep | undefined {
+  if (activated.size === 0) return undefined;
+  try {
+    const operand = unaryOperandType(ctx, node, activated, hooks);
+    return operand && unaryRewriteStep(ctx, node, operand, activated, hooks);
+  } catch (error) {
+    hooks.warn(node, `typesugar could not resolve the operand type of an operator (${error}).`);
     return undefined;
   }
-  const candidates = getOperatorCandidates(ctx.program, activated, op, "unary");
-  if (candidates.length === 0) return undefined;
+}
+
+/** The type that `-v` dispatches on, if it can: the operand's, as rewritten. */
+export function unaryOperandType(
+  ctx: AskingContext,
+  { operand }: ts.PrefixUnaryExpression,
+  activated: TypeclassRefSet,
+  hooks: OperatorChainHooks
+): ts.Type | undefined {
+  if (isSyntheticNode(operand) || isNullOrUndefinedExpr(operand)) return undefined;
+  const type =
+    rewrittenOperandType(ctx, operand, activated, hooks) ??
+    (isPrimitiveTypedOperator(operand) ? undefined : ctx.typeChecker.getTypeAtLocation(operand));
+  return type && !isPrimitiveByFlags(type) ? type : undefined;
+}
+
+/** {@link operatorRewriteStep} for `-v`, with an operand of the type `operand`. */
+function unaryRewriteStep(
+  ctx: AskingContext,
+  node: ts.PrefixUnaryExpression,
+  operand: ts.Type,
+  activated: TypeclassRefSet,
+  hooks: OperatorChainHooks
+): OperatorRewriteStep | undefined {
+  if (isSyntheticNode(node) || hooks.optedOut(node)) return undefined;
+  const op = getPrefixUnaryOperatorString(node.operator);
+  if (!op) return undefined;
   try {
-    const t = ctx.typeChecker.getTypeAtLocation(node.operand);
-    if ((t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) !== 0) return undefined;
-    if (isPrimitiveByFlags(t)) return undefined;
-    let found: Pick<OperatorRewriteStep, "method" | "resolved"> | undefined;
-    for (const candidate of candidates) {
-      const r = resolveOperatorInstance(ctx, candidate.typeclass, t, node);
-      if (!r) continue;
+    let found: OperatorRewriteStep | undefined;
+    for (const candidate of getOperatorCandidates(ctx.program, activated, op, "unary")) {
+      const resolved = resolveOperatorInstance(ctx, candidate.typeclass, operand, node);
+      if (!resolved) continue;
       // Ambiguous, or two typeclasses apply: the rewrite reports it and stays native.
-      if (r.kind === "ambiguous" || found) return undefined;
-      found = { method: candidate.method, resolved: r };
+      if (resolved.kind === "ambiguous" || found) return undefined;
+      const { method, resultIsSelf } = candidate;
+      found = { method, resultIsSelf, dispatchType: operand, resolved };
     }
     return found;
   } catch (error) {
@@ -705,7 +751,7 @@ function unaryOperatorStep(
 }
 
 /** Prefix-unary operator tokens `@op` can map (the rewrite's own list). */
-function getPrefixUnaryOperatorString(kind: ts.SyntaxKind): string | undefined {
+export function getPrefixUnaryOperatorString(kind: ts.SyntaxKind): string | undefined {
   switch (kind) {
     case ts.SyntaxKind.MinusToken:
       return "-";
@@ -745,7 +791,7 @@ function leftOperandType(
   try {
     left =
       rewrittenOperandType(ctx, node.left, activated, hooks) ??
-      (isPrimitiveTypedBinary(node.left) ? undefined : checker.getTypeAtLocation(node.left));
+      (isPrimitiveTypedOperator(node.left) ? undefined : checker.getTypeAtLocation(node.left));
     if (!left || (left.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) !== 0) {
       return undefined;
     }

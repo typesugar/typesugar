@@ -82,11 +82,13 @@ export {
   dictionaryOperatorDispatch,
   declaredDispatchTypes,
   declaredOperandType,
-  isPrimitiveTypedBinary,
+  isPrimitiveTypedOperator,
+  getPrefixUnaryOperatorString,
+  unaryOperandType,
   isPrimitiveByFlags,
   admitsNullish,
   isNullOrUndefinedExpr,
-  chainBinary,
+  chainOperator,
   PRIMITIVE_RESULT_OPERATORS,
   type OperatorChainHooks,
 } from "./operator-chain-types.js";
@@ -306,6 +308,7 @@ export {
   type DoNotationMeta,
   type ScannerCheckerFailure,
 } from "./instance-scanner.js";
+export { reportOnlyExtending, type OperatorUse } from "./instance-messages.js";
 export { isTypeDeclaration } from "./type-declarations.js";
 export { tagAgreement, type TagAgreement } from "./tag-agreement.js";
 export {

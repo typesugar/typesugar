@@ -359,7 +359,9 @@ summon<Semigroup<Stats>>().combine(new Stats(1, 10), new Stats(2, 20)); // { cou
 
 ### Monoid — Semigroup with Identity
 
-Extends Semigroup with an `empty` value. `@derive(Monoid)` also gives the type a `Semigroup` instance.
+<!-- remove-in 1.0.0: all but the first sentence of the next paragraph, with TS9805 -->
+
+Extends Semigroup with an `empty` value. `@derive(Monoid)` doesn't give the type a `Semigroup` instance: derive both where you need both, `@derive(Semigroup, Monoid)`. The same holds for `Ord`, which extends `Eq`.
 
 ```typescript
 /** @derive(Monoid) */

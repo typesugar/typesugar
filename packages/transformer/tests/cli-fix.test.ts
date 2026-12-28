@@ -1409,7 +1409,11 @@ match 7
     const { document } = await cliJson(dir, "check");
     expect(document.diagnostics.map((d) => [d.code, d.help, d.fixes])).toEqual([
       ["TS9001", "Tag the one to use: write /** @impl */ above it", []],
-      ["TS9001", "Declare it here: /** @impl */ const myEqTick: Eq<Tick> = eqTick;", []],
+      [
+        "TS9001",
+        `Declare it here: /** @impl */ const myEqTick: Eq<Tick> = eqTick; (first import { eqTick } from "clock")`,
+        [],
+      ],
     ]);
   });
 

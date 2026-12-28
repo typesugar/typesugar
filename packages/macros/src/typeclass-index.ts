@@ -30,7 +30,7 @@ import {
   type TypeclassRef,
   mentions,
 } from "@typesugar/core";
-import { typeclassRefOf, type TypeclassArg } from "./typeclass-identity.js";
+import { extendedTypeclasses, typeclassRefOf, type TypeclassArg } from "./typeclass-identity.js";
 import {
   extractOpsFromJSDoc,
   getStandardTypeclassOpInfos,
@@ -71,6 +71,8 @@ export interface TypeclassOpInfo {
    * return type node (the parameter as written there, like `mixedOperandOps`).
    */
   selfResultOps?: Set<string>;
+  /** The same for prefix-unary operators (`negate(a: A): A`). */
+  selfResultUnaryOps?: Set<string>;
   /** All method names declared by the typeclass interface. */
   methodNames: Set<string>;
   /**
@@ -126,6 +128,7 @@ function readTypeclassInterface(
   const unaryOpToMethod = new Map<string, string>();
   const mixedOperandOps = new Set<string>();
   const selfResultOps = new Set<string>();
+  const selfResultUnaryOps = new Set<string>();
   const methodNames = new Set<string>();
   const typeParamName = iface.typeParameters?.[0]?.name.text;
   /** `t` is the type parameter itself, as written (`A`, no type arguments). */
@@ -147,18 +150,21 @@ function readTypeclassInterface(
     const ops = extractOpsFromJSDoc(member);
     if (ops.length === 0) continue;
     const params = memberParameters(member);
-    if (params && params.length === 1) {
-      // `/** @op - */ negate(a: A): A` -- the prefix-unary form `-a`.
-      for (const op of ops) unaryOpToMethod.set(op, methodName);
-      continue;
-    }
-    const rightIsSelf = isSelf(params?.[1]?.type);
     const resultType = ts.isMethodSignature(member)
       ? member.type
       : ts.isPropertySignature(member) && member.type && ts.isFunctionTypeNode(member.type)
         ? member.type.type
         : undefined;
     const resultIsSelf = isSelf(resultType);
+    if (params && params.length === 1) {
+      // `/** @op - */ negate(a: A): A` -- the prefix-unary form `-a`.
+      for (const op of ops) {
+        unaryOpToMethod.set(op, methodName);
+        if (resultIsSelf) selfResultUnaryOps.add(op);
+      }
+      continue;
+    }
+    const rightIsSelf = isSelf(params?.[1]?.type);
     for (const op of ops) {
       opToMethod.set(op, methodName);
       if (params && params.length >= 2 && !rightIsSelf) mixedOperandOps.add(op);
@@ -175,6 +181,7 @@ function readTypeclassInterface(
     unaryOpToMethod,
     mixedOperandOps,
     selfResultOps,
+    selfResultUnaryOps,
     methodNames,
     def,
     // Direct Kind<F, ...> usage only; buildIndex's finalize pass folds in
@@ -501,13 +508,17 @@ export function getOperatorCandidates(
   for (const tc of activatedTypeclasses) {
     const info = lookup(index, tc);
     if (!info) continue;
-    const method = arity === "unary" ? info.unaryOpToMethod?.get(op) : info.opToMethod.get(op);
+    const [methods, selfResults] =
+      arity === "unary"
+        ? [info.unaryOpToMethod, info.selfResultUnaryOps]
+        : [info.opToMethod, info.selfResultOps];
+    const method = methods?.get(op);
     if (method) {
       candidates.push({
         typeclass: typeclassRefOf(tc),
         method,
         rightOperandIsSelf: arity === "binary" && !info.mixedOperandOps?.has(op),
-        resultIsSelf: arity === "binary" && !!info.selfResultOps?.has(op),
+        resultIsSelf: !!selfResults?.has(op),
       });
     }
   }
@@ -577,6 +588,30 @@ export function getTypeclassesDeclaringMethod(
   return allEntries(buildIndex(program))
     .filter((info) => info.methodNames.has(methodName))
     .map((info) => ({ typeclass: info.ref, method: methodName }));
+}
+
+// remove-in 1.0.0: this, with TS9805
+/**
+ * The typeclasses of the program that extend `typeclass`, directly or not, where each is applied
+ * to one type: of two, one type of a use doesn't say what the other is. By the `extends` clauses of
+ * the declarations.
+ */
+export function getTypeclassesExtending(
+  program: ts.Program,
+  typeclass: TypeclassRef
+): readonly TypeclassRef[] {
+  const { checker, bySymbol } = buildIndex(program);
+  const isForOneType = (symbol: ts.Symbol): boolean => {
+    const type = checker.getDeclaredTypeOfSymbol(symbol);
+    return type.isClassOrInterface() && type.typeParameters?.length === 1;
+  };
+  if (!typeclass.symbol || !isForOneType(typeclass.symbol)) return [];
+  return [...bySymbol.values()].flatMap(({ ref }) =>
+    isForOneType(ref.symbol!) &&
+    extendedTypeclasses(checker, ref).some((base) => sameTypeclassRef(base, typeclass))
+      ? [ref]
+      : []
+  );
 }
 
 /**

@@ -58,6 +58,7 @@ import {
   listed,
   oldPackageOf,
   placeOf,
+  type OperatorUse,
 } from "./instance-messages.js";
 import {
   baseTypeName,
@@ -607,27 +608,12 @@ function report(
     .emit();
 }
 
-/** An operator, which looks an instance up as 0.5 did, tags aside. */
-interface OtherUse {
-  /** What is written: `===`. */
-  readonly text: string;
-  readonly candidates: readonly { readonly typeclass: TypeclassRef }[];
-  /** The types to look for, in turn. */
-  readonly types: readonly ts.Type[];
-  /** What happens without an instance, if it isn't an error: `compares references`. */
-  readonly native?: string;
-  /** How to say that this is meant. */
-  readonly keep?: string;
-  /** Could 0.5 use this instance? */
-  readonly fits?: (candidate: number, instance: ResolvedInstance) => boolean;
-}
-
 /** TS9054 for an operator at `node` that gets another instance than it did, or none. */
 export function reportOtherUse(
   ctx: MacroContext,
   at: ts.Node,
   node: ts.Expression,
-  asked: OtherUse
+  asked: OperatorUse
 ): void {
   const { text, candidates, types, native = "has no instance", keep } = asked;
   const isAsked = (tc: TypeclassRef): boolean =>
@@ -664,7 +650,7 @@ export function reportOtherUse(
 function usedBy(
   ctx: MacroContext,
   node: ts.Expression,
-  { candidates, types, fits }: OtherUse
+  { candidates, types, fits }: OperatorUse
 ):
   | {
       readonly typeclass: TypeclassRef;
@@ -686,7 +672,7 @@ function usedBy(
   // Two typeclasses with an instance, or two instances: 0.5 refused that.
   const [first, ...others] = before;
   if (!first || others.length > 0 || first.answer.kind !== "resolved") return undefined;
-  if (fits && !fits(first.i, first.answer)) return undefined;
+  if (fits && !fits(first.i, first.answer.forType)) return undefined;
   const { typeclass, type } = first;
   const [now] = look(typeclass);
   if (now?.answer.kind === "ambiguous") return undefined;

@@ -15,6 +15,8 @@ import {
   getOperatorCandidates,
   getTypeclassesDeclaringMethod,
   reportNearInstance,
+  reportOnlyExtending,
+  type OperatorUse,
   resolveOperatorInstance,
   buildInstanceReferenceAt,
   reportOtherUse,
@@ -24,7 +26,9 @@ import {
   sameTypeclassRef,
   type ResolvedInstance,
   rewrittenOperandType,
-  isPrimitiveTypedBinary,
+  isPrimitiveTypedOperator,
+  getPrefixUnaryOperatorString,
+  unaryOperandType,
   isPrimitiveByFlags,
   declaredDispatchTypes,
   admitsNullish,
@@ -1355,7 +1359,7 @@ export function tryRewriteTypeclassOperator(
   // maps this operator (imported `@syntax-operators` marker or in-file `@typeclass`).
   const activatedForOps = activatedOperatorTypeclasses(sfn);
   let chainType: ts.Type | undefined;
-  if (isPrimitiveTypedBinary(node.left)) {
+  if (isPrimitiveTypedOperator(node.left)) {
     if (activatedForOps.size === 0) return undefined;
     chainType = rewrittenOperandType(ctx, node.left, activatedForOps, chainHooks(ctx));
     if (!chainType) return undefined;
@@ -1460,9 +1464,9 @@ export function tryRewriteTypeclassOperator(
   let dispatchTypes: ts.Type[] | undefined;
   const typesToTry = (): ts.Type[] =>
     (dispatchTypes ??= declaredDispatchTypes(ctx, node, leftType, rightType, chainHooks(ctx)));
-  /** No activated typeclass rewrote this: warn if an inactive one would have. */
-  const hintIfInactiveMatch = (): undefined => {
-    if (!mayHint) return undefined;
+  /** No activated typeclass rewrote this: warn if an inactive one would have. False if none would. */
+  const hintIfInactiveMatch = (): boolean => {
+    if (!mayHint) return false;
     let inactive: { typeclass: TypeclassRef; method: string } | undefined;
     try {
       for (const operandType of [leftType, ...typesToTry()]) {
@@ -1481,12 +1485,12 @@ export function tryRewriteTypeclassOperator(
         `typesugar could not check whether '${opString}' on '${typeName}' needs a ` +
           `typeclass operator-syntax import (${error}).`
       );
-      return undefined;
+      return true;
     }
     if (inactive) {
       emitOperatorSyntaxNotActivatedHint(ctx, node.operatorToken, opString, typeName, inactive);
     }
-    return undefined;
+    return !!inactive;
   };
 
   // Resolve an instance for the operand type from scope (no global registry).
@@ -1536,17 +1540,17 @@ export function tryRewriteTypeclassOperator(
     };
   }
 
+  const operatorUse = (): OperatorUse => ({
+    text: opString,
+    candidates,
+    types: [leftType, ...typesToTry()],
+    ...nativeComparison(node),
+    fits: (candidate, forType) =>
+      !candidates[candidate].rightOperandIsSelf ||
+      ctx.typeChecker.isTypeAssignableTo(rightType, forType),
+  });
   // remove-in 0.7.0: this and its calls, with TS9054
-  const reportChange = (): void =>
-    reportOtherUse(ctx, node.operatorToken, node, {
-      text: opString,
-      candidates,
-      types: [leftType, ...typesToTry()],
-      ...nativeComparison(node),
-      fits: (candidate, { forType }) =>
-        !candidates[candidate].rightOperandIsSelf ||
-        ctx.typeChecker.isTypeAssignableTo(rightType, forType),
-    });
+  const reportChange = (): void => reportOtherUse(ctx, node.operatorToken, node, operatorUse());
   if (!matched) {
     if (
       reportDerivedWithoutInstance(ctx, node, opString, typeName, candidates, [
@@ -1560,7 +1564,11 @@ export function tryRewriteTypeclassOperator(
     const types = [leftType, ...typesToTry()];
     if (reportNearInstance(ctx, node.operatorToken, use, candidates, types, node)) return undefined;
     reportChange();
-    return hintIfInactiveMatch();
+    // remove-in 1.0.0: this, with TS9805. TS9804 first: an import is less to write than an instance.
+    if (!hintIfInactiveMatch()) {
+      reportOnlyExtending(ctx, node.operatorToken, node, operatorUse());
+    }
+    return undefined;
   }
 
   // The instance was resolved from the LEFT operand only. For a method whose
@@ -1721,8 +1729,11 @@ function reportDerivedWithoutInstance(
   return false;
 }
 
-// remove-in 0.7.0: this, with TS9054
-/** What `===` and its kind do without an instance, and how to write that on purpose. */
+// remove-in 1.0.0: this, with TS9805
+/**
+ * What `===` and its kind do without an instance, and how to write that on purpose. No other operator
+ * has another way to write what JavaScript does with it.
+ */
 function nativeComparison({ operatorToken, left, right }: ts.BinaryExpression): {
   native?: string;
   keep?: string;
@@ -1875,22 +1886,6 @@ function buildNullSafeComparison(
   return f.createCallExpression(f.createParenthesizedExpression(arrow), undefined, [left, right]);
 }
 
-/** Prefix-unary operator tokens that `@op` on a one-parameter method can map. */
-function getPrefixUnaryOperatorString(kind: ts.SyntaxKind): string | undefined {
-  switch (kind) {
-    case ts.SyntaxKind.MinusToken:
-      return "-";
-    case ts.SyntaxKind.PlusToken:
-      return "+";
-    case ts.SyntaxKind.ExclamationToken:
-      return "!";
-    case ts.SyntaxKind.TildeToken:
-      return "~";
-    default:
-      return undefined;
-  }
-}
-
 /**
  * A literal whose type is primitive by the language's own rules (a number,
  * bigint, string or template literal, `true`/`false`), parentheses looked
@@ -1938,13 +1933,12 @@ export function tryRewriteTypeclassUnaryOperator(
   // TS9804 pre-check (index only, no checker call) — see the binary form.
   const mayHint = mayNeedOperatorActivationHint(ctx, node, opString, "unary", activatedForOps);
   if (candidates.length === 0 && !mayHint) return undefined;
-  if (isNullOrUndefinedExpr(node.operand)) return undefined;
   // A literal operand (`-1`, `!true`) is primitive: no checker call (see the binary form).
   if (isPrimitiveLiteralExpr(node.operand)) return undefined;
 
-  let operandType: ts.Type;
+  let operandType: ts.Type | undefined;
   try {
-    operandType = ctx.typeChecker.getTypeAtLocation(node.operand);
+    operandType = unaryOperandType(ctx, node, activatedForOps, chainHooks(ctx));
   } catch (error) {
     ctx.reportWarning(
       node,
@@ -1956,11 +1950,7 @@ export function tryRewriteTypeclassUnaryOperator(
     );
     return undefined;
   }
-  if ((operandType.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) !== 0) return undefined;
-  // By flags, as for the binary form: a literal operand (`-1`, `!true`) is
-  // primitive too, which the printed name of its base type only matched
-  // for some primitives.
-  if (isPrimitiveByFlags(operandType)) return undefined;
+  if (!operandType) return undefined;
   let typeName: string;
   try {
     typeName = ctx.typeChecker.typeToString(operandType);
@@ -2001,22 +1991,23 @@ export function tryRewriteTypeclassUnaryOperator(
     }
     matched = { typeclass: candidate.typeclass, method: candidate.method, resolved: result };
   }
+  const operatorUse: OperatorUse = { text: opString, candidates, types: [operandType] };
   // remove-in 0.7.0: this and its calls, with TS9054
-  const reportChange = (): void =>
-    reportOtherUse(ctx, node, node, { text: opString, candidates, types: [operandType] });
+  const reportChange = (): void => reportOtherUse(ctx, node, node, operatorUse);
   if (!matched) {
     const use = `'${opString}' on '${typeName}'`;
     if (reportNearInstance(ctx, node, use, candidates, [operandType], node)) return undefined;
     reportChange();
-    if (!mayHint) return undefined;
     let inactive: { typeclass: TypeclassRef; method: string } | undefined;
     try {
-      inactive = findInactiveOperatorMatch(ctx, {
-        operator: opString,
-        arity: "unary",
-        activated: activatedForOps,
-        operandType,
-      });
+      if (mayHint) {
+        inactive = findInactiveOperatorMatch(ctx, {
+          operator: opString,
+          arity: "unary",
+          activated: activatedForOps,
+          operandType,
+        });
+      }
     } catch (error) {
       ctx.reportWarning(
         node,
@@ -2026,6 +2017,8 @@ export function tryRewriteTypeclassUnaryOperator(
       return undefined;
     }
     if (inactive) emitOperatorSyntaxNotActivatedHint(ctx, node, opString, typeName, inactive);
+    // remove-in 1.0.0: this, with TS9805
+    else reportOnlyExtending(ctx, node, node, operatorUse);
     return undefined;
   }
 

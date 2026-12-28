@@ -1,5 +1,6 @@
 /**
- * What a message says to write to have another instance (TS9053, TS9054).
+ * What a message says to write to have another instance, or to have one at all: the line that declares
+ * it, a tag, an import.
  *
  * One rule: a line is only given if following it gives what it promises. So the
  * lookup is asked again as if the line were there ({@link supposing}), and the
@@ -13,9 +14,10 @@ import { freeInstanceName } from "./derived-in-place.js";
 import type { OtherTypes } from "./generic-instance.js";
 import { addTagFix } from "./instance-fixes.js";
 import {
+  assignedAfter,
   fittingFor,
   foundText,
-  isDefaultExport,
+  isAssignedBefore,
   isTakenApart,
   nameOf,
   type Fitting,
@@ -25,6 +27,7 @@ import {
 } from "./instance-lookup.js";
 import { isAutomatic, type ScannedInstance } from "./instance-scanner.js";
 import { isReadable } from "./instance-resolver.js";
+import { importedName, instanceNameIn, typeclassNameIn } from "./names-in-file.js";
 import { supposing, type ImportedName, type Supposed } from "./supposed.js";
 import { isNamedInTag } from "./tag-agreement.js";
 import { isPartOfUnion } from "./type-matching.js";
@@ -44,6 +47,8 @@ export interface Use {
   /** What it is applied to here. Undefined for a type that the checker has none for. */
   readonly types: readonly (ts.Type | undefined)[];
   readonly others?: OtherTypes;
+  /** Where it is, if the line has to say where in the file it goes. */
+  readonly at?: ts.Node;
   /**
    * Asks the lookup again: does the use get `target`, and is there no such warning any more?
    * Only called with a line that is supposed to be there.
@@ -140,15 +145,6 @@ function ownConstant(ctx: MacroContext, { resolved }: PlacedInstance): ts.Node |
   return isTagged && isOfProject(ctx, origin) ? origin : undefined;
 }
 
-/** What to import to have the name of `instance`. */
-export function importedName(instance: PlacedInstance): ImportedName | undefined {
-  const { exportName, importSpecifier: module } = instance.resolved;
-  if (!module) return undefined;
-  if (isDefaultExport(instance.resolved))
-    return { name: nameOf(instance), module, isDefault: true };
-  return { name: exportName.split(".")[0], module };
-}
-
 /** Do `a` and `b` stand for the same instance, made of the same ones? One that is declared has no needs. */
 export function isSameTarget(a: Part | Target, b: Part | Target): boolean {
   if (isTakenApart(a) || isTakenApart(b)) return isTakenApart(a) && isTakenApart(b);
@@ -162,15 +158,13 @@ export function isSameTarget(a: Part | Target, b: Part | Target): boolean {
 /** `declare: /** @impl *\/ const eqMoney: Eq<Money> = Money.Eq;`, and how the lookup reads that. */
 function declaration(
   ctx: MacroContext,
-  { typeclass, types, others }: Use,
+  { typeclass, types, others, at }: Use,
   target: Target,
   taken: readonly string[]
 ): { readonly text: string; readonly supposed: Omit<Supposed, "file"> } | undefined {
-  const { sourceFile } = ctx;
   const { origin } = target.instance.resolved;
   const [type] = types;
-  const written = types.map((t) => t && writtenHere(ctx, t));
-  if (!origin || !type || !written.every((t) => t !== undefined)) return undefined;
+  if (!origin || !type) return undefined;
   // Its value has to take all that the type does: one for `X` throws for the `null` of an `X | null`.
   // The line writes the types, also those that the call infers.
   const asWritten = others && {
@@ -181,116 +175,151 @@ function declaration(
   const takes =
     fittingFor(ctx, { typeclass, type, others: asWritten }, target.instance) ||
     isPartOfUnion(ctx.typeChecker, type, target.instance.resolved.forType);
-  if (!takes) return undefined;
-  const names = namesIn(ctx, target);
-  if (!names) return undefined;
-  const typeText = written.join(", ");
-  const value = foundText(target);
-  const name = constantName(ctx, typeclass, typeText, [...names.all, ...taken]);
-  const line = declarationLine(typeclass, name, typeText, value);
+  const line = takes ? lineFor(ctx, { typeclass, types }, target, taken) : undefined;
+  const place = at ? placeOfLine(ctx, target, at) : {};
+  if (!line || !place) return undefined;
   const declared: ScannedInstance = {
     typeclassName: typeclass.name,
     typeclass: typeclass.symbol,
     typeclassModule: typeclass.symbol ? undefined : typeclass.module,
-    forTypeString: written[0]!,
+    forTypeString: line.types[0],
     forType: type,
     tagArguments: types.length > 1 ? types : undefined,
-    exportName: name,
-    sourceModule: sourceFile.fileName,
+    exportName: line.name,
+    sourceModule: ctx.sourceFile.fileName,
     detectedVia: "impl-tag",
     origin,
   };
   // remove-in 0.7.0: `before`, with TS9054. 0.5 read an annotation with one type only.
   const before = { ...declared, forType: undefined };
+  const how = [...line.first, `declare${place.below ? ` below ${place.below}` : ""}`].join(" and ");
   return {
-    text: `${names.how}declare: ${line}`,
+    text: `${how}: ${line.text}`,
     supposed: {
       declares: types.length > 1 ? { ...declared, before } : declared,
-      imports: names.imports,
+      imports: line.imports,
     },
   };
 }
 
+/**
+ * Where the line with `target` goes, for the use at `at`: above the statement that has the use, or
+ * `below` the last thing of the file that gives `target` its value, if that comes later. Undefined if
+ * the use can run before that.
+ */
+function placeOfLine(
+  ctx: MacroContext,
+  target: Target,
+  at: ts.Node
+): { readonly below?: string } | undefined {
+  const statement = statementOf(ts.getOriginalNode(at));
+  if (!statement) return {};
+  const later = instancesIn(target)
+    .filter((instance) => assignedAfter(ctx, instance, statement))
+    .map((instance) => ({ instance, after: statementOf(instance.resolved.origin!)! }))
+    .sort((a, b) => b.after.end - a.after.end);
+  if (later.length === 0) return {};
+  const [{ instance, after }] = later;
+  return isAssignedBefore(ctx, after, at) ? { below: nameOf(instance).split(".")[0] } : undefined;
+}
+
+/** The statement at the top of the file that `node` is in. */
+function statementOf(node: ts.Node): ts.Node | undefined {
+  return ts.findAncestor(node, ({ parent }) => !!parent && ts.isSourceFile(parent));
+}
+
+/** The instances that `part` is made of. */
+function instancesIn(part: Part | Target): PlacedInstance[] {
+  return isTakenApart(part) ? [] : [part.instance, ...part.needs.flatMap(instancesIn)];
+}
+
 /** `type` as the top of the file can write it, or undefined if it has no name there. */
 function writtenHere({ typeChecker, program, sourceFile }: MacroContext, type: ts.Type) {
-  const text = typeChecker.typeToString(type);
   const { AllowUniqueESSymbolType } = ts.TypeFormatFlags;
   const here = typeChecker.typeToString(type, sourceFile, AllowUniqueESSymbolType);
   if (here.includes("import(")) return undefined;
-  return isNamedInTag(program, text, type, sourceFile) === false ? undefined : text;
+  // `here` has the file's names, `I` for `import { Imp as I }`, but not all aliases.
+  return [typeChecker.typeToString(type), here].find(
+    (text) => isNamedInTag(program, text, type, sourceFile) !== false
+  );
 }
 
-/** What `foundText` of `target` names, and what to do first for the file to have those names. */
-function namesIn(
+/** `foundText` of `part` with the names that the file has for what it is made of. */
+export function textInFile(ctx: MacroContext, part: Part | Target): string {
+  return foundText(part, (i) => instanceNameIn(ctx, i)?.text ?? nameOf(i));
+}
+
+/** A line that declares an instance, in the names that the file has. */
+interface DeclarationLine {
+  /** `/** @impl *\/ const eqMoney: Eq<Money> = Money.Eq;` */
+  readonly text: string;
+  /** Of the constant. */
+  readonly name: string;
+  /** What the typeclass is applied to. */
+  readonly types: readonly string[];
+  /** What to do first for the file to have the names in it. */
+  readonly first: readonly string[];
+  readonly imports: readonly ImportedName[];
+}
+
+/**
+ * The line that makes `target` the file's instance for the types of `use`, with a name that isn't one
+ * of `taken`. Undefined if the file can't have a name in it.
+ */
+export function lineFor(
   ctx: MacroContext,
-  target: Target
-):
-  | {
-      readonly all: readonly string[];
-      readonly how: string;
-      readonly imports: readonly ImportedName[];
-    }
-  | undefined {
-  const all = new Set<string>();
-  const imports = new Map<string, ImportedName>();
-  const typeOnly = new Set<string>();
+  { typeclass, types }: Pick<Use, "typeclass" | "types">,
+  target: Target,
+  taken: readonly string[] = []
+): DeclarationLine | undefined {
+  const written = types.map((t) => t && writtenHere(ctx, t));
+  const typeclassName = typeclassNameIn(ctx, typeclass);
+  if (!typeclassName || !written.every((t) => t !== undefined)) return undefined;
   const inFile = topLevelNames(ctx.sourceFile);
-  const read = (part: Part | Target): boolean => {
-    if (isTakenApart(part)) return false;
-    const { instance, needs } = part;
-    const { resolved, place } = instance;
-    if (!isReadable(ctx, resolved, undefined)) return false;
-    const [name] = nameOf(instance).split(".");
-    all.add(name);
-    if (place > 2) {
-      const imported = importedName(instance);
-      if (!imported || imported.isDefault || inFile.has(name)) return false;
-      imports.set(name, imported);
+  const used = new Set<string>();
+  const typeOnly = new Set<string>();
+  const imports = new Map<string, ImportedName>();
+  for (const { resolved, ...placed } of instancesIn(target)) {
+    const own = instanceNameIn(ctx, { resolved, ...placed });
+    if (!own || !isReadable(ctx, resolved, undefined)) return undefined;
+    const [name] = own.text.split(".");
+    used.add(name);
+    if (own.from) {
+      if (inFile.has(name)) return undefined;
+      imports.set(name, own.from);
     } else if (resolved.typeOnlyImport) typeOnly.add(name);
-    return needs.every(read);
-  };
-  if (!read(target)) return undefined;
-  const byModule = new Map<string, string[]>();
-  for (const [name, { module }] of imports) {
-    byModule.set(module, [...(byModule.get(module) ?? []), name]);
   }
-  const how = [
-    ...[...typeOnly].map((name) => `import ${name} without \`type\``),
-    ...[...byModule].map(([module, some]) => `import { ${some.join(", ")} } from "${module}"`),
-  ];
+  if (typeclassName.from) imports.set(typeclassName.text, typeclassName.from);
+  const type = written.join(", ");
+  const free = freeInstanceName(ctx, typeclass.name, type);
+  // `myEqString` beside `eqString`.
+  const isTaken = used.has(free) || taken.includes(free);
+  const name = isTaken ? `my${free[0].toUpperCase()}${free.slice(1)}` : free;
+  const value = textInFile(ctx, target);
   return {
-    all: [...all],
-    how: how.map((h) => `${h} and `).join(""),
+    text: `/** @impl */ const ${name}: ${typeclassName.text}<${type}> = ${value};`,
+    name,
+    types: written,
+    first: [
+      ...[...typeOnly].map((n) => `import ${n} without \`type\``),
+      ...importLines([...imports.values()]),
+    ],
     imports: [...imports.values()],
   };
 }
 
-/** A name for a constant that the file and the message don't use: `myEqString` beside `eqString`. */
-function constantName(
-  ctx: MacroContext,
-  typeclass: Pick<TypeclassRef, "name">,
-  type: string,
-  taken: readonly string[]
-): string {
-  const name = freeInstanceName(ctx, typeclass.name, type);
-  return taken.includes(name) ? `my${name[0].toUpperCase()}${name.slice(1)}` : name;
-}
-
-/** The line that makes `value` the instance of the file for a type. */
-export function declarationOf(
-  ctx: MacroContext,
-  typeclass: Pick<TypeclassRef, "name">,
-  type: string,
-  value: string
-): string {
-  return declarationLine(typeclass, constantName(ctx, typeclass, type, [value]), type, value);
-}
-
-function declarationLine(
-  { name: typeclass }: Pick<TypeclassRef, "name">,
-  name: string,
-  type: string,
-  value: string
-): string {
-  return `/** @impl */ const ${name}: ${typeclass}<${type}> = ${value};`;
+/** One import for each module, and one for each default export. */
+function importLines(names: readonly ImportedName[]): string[] {
+  const byModule = new Map<string, ImportedName[]>();
+  for (const name of names) {
+    if (!name.isDefault) byModule.set(name.module, [...(byModule.get(name.module) ?? []), name]);
+  }
+  return [
+    ...names.filter((n) => n.isDefault).map((n) => `import ${n.name} from "${n.module}"`),
+    ...[...byModule].map(([module, some]) => {
+      const isTypes = some.every((n) => n.typeOnly);
+      const text = some.map((n) => (n.typeOnly && !isTypes ? `type ${n.name}` : n.name)).join(", ");
+      return `import ${isTypes ? "type " : ""}{ ${text} } from "${module}"`;
+    }),
+  ];
 }

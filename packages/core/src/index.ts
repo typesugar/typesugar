@@ -394,6 +394,7 @@ export {
   withoutUsedDirectives,
   type CommentDirective,
 } from "./expected-errors.js";
+export { isUsedByMacro, noteUsedBinding, usedBindingsIn } from "./used-bindings.js";
 
 // Uses of a package's exports in a file, by identity
 export { ImportedUses } from "./imported-uses.js";

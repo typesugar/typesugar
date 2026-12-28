@@ -276,7 +276,7 @@ export function extensionIfImported(
   if (!ts.isCallExpression(call) || call.expression !== method) return undefined;
   if (receiver.kind === ts.SyntaxKind.SuperKeyword) return undefined;
   const checker = program.getTypeChecker();
-  if (nameInFile(checker, name.text, method)) return undefined;
+  if (symbolNamedAt(checker, name.text, method)) return undefined;
 
   const value = checker.getNonNullableType(checker.getTypeAtLocation(receiver));
   // As written, `any` has no type yet. Each of these would fit any function.
@@ -292,8 +292,8 @@ export function extensionIfImported(
     .find((sig) => takesExtensionCall(checker, sig, value, count));
 }
 
-/** What the file calls `name` at `at`: an import, a parameter, a type. Nothing global. */
-export function nameInFile(
+/** What `name` stands for at `at`: an import, a parameter, a type. Nothing global. */
+export function symbolNamedAt(
   checker: ts.TypeChecker,
   name: string,
   at: ts.Node

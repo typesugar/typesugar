@@ -76,6 +76,7 @@ import {
   typesToTry,
 } from "./type-matching.js";
 import { sameTypeclassRef, typeclassCacheKey, type TypeclassRef } from "./typeclass-identity.js";
+import { getTypeclassesExtending } from "./typeclass-index.js";
 
 // ============================================================================
 // Instances, and how near they are
@@ -927,6 +928,25 @@ function unfollowedAlias(
 }
 
 /**
+ * What gives `instance` its value, a constant or a `@derive` of the file, if `at` can run before
+ * that. A function is there from the start.
+ */
+export function assignedAfter(
+  ctx: AskingContext,
+  instance: PlacedInstance,
+  at: ts.Node
+): ts.Node | undefined {
+  const { origin } = instance.resolved;
+  const isAssigned = isLocalConstant(ctx, instance) || isComing(ctx, instance);
+  return origin && isAssigned && !isAssignedBefore(ctx, origin, at) ? origin : undefined;
+}
+
+/** Does `at` only run when the file has got past `declaration`? */
+export function isAssignedBefore(ctx: AskingContext, declaration: ts.Node, at: ts.Node): boolean {
+  return companionAssignedBefore(at, declaration, ctx.typeChecker, scanWarnings(ctx));
+}
+
+/**
  * The first part of `found` that gets its value further down in the file, from
  * a `@derive` or as a constant, if `at` can run before that. Something
  * derived that was asked for itself is then only missing: `summon` and
@@ -939,14 +959,8 @@ function tooEarly(
   steps: readonly Step[] = [],
   seen = new Set<Found>()
 ): Failure | undefined {
-  const { origin } = instance.resolved;
-  const isHandWritten = isLocalConstant(ctx, instance);
-  if (
-    origin &&
-    (isHandWritten || isComing(ctx, instance)) &&
-    !companionAssignedBefore(at, origin, ctx.typeChecker, scanWarnings(ctx))
-  ) {
-    return isHandWritten || steps.length > 0
+  if (assignedAfter(ctx, instance, at)) {
+    return isLocalConstant(ctx, instance) || steps.length > 0
       ? { why: "early", by: instance, sought, steps }
       : { why: "missing", later: instance, sought, steps };
   }
@@ -978,12 +992,18 @@ export function otherTypesOf(
   });
 }
 
-/** `eqSet(eqString)`, for a message. */
-export function foundText(part: Pick<Found, "instance" | "needs"> | TakenApart): string {
+/** `eqSet(eqString)`, for a message, or `eqSet(…)` if what it needs isn't said. `textOf` gives the name of each. */
+export function foundText(
+  part: Pick<Found, "instance" | "needs"> | TakenApart,
+  textOf: (instance: PlacedInstance) => string = nameOf
+): string {
   if (isTakenApart(part)) return "…";
   const { instance, needs } = part;
-  const name = nameOf(instance);
-  return instance.resolved.generic ? `${name}(${needs.map(foundText).join(", ")})` : name;
+  const name = textOf(instance);
+  const { generic } = instance.resolved;
+  if (!generic) return name;
+  if (needs.length < generic.needs.length) return `${name}(…)`;
+  return `${name}(${needs.map((need) => foundText(need, textOf)).join(", ")})`;
 }
 
 // ============================================================================
@@ -1042,6 +1062,30 @@ export function untaggedInstances(ctx: MacroContext, sought: InstanceType): Plac
   }
   const found = all.map((i) => placed(ctx, tc, i)).filter((i) => !!fittingFor(ctx, sought, i));
   return firstOfEach(found, (i) => originKey(i.resolved));
+}
+
+// remove-in 1.0.0: this, with TS9805
+/**
+ * The instance of a typeclass that extends the one sought, for the same type: a `Monoid<P>`, where a
+ * `Semigroup<P>` is asked for. For a message. Several if they fit equally well and are equally near.
+ * Not the one that `at` is part of, which can't be made from itself. Nor one that only the package of
+ * its typeclass has: which of those the program has depends on what other files import.
+ */
+export function extendingInstances(
+  ctx: AskingContext,
+  { typeclass, type }: InstanceType,
+  at: ts.Node
+): readonly Found[] {
+  const without: Without = ({ resolved: { origin } }) => !!ts.findAncestor(at, (n) => n === origin);
+  const where: Where = { without, nearOnly: true, at };
+  const all = getTypeclassesExtending(ctx.program, typeclass).flatMap((extending) =>
+    fittingInstances(ctx, extending, goalOf(type), where).map((fitting) => ({ extending, fitting }))
+  );
+  const best = bestOf(all, ({ fitting }) => matchOf(ctx, fitting));
+  return best.flatMap(({ extending, fitting }) => {
+    const found = withNeeds(ctx, { typeclass: extending, type }, fitting, newSearch({ at }));
+    return isFound(found) ? [found] : [];
+  });
 }
 
 // ============================================================================

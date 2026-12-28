@@ -19,6 +19,7 @@ import {
   propertyNameFor,
 } from "./ast-utils.js";
 import { sourceTextOf } from "./source-text.js";
+import { noteUsedBinding } from "./used-bindings.js";
 import {
   DiagnosticBuilder,
   type DiagnosticDescriptor,
@@ -1262,6 +1263,7 @@ export class MacroContextImpl implements MacroContext {
   }
 
   referenceModuleBinding(name: string, at: ts.Node | undefined): ts.Identifier | undefined {
+    noteUsedBinding(this.sourceFile, name);
     return this.fileBindingCache.referenceModuleBinding(
       this.typeChecker,
       this.sourceFile,

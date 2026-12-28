@@ -24,6 +24,7 @@ import type { MacroContext } from "@typesugar/core";
 import {
   getOrCreateWeak,
   isSyntheticNode,
+  noteUsedBinding,
   packageNameOfSourceFile,
   packageNameOfSpecifier,
   packageModule,
@@ -237,7 +238,7 @@ function getImportMap(
 function addImport(
   ctx: Pick<MacroContext, "typeChecker" | "program" | "sourceFile">,
   entries: ImportMapEntry[],
-  { name, module: specifier, isDefault }: ImportedName
+  { name, module: specifier, isDefault, typeOnly = false }: ImportedName
 ): void {
   let entry = entries.find((e) => e.specifier === specifier);
   if (!entry) {
@@ -247,7 +248,7 @@ function addImport(
     entry = { specifier, resolvedPath: file.fileName, module, namedImports: [] };
     entries.push(entry);
   }
-  const binding = { exportName: isDefault ? "default" : name, localName: name, typeOnly: false };
+  const binding = { exportName: isDefault ? "default" : name, localName: name, typeOnly };
   if (isDefault) entry.defaultImport ??= binding;
   else entry.namedImports.unshift(binding);
 }
@@ -2045,16 +2046,19 @@ export function buildInstanceReference(
   ctx: Pick<MacroContext, "factory" | "ensureImport" | "typeChecker" | "sourceFile">,
   resolved: ResolvedInstance
 ): ts.Expression {
-  const f = ctx.factory;
+  const ofFile = (name: string): ts.Expression => {
+    noteUsedBinding(ctx.sourceFile, name.split(".")[0]);
+    return buildDottedReference(ctx.factory, name);
+  };
   if (resolved.source === "explicit-import" && resolved.localName && !resolved.typeOnlyImport) {
-    return buildDottedReference(f, resolved.localName);
+    return ofFile(resolved.localName);
   }
   if (resolved.source !== "local-scope" && resolved.importSpecifier) {
     return buildImportedReference(ctx, resolved.exportName, resolved.importSpecifier);
   }
   return isCompanionOfBlock(resolved)
     ? buildCompanionReference(ctx, resolved, undefined)
-    : buildDottedReference(f, resolved.exportName);
+    : ofFile(resolved.exportName);
 }
 
 /** Is it the companion of a type that a function or a namespace of the file declares? */

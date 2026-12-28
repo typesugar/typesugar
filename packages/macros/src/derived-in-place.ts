@@ -86,6 +86,23 @@ interface DerivedInPlace {
   readonly fix: () => DiagnosticFix | undefined;
   /** What to say of the values that lack only a tag, if any. */
   readonly untagged: () => FailureText;
+  // remove-in 1.0.0: this, with TS9805
+  /** What to say of the instances of typeclasses that extend this one, if any. */
+  readonly extending: () => readonly string[];
+}
+
+// remove-in 1.0.0: this, with TS9805
+/**
+ * `fix`, which a person has to choose if `extending` names an instance that may be meant instead: the
+ * derived one can give another answer.
+ */
+export function undecided(
+  fix: DiagnosticFix | undefined,
+  extending: readonly string[]
+): DiagnosticFix | undefined {
+  // Changed in place: `settleInPlaceFixes` still changes the edits of a fix that it gave.
+  if (fix && extending.length > 0) fix.safe = false;
+  return fix;
 }
 
 /**
@@ -96,7 +113,7 @@ interface DerivedInPlace {
 export function warnDerivedInPlace(
   ctx: MacroContext,
   node: ts.Node,
-  { typeclass, type, isInitializer, fix, untagged }: DerivedInPlace
+  { typeclass, type, isInitializer, fix, untagged, extending }: DerivedInPlace
 ): void {
   let warned = derivedInPlaceWarned.get(ctx);
   if (!warned) {
@@ -115,15 +132,17 @@ export function warnDerivedInPlace(
     builder.help(help).fix(tag).emit();
     return;
   }
+  const others = extending();
   builder
     .help(
+      ...others,
       isInitializer
         ? `Write \`${call}\` here instead of summon: summon will stop deriving instances in a future release.`
         : `Declare it once with \`export const ${suggestedInstanceName(typeclass, type)} = ${call};\` ` +
             `in a module of your own, and import that module where the instance is used. ` +
             `summon and implicit() will stop deriving instances in a future release.`
     )
-    .fix(fix())
+    .fix(undecided(fix(), others))
     .emit();
 }
 

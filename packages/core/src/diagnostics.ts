@@ -2280,6 +2280,40 @@ still compares references after the Eq import is added.`,
   seeAlso: "https://typesugar.org/errors/TS9804",
 };
 
+// remove-in 1.0.0: TS9805, what `instance-messages.ts` says of extending typeclasses, and the lookup behind both
+export const TS9805: DiagnosticDescriptor = {
+  code: 9805,
+  severity: "warning",
+  category: DiagnosticCategory.Operator,
+  messageTemplate: "This {operator} {native}: no instance for `{typeclass}<{type}>` in scope",
+  explanation: `The file imports the operators of {typeclass}, and the type has no instance of it,
+only one of a typeclass that extends it. An operator doesn't use that one, so it
+stays JavaScript's. With an Ord<Version> that compares major versions, and no
+Eq<Version>:
+
+  import "@typesugar/std/syntax/eq/ops";
+  import "@typesugar/std/syntax/ord/ops";
+
+  v <= w && v >= w;   // true: the Ord<Version> compares them
+  v === w;            // false: JavaScript compares references
+
+Declare the instance that is missing, above the first use that runs. A constant or a
+@derive that it names has to come before it. It can be the one that is there:
+
+  import type { Eq } from "typesugar";
+
+  /** @impl */ const eqVersion: Eq<Version> = ordVersion;
+
+Or derive it, if it should compare all fields: /** @derive(Eq) */.
+
+If === is meant to compare references, write Object.is(v, w), and !Object.is(v, w)
+for !==. The body of an instance's own methods needs that too, or a comparison of
+fields: with the line above, an === there calls the instance itself. For another
+operator, end its line with // @ts-no-typesugar operators. In a file that wants only
+JavaScript's operators, write "use no typesugar operators" at the top.`,
+  seeAlso: "https://typesugar.org/errors/TS9805",
+};
+
 // ============================================================================
 // Error Catalog: Contracts (9900-9949)
 // ============================================================================
@@ -2481,6 +2515,7 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9802, TS9802],
   [9803, TS9803],
   [9804, TS9804],
+  [9805, TS9805],
 
   // Contracts (9900-9949)
   [9901, TS9901],

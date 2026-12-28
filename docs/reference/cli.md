@@ -389,6 +389,9 @@ typesugar fix --code TS9705
   `const showA = derived<Show<A>>()`, a `summon<Show<B>>()` in reach uses `showA` too if
   `A` and `B` accept each other's values, and prints `A(x = 1)` for a `B`. An optional field
   is enough of a difference to matter: an `Eq<A>` ignores it.
+- **An instance that you may have meant.** With a `Monoid<P>` of your own, TS9009 for a `Semigroup<P>`
+  names it. You choose between that one and a derived one.
+  <!-- remove-in 1.0.0: this item, with TS9805 -->
 - **A name with another meaning.** If a project file (a `.d.ts` counts), or a package that one
   imports or re-exports from, exports the name too, each module is offered. So is a name found only
   in a typesugar package the program already loads (`isValid`), since it could be any word. The import

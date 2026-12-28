@@ -819,7 +819,7 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      `build`, `watch` and the unplugin on one expansion path, so the unplugin's text can
      equal B's (today the CLI expands through `captureExpandedSource` and the unplugin
      through `TransformationPipeline`). `build` emits from B: the declaration program and
-     A's emit go, with `keepMacroReferencedImports` and `withoutMacroReferencedImports`.
+     A's emit go, with `keepMacroReferencedImports` and `withoutUsedBindings`.
      JS source maps and `declarationMap` are B's maps composed with the W1 map,
      `sourcesContent` the text as written. `noEmitOnError` reads the mapped diagnostics.
      Macro imports are removed by declaration (today `cleanupMacroImports` matches by

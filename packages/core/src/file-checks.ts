@@ -13,6 +13,7 @@
 import type { MacroContext } from "./types.js";
 import { startCrossFileReads } from "./cross-file-facts.js";
 import { forgetUsedDirectives } from "./expected-errors.js";
+import { forgetUsedBindings } from "./used-bindings.js";
 import { sharedAcrossBuilds } from "./shared-state.js";
 
 export interface FileCheck {
@@ -35,6 +36,7 @@ export function registerFileCheck(check: FileCheck): void {
 /** Run every registered check on `ctx.sourceFile`: the first step of its expansion. */
 export function runFileChecks(ctx: MacroContext): void {
   forgetUsedDirectives(ctx.sourceFile);
+  forgetUsedBindings(ctx.sourceFile);
   startCrossFileReads(ctx.program, ctx.sourceFile);
   for (const { module, name, check } of checks().values()) {
     try {

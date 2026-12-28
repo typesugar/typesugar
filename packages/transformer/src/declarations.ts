@@ -32,7 +32,7 @@ import { labelExpressionHints } from "./label-expression-gate.js";
 import { commonDirectory } from "./macro-loader.js";
 import { keepParsedFiles, rewriteProgramTexts } from "./program-texts.js";
 import { createProjectHost, inProject } from "./project-typescript.js";
-import { captureMacroReferencedImports, withoutUsedByMacros } from "./unused-import-diagnostics.js";
+import { captureUsedByMacros, withoutUsedByMacros } from "./unused-import-diagnostics.js";
 import { bareWriteTargets } from "./write-targets.js";
 import { parseTsConfig, tsConfigErrorText } from "./tsconfig-utils.js";
 import { onlyDeclarations, type ProgramOf7, projectProgramMaker } from "./project-checker/index.js";
@@ -492,7 +492,7 @@ function emitProjectDeclarations(
   const macroReferenced = new Map<string, ReferencedImports>();
   const tidy = (ds: readonly ts.Diagnostic[]): readonly ts.Diagnostic[] =>
     withoutUsedByMacros(ds, macroReferenced);
-  const after = [captureMacroReferencedImports(program, macroReferenced)];
+  const after = [captureUsedByMacros(program, macroReferenced)];
   const expanded = expandProgramSources(program, transformerFactory, { after, declarations: true });
   const { written, fromExpansion } = checkAsWritten({
     program,

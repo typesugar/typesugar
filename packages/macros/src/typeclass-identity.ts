@@ -231,6 +231,24 @@ export function typeclassRefFromTypeName(
   return unresolvedImportRef(checker, start) ?? { name: written };
 }
 
+/**
+ * What `typeclass` extends for the same type (`Monoid<A> extends Semigroup<A>`), directly or not. Not
+ * `Codec<A> extends Eq<A[]>`: a `Codec<P>` is no `Eq<P>`.
+ */
+export function extendedTypeclasses(
+  checker: ts.TypeChecker,
+  { symbol }: TypeclassRef
+): readonly TypeclassRef[] {
+  const type = symbol && checker.getDeclaredTypeOfSymbol(symbol);
+  if (!type?.isClassOrInterface()) return [];
+  return checker.getBaseTypes(type).flatMap((base) => {
+    const [own] = checker.getTypeArguments(base as ts.TypeReference);
+    if (!own || own !== type.typeParameters?.[0]) return [];
+    const typeclass = { name: base.symbol.name, symbol: base.symbol };
+    return [typeclass, ...extendedTypeclasses(checker, typeclass)];
+  });
+}
+
 const symbolKeys = new WeakMap<ts.Symbol, string>();
 let nextSymbolKey = 0;
 

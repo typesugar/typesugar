@@ -68,7 +68,7 @@ import {
   type NotFound,
   othersOf,
 } from "./instance-lookup.js";
-import { reportNoInstance, untaggedText } from "./instance-messages.js";
+import { extendingHelp, reportNoInstance, untaggedText } from "./instance-messages.js";
 import {
   typeclassRefFromTypeName,
   sameTypeclassRef,
@@ -1015,6 +1015,7 @@ function instanceFor(
       isInitializer: false,
       fix,
       untagged: () => untaggedText(ctx, sought),
+      extending: () => extendingHelp(ctx, sought, callExpr),
     });
     return derived;
   }
