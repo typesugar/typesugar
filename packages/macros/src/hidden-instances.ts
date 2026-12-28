@@ -139,7 +139,7 @@ function pathText(value: string, path: readonly Step[]): string {
   return path.reduce((text, step) => {
     switch (step.to) {
       case "member":
-        return `${text}.${step.symbol.name}`;
+        return memberText(text, step.symbol);
       case "element":
         return `${text}[…]`;
       case "result":
@@ -149,6 +149,20 @@ function pathText(value: string, path: readonly Step[]): string {
     }
   }, value);
 }
+
+/** `table.label`, `table[1]`, `table[key]`. */
+function memberText(value: string, member: ts.Symbol): string {
+  const key = nameOf(member);
+  if (key && ts.isComputedPropertyName(key)) return `${value}${key.getText()}`;
+  const isLiteral = key && (ts.isStringLiteral(key) || ts.isNumericLiteral(key));
+  return isLiteral ? `${value}[${key.getText()}]` : `${value}.${keyText(member)}`;
+}
+
+/** The key of a member as it is written: `[key]`, where the checker's name for it has a number. */
+const keyText = (member: ts.Symbol): string => nameOf(member)?.getText() ?? member.name;
+
+const nameOf = ({ declarations: [first] = [] }: ts.Symbol): ts.DeclarationName | undefined =>
+  first && !isSyntheticNode(first) ? ts.getNameOfDeclaration(first) : undefined;
 
 interface Advice {
   readonly help: string;
@@ -180,7 +194,7 @@ function helpInside(ctx: MacroContext, value: ts.Expression, lost: LostInstance)
       type === "anything" ? "any" : ctx.typeChecker.typeToString(type)
     );
     const arrow = arrowText(lost, sourceTextOf(written), types);
-    return `Write a function where it is put in (${lineOf(written)}): ${last.symbol.name}: ${arrow}`;
+    return `Write a function where it is put in (${lineOf(written)}): ${keyText(last.symbol)}: ${arrow}`;
   }
   if (path.every(({ to }) => to === "member")) {
     const text = pathText(sourceTextOf(value), path);

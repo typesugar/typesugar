@@ -134,6 +134,16 @@ describe("a function in a value", () => {
   it.each([
     ["an object", "table.label", `${TABLE}const api: { label: F } = table; void api;`],
     [
+      "a key that is a symbol",
+      "table[key]",
+      "declare const key: unique symbol; const table = { [key]: fmtNum }; const api: { [key]: F } = table; void api;",
+    ],
+    [
+      "a key that is no name",
+      'table["on-1"]',
+      'const table = { "on-1": fmtNum }; const api: { "on-1": F } = table; void api;',
+    ],
+    [
       "a Map",
       "all[…]",
       'const all = new Map([["a", fmtNum]]); const f: ReadonlyMap<string, F> = all; void f;',
