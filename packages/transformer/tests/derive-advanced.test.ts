@@ -120,7 +120,7 @@ interface Point { x: number; y: number; }
 
     expect(result.code).toContain("namespace Point");
     expect(result.code).toContain("export const Eq");
-    expect(result.code).toContain("equals:");
+    expect(result.code).toContain("equals(");
     expect(result.changed).toBe(true);
   });
 

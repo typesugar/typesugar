@@ -6,8 +6,8 @@ export type Shape = { kind: "circle"; r: number } | { kind: "sq"; s: number };
 /** @derive(Eq) */
 export interface E1 { x: number }
 
-// The default check hides that the name is undeclared, so it doesn't check the
-// constructor's argument. As a type, the name is an error in both, worded
-// differently: the constructor is declared only in the expansion.
-export const c = Circle(/*!TS2345@expanded*/"a");
-export let asType: /*!TS2304@source*//*!TS2749@expanded*/Circle;
+// Both checks read a file that uses what a derive makes in the expansion: a constructor's argument,
+// the constructor as a type, and a method that a companion doesn't have.
+export const c = Circle(/*!TS2345*/"a");
+export let asType: /*!TS2749*/Circle;
+export const noSuch = E1.Eq./*!TS2339*/nope({ x: 1 });

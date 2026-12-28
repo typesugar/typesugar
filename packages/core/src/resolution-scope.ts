@@ -189,16 +189,6 @@ export class ResolutionScopeTracker {
   }
 
   /**
-   * Whether a typeclass's method syntax is activated in a file.
-   * Respects file-level opt-out.
-   */
-  isMethodSyntaxActivated(fileName: string, typeclass: TypeclassRef): boolean {
-    const scope = this.getScope(fileName);
-    if (scope.optedOut) return false;
-    return scope.activatedMethodSyntax.has(typeclass);
-  }
-
-  /**
    * The macro `label` means in a file, as the file's imports bind it
    * (PEP-066 §6); undefined when the file does not import that label, or
    * opted out of typesugar.

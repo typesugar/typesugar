@@ -24,6 +24,17 @@ shortestPath(g, "task-a", "task-d");
 // ["task-a", "task-b", "task-d"]
 ```
 
+## Setup: the Transformer
+
+`topoSort(g)` and the other algorithms, except `transitiveClosure` and `reverseGraph`, need [typesugar's transformer](/getting-started/), which fills in how to read the graph and compare
+its nodes. Without it the call compiles, and throws when it runs: `implicit() requires the typesugar transformer`.
+
+- **To have it fail when the file is bundled or loaded instead**, make `import "typesugar/required";` the file's first import. A plain `tsc` still passes.
+- **To do without the transformer**, pass the instances: `topoSort(g, graphLike(), eqString, hashString)`, the last two from `@typesugar/std`. See [Instances by Hand](#instances-by-hand).
+
+Plain `tsc`, and an editor without [typesugar's plugin](/getting-started/editor-setup), see `unknown[]` for the `order` of `topoSort(g)`, and report code that
+uses it as `string[]`. `typesugar check` and the build have the right type, `string[]`.
+
 ## Graph Construction
 
 ### DSL
@@ -90,7 +101,7 @@ Query the structure with `neighbors()`, `inEdges()`, `outEdges()`, `degree()`, `
 | Reachability                  | `reachable(g, start)`, `hasPath(g, a, b)` | O(V + E)         |
 | Shortest path (unweighted)    | `shortestPath(g, a, b)`                   | O(V + E)         |
 | Shortest path (weighted)      | `dijkstra(g, a, b)`                       | O(V^2 + E)       |
-| Shortest path (custom weight) | `dijkstraWith(g, a, b, config)`           | O(V^2 + E)       |
+| Shortest path (custom weight) | `dijkstraWith(g, a, b, weight)`           | O(V^2 + E)       |
 | Strongly connected components | `stronglyConnectedComponents(g)`          | O(V + E)         |
 | DAG check                     | `isDAG(g)`                                | O(V + E)         |
 | Transitive closure            | `transitiveClosure(g)`                    | O(V \* (V + E))  |
@@ -123,60 +134,61 @@ const g = digraph`
 
 bfs(g, "a"); // ["a", "b", "c", "d", "e"]
 dfs(g, "a"); // ["a", "b", "d", "e", "c"]
-reachable(g, "b"); // Set { "b", "d", "e" }
+[...reachable(g, "b")]; // ["b", "d", "e"]
 hasPath(g, "a", "e"); // true
 ```
 
-With the transformer, an imported algorithm can also be called as a method:
+An imported algorithm can also be called as a method:
 
 ```typescript
 g.hasPath("a", "e"); // compiles to hasPath(g, "a", "e")
 ```
 
-All of these delegate to generic `*G` variants internally. For custom graph types, use the `*G` functions with a `GraphLike` instance — see [GraphLike Typeclass](#graphlike-typeclass) below.
+The algorithms aren't tied to this package's `Graph`: they run on [graphology's graphs](#graphology) and on
+[a graph type of your own](#a-graph-type-of-your-own). `transitiveClosure` and `reverseGraph` make a new `Graph`, so they
+take only that.
 
-### Custom Weight Types with Monoid
+### Weights
 
-`dijkstraWith` accepts any weight type with a `Monoid<W>` (for combining costs) and `Ord<W>` (for comparing them):
+`dijkstra` uses the graph's own weights, where an edge without one counts as 1. `dijkstraWith` takes a function that gives each
+edge's weight:
+
+```typescript
+dijkstraWith(roads, "home", "office", (road) => (road.label === "ferry" ? 30 : 1));
+```
+
+A weight can have any type with a `Monoid` (how weights add up) and an `Ord` (which is less):
 
 ```typescript
 import { dijkstraWith } from "@typesugar/graph";
-import type { Monoid, Ord } from "@typesugar/std";
+import { makeOrd, ordNumber, type Monoid, type Ord } from "@typesugar/std";
 
-// Duration-based routing
-interface Duration {
-  totalMs: number;
+interface Cost {
+  changes: number;
+  minutes: number;
 }
 
-const durationMonoid: Monoid<Duration> = {
-  combine: (a, b) => ({ totalMs: a.totalMs + b.totalMs }),
-  empty: () => ({ totalMs: 0 }),
+/** @impl */
+const addCosts: Monoid<Cost> = {
+  empty: () => ({ changes: 0, minutes: 0 }),
+  combine: (a, b) => ({ changes: a.changes + b.changes, minutes: a.minutes + b.minutes }),
 };
 
-const durationOrd: Ord<Duration> = {
-  equals: (a, b) => a.totalMs === b.totalMs,
-  notEquals: (a, b) => a.totalMs !== b.totalMs,
-  // compare returns an Ordering: -1 | 0 | 1
-  compare: (a, b) => (a.totalMs < b.totalMs ? -1 : a.totalMs > b.totalMs ? 1 : 0),
-  lessThan: (a, b) => a.totalMs < b.totalMs,
-  lessThanOrEqual: (a, b) => a.totalMs <= b.totalMs,
-  greaterThan: (a, b) => a.totalMs > b.totalMs,
-  greaterThanOrEqual: (a, b) => a.totalMs >= b.totalMs,
-};
+/** @impl */
+const compareCosts: Ord<Cost> = makeOrd(
+  // The fewest changes, and then the shortest.
+  (a, b) => ordNumber.compare(a.changes, b.changes) || ordNumber.compare(a.minutes, b.minutes)
+);
 
-const result = dijkstraWith(networkGraph, "server-a", "server-b", {
-  monoid: durationMonoid,
-  ord: durationOrd,
-  getWeight: (e) => ({ totalMs: parseInt(e.label ?? "0") }),
-});
-// result.weight is Duration, not number
+const trip = dijkstraWith(trains, "Ghent", "Prague", (train) => ({
+  changes: 1,
+  minutes: train.weight ?? 0,
+}));
+trip?.weight.minutes; // number
 ```
 
-This enables:
-
-- **Multi-criteria optimization** — costs as tuples with lexicographic comparison
-- **Probability paths** — combine via multiplication, find max via reversed Ord
-- **Symbolic weights** — exact arithmetic without floating-point errors
+A type has one such pair. To compare in another way in one call, such as the most reliable path (multiply, take the highest),
+pass them [with the other instances](#instances-by-hand).
 
 ## State Machines
 
@@ -362,110 +374,103 @@ order.create().transition("nope"); // ✗ type error in your editor
 The macro checks those type arguments against the definition and reports an error if they
 name a missing or extra state or event.
 
-## GraphLike Typeclass
+## Graphs of Other Libraries
 
-Graph algorithms are parameterized over `GraphLike<G, N, E>` — an abstraction that lets you run the same algorithms on any graph-like structure, not just the built-in `Graph` type.
+An algorithm finds out how to read a graph from an instance of `GraphLike` for the graph's type. An instance is used when the
+file imports it, or the module that has it.
 
-```typescript
-interface GraphLike<G, N, E> {
-  nodes(g: G): Iterable<N>;
-  edges(g: G): Iterable<E>;
-  successors(g: G, node: N): Iterable<N>;
-  edgeSource(e: E): N;
-  edgeTarget(e: E): N;
-  isDirected(g: G): boolean;
-}
+### graphology
 
-interface WeightedGraphLike<G, N, E, W> extends GraphLike<G, N, E> {
-  edgeWeight(e: E): W;
-}
-```
-
-`G` is your graph type, `N` is the node type, `E` is the edge type. Implement these six methods and you get all the algorithms.
-
-### Node Identity via Eq + Hash
-
-Node identity is **not** baked into the typeclass. Instead, algorithms take `Eq<N>` and `Hash<N>` as parameters — Haskell/Scala-style. That means `N` can be `number`, `string`, or any custom struct, as long as you provide equality and hashing. The algorithms use `HashSet`/`HashMap` from `@typesugar/collections` for visited tracking and path reconstruction.
-
-### Generic Algorithms
-
-| Algorithm       | Generic Function                                         | Returns                               |
-| --------------- | -------------------------------------------------------- | ------------------------------------- |
-| Topo sort       | `topoSortG(g, GL, eq, hash)`                             | `{ok, order}` \| `{ok: false, cycle}` |
-| Cycle detection | `hasCyclesG(g, GL, eq, hash)`                            | `boolean`                             |
-| BFS             | `bfsG(g, start, GL, eq, hash)`                           | `N[]`                                 |
-| DFS             | `dfsG(g, start, GL, eq, hash)`                           | `N[]`                                 |
-| Reachability    | `reachableG(g, start, GL, eq, hash)`                     | `HashSet<N>`                          |
-| Has path        | `hasPathG(g, from, to, GL, eq, hash)`                    | `boolean`                             |
-| Shortest path   | `shortestPathG(g, from, to, GL, eq, hash)`               | `N[] \| null`                         |
-| Dijkstra        | `dijkstraWithG(g, from, to, WGL, eq, hash, monoid, ord)` | `{path, weight} \| null`              |
-| SCC             | `sccG(g, GL, eq, hash)`                                  | `N[][]`                               |
-
-### Custom Graph Example
-
-Here's an adjacency-list graph with numeric nodes — completely different from the built-in `Graph`:
+[graphology](https://graphology.github.io)'s graphs work once the file imports their instances. Install `graphology-types` as
+well as `graphology`:
 
 ```typescript
-import { topoSortG, bfsG, shortestPathG, type GraphLike } from "@typesugar/graph";
-import { eqNumber, hashNumber } from "@typesugar/std";
+import { UndirectedGraph } from "graphology";
+import { dijkstra, shortestPath } from "@typesugar/graph";
+import "@typesugar/graph/graphology";
 
-interface AdjGraph {
-  adj: Map<number, number[]>;
-}
+const roads = new UndirectedGraph();
+roads.mergeEdge("home", "school", { weight: 2 });
+roads.mergeEdge("school", "gym", { weight: 2 });
+roads.mergeEdge("home", "gym", { weight: 9 });
 
-const adjGraphLike: GraphLike<AdjGraph, number, { src: number; dst: number }> = {
-  nodes(g) {
-    return g.adj.keys();
-  },
-  edges(g) {
-    const result: { src: number; dst: number }[] = [];
-    for (const [src, dsts] of g.adj) {
-      for (const dst of dsts) result.push({ src, dst });
-    }
-    return result;
-  },
-  successors(g, node) {
-    return g.adj.get(node) ?? [];
-  },
-  edgeSource(e) {
-    return e.src;
-  },
-  edgeTarget(e) {
-    return e.dst;
-  },
-  isDirected() {
-    return true;
-  },
-};
-
-const g: AdjGraph = {
-  adj: new Map([
-    [1, [2, 3]],
-    [2, [4]],
-    [3, [4]],
-    [4, []],
-  ]),
-};
-
-const sorted = topoSortG(g, adjGraphLike, eqNumber, hashNumber);
-// { ok: true, order: [1, 2, 3, 4] or similar valid topo order }
-
-const path = shortestPathG(g, 1, 4, adjGraphLike, eqNumber, hashNumber);
-// [1, 2, 4] or [1, 3, 4]
+shortestPath(roads, "home", "gym"); // ["home", "gym"]
+dijkstra(roads, "home", "gym"); // { path: ["home", "school", "gym"], weight: 4 }
 ```
 
-The transformer only [specializes](./specialize.md) a function declared in the same file, so these calls
-pass their instances at run time.
+This covers all of its classes, and classes of yours that extend them. Nodes and edges are graphology's keys, which are
+strings. A weight is the edge's `weight` attribute, or 1 if it has none; one that isn't a number throws.
 
-### Concrete Instances
+A `new Graph()` may have directed and undirected edges at once. Its edges decide which kind it is, and an algorithm that has to
+know throws if it has both.
 
-For the built-in `Graph` type:
+### A Graph Type of Your Own
 
-- `graphLike: GraphLike<Graph, string, GraphEdge>` — nodes are string IDs
-- `weightedGraphLike: WeightedGraphLike<Graph, string, GraphEdge, number>` — adds `edgeWeight(e)` (defaults to 1 when missing)
+Write an instance of `GraphLike<G, N, E>`, where `G` is the graph, `N` its nodes and `E` its edges:
 
-`graphLike.successors` scans every edge on each call. The concrete functions (`bfs`, `topoSort`, ...) build an adjacency
-list first, so prefer them to a `*G` function with `graphLike`.
+```typescript
+import { shortestPath, topoSort, type GraphLike } from "@typesugar/graph";
+
+type Links = Map<number, number[]>;
+interface Link {
+  from: number;
+  to: number;
+}
+
+/** @impl */
+const linksGraph: GraphLike<Links, number, Link> = {
+  nodes: (g) => g.keys(),
+  edges: (g) => [...g].flatMap(([from, targets]) => targets.map((to) => ({ from, to }))),
+  successors: (g) => (node) => g.get(node) ?? [],
+  edgeSource: (_g, link) => link.from,
+  edgeTarget: (_g, link) => link.to,
+  isDirected: () => true,
+};
+
+const links: Links = new Map([
+  [1, [2, 3]],
+  [2, [4]],
+  [3, [4]],
+]);
+
+topoSort(links); // { ok: true, order: [1, 2, 3, 4] }
+shortestPath(links, 1, 4); // [1, 2, 4]
+```
+
+- **`nodes`** may leave out a node that an edge names, such as 4 here.
+- **`successors(g)`** is called once per search, and the function it returns once per node. If the graph has no index of its
+  edges, build one there.
+- **`edgeSource` and `edgeTarget`** get the graph too, because an edge may be only a key.
+- **`WeightedGraphLike<G, N, E, W>`** adds `edgeWeight(g, edge)`, which `dijkstra` needs. The other algorithms look
+  for a `GraphLike`, so declare that as well.
+
+Two nodes are the same when `Eq<N>` says so, and `Hash<N>` has to agree with it. For numbers and strings both are there. For
+nodes that are objects, derive them: `/** @derive(Eq, Hash) */`, with `import type { Eq, Hash } from "@typesugar/std";`.
+
+### Instances by Hand
+
+The instances are the last parameters. Passing them works without the transformer, and picks another one for a call:
+
+```typescript
+import { dijkstra, graphLike, shortestPath, weightedGraphLike } from "@typesugar/graph";
+import {
+  eqNumber,
+  eqString,
+  hashNumber,
+  hashString,
+  monoidNumber,
+  ordNumber,
+} from "@typesugar/std";
+
+// This package's `Graph`
+shortestPath(g, "a", "d", graphLike(), eqString, hashString);
+dijkstra(g, "a", "d", weightedGraphLike(), eqString, hashString, monoidNumber, ordNumber);
+
+// The `Links` above
+shortestPath(links, 1, 4, linksGraph, eqNumber, hashNumber);
+```
+
+The order is the graph's instance, `Eq<N>`, `Hash<N>`, and for the two Dijkstra functions `Monoid<W>` and `Ord<W>`.
 
 ## What Happens at Build Time
 
@@ -511,16 +516,6 @@ if (buildOrder.ok) {
 ```
 
 This pattern works for build systems, task scheduling, course prerequisites — anything with dependency ordering.
-
-## API Quick Reference
-
-**GraphLike typeclass:**
-
-- `GraphLike`, `WeightedGraphLike` — type interfaces
-- `graphLike` — `GraphLike<Graph, string, GraphEdge>`
-- `weightedGraphLike` — `WeightedGraphLike<Graph, string, GraphEdge, number>`
-
-**Generic algorithms:** `topoSortG`, `hasCyclesG`, `bfsG`, `dfsG`, `reachableG`, `hasPathG`, `shortestPathG`, `dijkstraWithG`, `sccG`
 
 ## Future
 

@@ -674,6 +674,7 @@ console.log(rationalToString(q + b));
 export interface Measure<A> {
   /** @op < */ smaller(a: A, b: A): boolean;
   /** @op * */ times(a: A, b: A): number;
+  /** @op === */ same(a: A, b: A): boolean;
 }
 interface C { kind: "c"; r: number }
 interface S { kind: "s"; s: number }
@@ -683,10 +684,13 @@ const size = (x: Shape): number => (x.kind === "c" ? x.r : x.s);
 export const measureShape: Measure<Shape> = {
   smaller: (a, b) => size(a) < size(b),
   times: (a, b) => size(a) * size(b),
+  same: (a, b) => size(a) === size(b),
 };
 const s: Shape = { kind: "c", r: 1 };
 const t: Shape = { kind: "c", r: 2 };
-console.log(s < t, s * t);
+const u: Shape = { kind: "s", s: 1 };
+// To TypeScript a C and an S have no overlap (TS2367); the instance says if they are the same.
+console.log(s < t, s * t, s === u, t === u);
 `,
     });
     dirs.push(dir);
@@ -704,7 +708,7 @@ console.log(s < t, s * t);
     expect(k3.output).toBe("2/3\n1/12\n2/3\n1/2\n");
     const narrow = run(dir, "narrow.js");
     expect(narrow.status, narrow.output).toBe(0);
-    expect(narrow.output).toBe("true 2\n");
+    expect(narrow.output).toBe("true 2 true false\n");
   });
 });
 
@@ -1413,7 +1417,7 @@ export function size(s: Shape): number {
 }
 `,
       });
-      // A derived constructor is a value. As a type it was hidden (TS2304).
+      // A derived constructor is a value, not a type.
       asType = makeProject({
         "src/type.ts": `import type { Destructure } from "@typesugar/std";
 interface Circled { z: 1 }
@@ -1432,7 +1436,7 @@ export const size = (c: Circled) => c.z;
     it("a constructor used as a type is reported", () => {
       const { output } = cli(asType, "check");
       const reported = [...output.matchAll(/type\.ts(\(\d+,\d+\): error TS\d+)/g)].map((m) => m[1]);
-      expect(reported, output).toEqual(["(5,25): error TS2552", "(6,29): error TS2304"]);
+      expect(reported, output).toEqual(["(5,25): error TS2749", "(6,29): error TS2749"]);
     });
 
     it("valid code is clean in check and build, and runs", () => {

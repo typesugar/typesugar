@@ -874,12 +874,15 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
 
    _Suppression rules: when each goes._ Every rule in `@typesugar/macros` hides an error
    the expansion removes, so B never reports it. Any rule added before W6 joins this
-   list.
+   list. So does the check of the source with the derived code in it, which isn't a rule but
+   serves only the source check: `derived-files.ts`, `derived-check.ts` and `derived-code.ts`,
+   with the last one's exception in `CLAUDE.md` and the tests of all three.
 
    | Rule                                                                   | What it hides in A                                                    | Why B doesn't report it                                                  | Deleted                                |
    | ---------------------------------------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------ | -------------------------------------- |
    | `ExtensionMethodCall`, `ExtensionImport`                               | The missing method (TS2339, TS2551); the import only the rewrite uses | The call is rewritten to a function call that uses the import            | W6                                     |
-   | `DerivedCompanionAccess`, `DerivedDeclarationReference`                | References to generated companions                                    | The companion exists in B                                                | W6                                     |
+   | `DerivedDeclarationReference`                                          | Imports and exports of generated companions                           | The companion exists in B                                                | W6                                     |
+   | Files with derived values (`checkWithDerivedCode`, not a rule)         | Nothing: it types uses of companions and constructors                 | They exist in B                                                          | W6                                     |
    | `MacroDecorator`, `JSDocDeriveImport`                                  | Decorators TypeScript rejects; imports used only by a JSDoc tag       | The expansion removes the decorator; policy 5 covers the import          | W6                                     |
    | `MacroCallChain`, `MatchSwitch`, `ComprehensionBlock`, `ContractBlock` | "Cannot find name" for names the construct binds                      | The expansion declares them                                              | W6                                     |
    | `OperatorOverload`, `RewrittenOperatorResult`                          | Operators on non-numeric types and their results                      | The operator is rewritten to the instance call                           | W6                                     |
@@ -893,7 +896,7 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
    suites (`tests/diagnostic-suppression-*.test.ts`, `opaque-assignment-suppression`,
    `opaque-annotation-erasure`, `check-build-agreement.test.ts`, `cli-exit-codes.test.ts`,
    `strict-check.test.ts`, `strict-output`, `match-fp-strict-output`,
-   `operator-check-diagnostics.test.ts`, `cli-companion-access.test.ts`,
+   `operator-check-diagnostics.test.ts`,
    `language-service-generated-diagnostics`, `playground-examples`) become corpus cases or
    move to the W1 checker, run against both models until W6 and against B after it. The
    must-report suite keeps its expectations: it is the floor B must meet. The position

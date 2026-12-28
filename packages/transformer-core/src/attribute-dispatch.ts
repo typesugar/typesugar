@@ -15,14 +15,16 @@
 import * as ts from "typescript";
 import {
   globalResolutionScope,
+  isInDeclaration,
   isInOptedOutScope,
   isMacroOptedOut,
   type AttributeMacro,
   type MacroContextImpl,
 } from "@typesugar/core";
-import { withDeriveMembers, type DeriveMember } from "@typesugar/macros";
+import { isTypeDeclaration, withDeriveMembers, type DeriveMember } from "@typesugar/macros";
 import { createMacroErrorStatement } from "./transformer-utils.js";
 import { expandDeriveDecorator, functionsFirst } from "./macro-helpers.js";
+import { markDerived } from "./origin-tags.js";
 import { reportRenamedMacro } from "./retired-names.js";
 
 /** One attribute-macro use: a decorator, or a JSDoc tag. */
@@ -44,8 +46,6 @@ export interface AttributeSource {
    * (a tag's own line is inside the comment block).
    */
   optOutAt: ts.Node;
-  /** A real decorator's identifier, resolved through the checker; none for a tag. */
-  identNode?: ts.Identifier;
   /**
    * A `@derive` written as documentation (`@derive Eq, then ...`): applied to
    * a type declaration, but never reported (TS9102) on anything else.
@@ -85,11 +85,6 @@ export interface AttributeExpansion {
   /** Whether the macro of the contract block ran, as `block` or as a source. */
   ranBlock: boolean;
 }
-
-const isTypeDeclaration = (
-  node: ts.Node
-): node is ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration =>
-  ts.isInterfaceDeclaration(node) || ts.isClassDeclaration(node) || ts.isTypeAliasDeclaration(node);
 
 /**
  * Expand `sources` on `target`, in `expandAfter` order. `declaration` is the
@@ -137,15 +132,13 @@ export function expandAttributeSources(
       if (macroName === "deriving") {
         reportRenamedMacro(ctx, source.reportAt, "deriving", "derive");
       }
-      const derives = expandDeriveDecorator(
-        ctx,
-        verbose,
-        source.decorator,
-        declaration,
-        args,
-        members
-      );
+      // In a `declare namespace` it would be code that is checked and never written.
+      const isWritten = !isTypeDeclaration(declaration) || !isInDeclaration(declaration);
+      const derives = isWritten
+        ? expandDeriveDecorator(ctx, verbose, source.decorator, declaration, args, members)
+        : undefined;
       if (derives) {
+        markDerived(derives, declaration as ts.DeclarationStatement);
         extras.push(...derives);
         // Several @derive sources: functions before namespaces (TS2434).
         extras.splice(0, extras.length, ...functionsFirst(extras));
@@ -225,8 +218,15 @@ export function expandAttributeSources(
   }
 
   if (members.length > 0 && isTypeDeclaration(declaration) && declaration.name) {
+    const before = new Set<ts.Node>(ts.isClassLike(current) ? current.members : extras);
     const written = withDeriveMembers(current, declaration.name.text, members, extras);
-    current = written.target;
+    const { target: made } = written;
+    const all = ts.isClassLike(made) ? made.members : written.extras;
+    markDerived(
+      all.filter((node) => !before.has(node)),
+      declaration
+    );
+    current = made;
     extras.splice(0, extras.length, ...written.extras);
   }
 
