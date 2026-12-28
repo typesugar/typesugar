@@ -47,8 +47,6 @@ const PASSED_ONLY: Reasons = {
     "private to the file, whose functions give it for each class of graphology",
   "packages/graph/src/typeclass.ts#ownGraph":
     "private to the file, whose functions give it for every type that extends Graph",
-  "packages/effect/src/macros/layer-graph.ts#layerGraphLike":
-    "passed, to the functions of @typesugar/graph",
 };
 
 /**
