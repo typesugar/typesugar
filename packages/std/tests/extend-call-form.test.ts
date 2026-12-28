@@ -127,7 +127,15 @@ export const call = () => ${call};`);
       ["extend(missing).trim()", "check the value first"],
       // An entry of the type may be a method, and `undefined` has none.
       ["extend(nothing).first()", "check the value first"],
-      ["extend(new Date()).stub()", "'Date' has no method 'stub'"],
+      [
+        "extend(new Date()).stub()",
+        "'stub' is declared only in a `declare global`. If it exists when the program runs, " +
+          "write new Date().stub().",
+      ],
+      [
+        "extend(note ? new Date() : new Date(0)).stub()",
+        "write (note ? new Date() : new Date(0)).stub().",
+      ],
       ["extend(untyped).label()", "typesugar can't tell the type of the value"],
       ["extend(untyped).shout()", "typesugar can't tell the type of the value"],
       ["extend(note as any).nosuch()", "typesugar can't tell the type of the value"],

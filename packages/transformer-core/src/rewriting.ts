@@ -741,6 +741,16 @@ export function reportNothingExtends(
       ? `there is no ${typeclasses.join(" or ")} instance for it in scope and no extension ` +
         `'${method}' that takes it`
       : `there is no extension '${method}' in scope that takes it`;
+  if (own) {
+    // A polyfill, or a method of an interface that is itself in the `declare global`.
+    const plain = ts.isLeftHandSideExpression(value) ? text : `(${text})`;
+    ctx.reportError(
+      at,
+      `${call}: ${missing}, and '${method}' is declared only in a \`declare global\`. If it exists ` +
+        `when the program runs, write ${plain}.${method}().`
+    );
+    return;
+  }
   ctx.reportError(
     at,
     `${call}: '${typeText}' has no method '${method}', and ${missing}, so the call would fail when ` +
