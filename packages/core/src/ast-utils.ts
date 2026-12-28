@@ -839,6 +839,12 @@ export function isInCommentLine(before: string): boolean {
   return /^\s*(\*(?!\s*as\b)|\/\/)/.test(before) && !/\*\/|[\r\u2028\u2029]/.test(before);
 }
 
+/** What follows a JSDoc tag's name on its line: `Eq<Point>` for `@impl Eq<Point>`. */
+export function textBesideTag(tag: ts.JSDocTag): string {
+  const text = tag.getSourceFile().text.slice(tag.tagName.end);
+  return /^[^\r\n]*?(?=\s*(?:\*+\/|[\r\n]|$))/.exec(text)![0].trim();
+}
+
 /**
  * Where a tag stands: at the start of a comment line, after something else on
  * its line, or in an example (a fence, backticks, a comment in a comment, or the text

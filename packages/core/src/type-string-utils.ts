@@ -91,21 +91,27 @@ export function splitTopLevelTypeArgs(text: string): string[] {
 
 /**
  * Parse a type instantiation string like "Numeric<Expression<number>>"
- * into its base name and inner content.
+ * into its base name, its inner content and what follows it.
  *
  * @example
- * parseTypeInstantiation("Show<number>")                    // { base: "Show", args: "number" }
- * parseTypeInstantiation("Numeric<Expression<number>>")     // { base: "Numeric", args: "Expression<number>" }
+ * parseTypeInstantiation("Show<number>")                    // { base: "Show", args: "number", rest: "" }
+ * parseTypeInstantiation("Numeric<Expression<number>>")     // { base: "Numeric", args: "Expression<number>", rest: "" }
  * parseTypeInstantiation("number")                          // undefined
  */
-export function parseTypeInstantiation(text: string): { base: string; args: string } | undefined {
+export function parseTypeInstantiation(
+  text: string
+): { base: string; args: string; rest: string } | undefined {
   const openBracket = text.indexOf("<");
   if (openBracket === -1) return undefined;
   const base = text.slice(0, openBracket).trim();
   if (!base) return undefined;
   const closeBracket = findMatchingCloseBracket(text, openBracket);
   if (closeBracket === -1) return undefined;
-  return { base, args: text.slice(openBracket + 1, closeBracket).trim() };
+  return {
+    base,
+    args: text.slice(openBracket + 1, closeBracket).trim(),
+    rest: text.slice(closeBracket + 1).trim(),
+  };
 }
 
 // =============================================================================

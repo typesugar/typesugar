@@ -26,6 +26,7 @@ import {
   deriveMacroAt,
   isJSDocTagAtLineStart,
   jsDocTagPosition,
+  textBesideTag,
   deriveNamesOf,
   isSyntheticNode,
   declaringFiles,
@@ -289,17 +290,34 @@ export function implTagOf(target: ts.Node): ts.JSDocTag | undefined {
     .find((t) => t.tagName.text === "impl" && isJSDocTagAtLineStart(t));
 }
 
-/** An `@impl` after other text on its line, which makes it no tag: `/** The links. @impl *\/`. */
+/**
+ * An `@impl` after other text on its line, which makes it no tag: `/** The links. @impl *\/`. With
+ * more beside it than the type of the instance, it is a mention: "so it has no @impl tag".
+ */
 export function misplacedImplOf(target: ts.Node): ts.JSDocTag | undefined {
   return ts
     .getJSDocTags(taggedNode(target))
-    .find((t) => t.tagName.text === "impl" && jsDocTagPosition(t) === "mid-line");
+    .find(
+      (t) =>
+        t.tagName.text === "impl" &&
+        jsDocTagPosition(t) === "mid-line" &&
+        isTextOfImpl(textBesideTag(t))
+    );
 }
+
+/** Nothing or a type, such as `Ord<number>`. A description (`- by size`) or another tag can follow. */
+function isTextOfImpl(text: string): boolean {
+  const type = withoutBrackets(text.replace(/(?:^|\s)(?:-\s|@).*$/, ""));
+  const named = parseTypeInstantiation(type);
+  return type === "" || (!!named && !/\s/.test(named.base) && named.rest === "");
+}
+
+/** `Ord<number>` for `("Ord<number>")`. */
+const withoutBrackets = (text: string): string => text.replace(/^["'()\s]+|["'()\s]+$/g, "");
 
 /** What the `@impl` tag of a declaration says: `Ord<number>`, also in `@impl("Ord<number>")`. */
 export function implTextOf(target: ts.Node): string {
-  const text = ts.getTextOfJSDocComment(implTagOf(target)?.comment) ?? "";
-  return text.replace(/^["'()\s]+|["'()\s]+$/g, "");
+  return withoutBrackets(ts.getTextOfJSDocComment(implTagOf(target)?.comment) ?? "");
 }
 
 /** The typeclass and the types that the `@impl` tag of a declaration names, as written: `Ord`, `number`. */
