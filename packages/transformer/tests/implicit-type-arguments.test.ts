@@ -1574,8 +1574,14 @@ export function f<A>(${params}): string { return S.show(a); }
       1,
     ],
     [
-      "that is a union, of which one requires it",
-      `((a: number, S?: Show<number>) => string) | ((a: 1 | "x", S: Show<number>) => string)`,
+      "that is a union, of which one doesn't have it",
+      `((a: any, S: Show<number>) => string) | ((a: number) => string)`,
+      1,
+    ],
+    ["that is a union of one without it and a string", `((a: number) => string) | string`, 1],
+    [
+      "that is a union, of which each requires it",
+      `((a: number, S: Show<number>) => string) | ((a: 1 | "x", S: Show<number>) => string)`,
       0,
     ],
     [
@@ -1592,6 +1598,22 @@ export const f: ${type} = (a, S: Show<number> = implicit()) => S.show(a);
     });
     expect(errors).toHaveLength(count);
     if (count > 0) expect(errors[0]).toContain("Add it to that type: S?: Implicit<Show<number>>");
+  });
+
+  it("one is an error in a union of objects, whose kind says which function it has", () => {
+    const { errors } = transform({
+      "main.ts": `${HEAD}
+type Handler =
+  | { kind: "text"; go: (a: string, S: Show<number>) => string }
+  | { kind: "plain"; go: (a: number) => string };
+export const use = (h: Handler, S: Show<number>) => (h.kind === "plain" ? h.go(1) : h.go("1", S));
+export const make = (kind: Handler["kind"]): Handler =>
+  ({ kind, go: (a: any, S: Show<number> = implicit()) => S.show(a) });
+`,
+    });
+    expect(errors).toEqual([
+      expect.stringContaining("Add it to that type: S?: Implicit<Show<number>>"),
+    ]);
   });
 
   it("undefined passed for it is an error, and what may be undefined a warning", () => {

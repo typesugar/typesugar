@@ -26,7 +26,6 @@ import {
   isImplicitDefault,
   isImplicitParameter,
   isNamedType,
-  isRequiredArgument,
   unfilledDefault,
 } from "./implicit-names.js";
 import {
@@ -78,7 +77,7 @@ export function reportUnfillableDefaults(ctx: MacroContext, decl: ts.SignatureDe
       }
       const place = placeOf(ctx.typeChecker, decl);
       const hiding = place?.signatures.find((s) => hidesParameter(ctx.typeChecker, s, i));
-      if (place && hiding && !isRequiredByOne(ctx.typeChecker, decl, place.type, i)) {
+      if (place && hiding) {
         const type = ctx.typeChecker.typeToString(place.type);
         const why = `Calls see the type of its place, \`${type}\`, which doesn't show it`;
         const help = isInComment(hiding.getDeclaration())
@@ -92,21 +91,8 @@ export function reportUnfillableDefaults(ctx: MacroContext, decl: ts.SignatureDe
 
 /** Does `seen`, which is what calls see, leave out that they fill in its parameter `i`? */
 function hidesParameter(checker: ts.TypeChecker, seen: ts.Signature, i: number): boolean {
-  // For a union, TypeScript combines signatures, and what it makes has no declaration of its own.
-  const same = seen.parameters[i]?.valueDeclaration ?? valueParameters(seen.getDeclaration())[i];
+  const same = seen.parameters[i]?.valueDeclaration;
   return !same || canBeLeftOut(checker, same);
-}
-
-/** Does one member of the union `type` require its parameter `i`? Every call of the union, at `at`, then passes it. */
-function isRequiredByOne(checker: ts.TypeChecker, at: ts.Node, type: ts.Type, i: number): boolean {
-  const requiresIt = ({ parameters }: ts.Signature): boolean => {
-    const d = parameters[i]?.valueDeclaration;
-    if (!d || canBeLeftOut(checker, d)) return false;
-    return !ts.isParameter(d) || isRequiredArgument(checker, at, d, parameters[i]);
-  };
-  const all = checker.getNonNullableType(type);
-  const members = all.isUnion() ? all.types.map((member) => member.getCallSignatures()) : [];
-  return members.some((overloads) => overloads.length > 0 && overloads.every(requiresIt));
 }
 
 /** Can a call leave out the parameter that `d` declares, with nothing to fill it in? */
@@ -130,8 +116,23 @@ function isRest(d: ts.Declaration): boolean {
 function placeOf(checker: ts.TypeChecker, decl: ts.SignatureDeclaration) {
   if (!ts.isArrowFunction(decl) && !ts.isFunctionExpression(decl)) return undefined;
   const type = placeTypeOf(checker, decl);
-  const signatures = type && checker.getNonNullableType(type).getCallSignatures();
-  return type && { type, signatures: signatures!.filter((s) => s.getDeclaration()) };
+  if (!type) return undefined;
+  const signatures = signaturesIn(checker, type, ts.SignatureKind.Call);
+  return { type, signatures: signatures.filter((s) => s.getDeclaration()) };
+}
+
+/**
+ * The signatures of each member of `type`. Not those that TypeScript combines for a call of a union:
+ * a value that is narrowed to one member is called as that one.
+ */
+function signaturesIn(
+  checker: ts.TypeChecker,
+  type: ts.Type,
+  kind: ts.SignatureKind
+): readonly ts.Signature[] {
+  const own = checker.getNonNullableType(type);
+  const members = own.isUnion() ? own.types : [own];
+  return members.flatMap((member) => checker.getSignaturesOfType(member, kind));
 }
 
 /** Those in `{ S = implicit() }`. */
@@ -168,9 +169,8 @@ export function reportHiddenInstance(ctx: MacroContext, value: ts.Expression): v
   const place = placeTypeOf(checker, value);
   if (!place) return;
   const type = checker.getNonNullableType(place);
-  const calls = (type.isUnion() ? type.types : [type]).flatMap((t) =>
-    isClass ? t.getConstructSignatures() : t.getCallSignatures()
-  );
+  const { Call, Construct } = ts.SignatureKind;
+  const calls = signaturesIn(checker, type, isClass ? Construct : Call);
   if (calls.length === 0) return;
   const params = valueParameters(signature.getDeclaration());
   const index = params.findIndex((p) => isImplicitParameter(p, checker));
