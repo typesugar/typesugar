@@ -102,6 +102,54 @@ export const m = max(1, 2, ordNumber);
     result.dispose();
   });
 
+  it.each([
+    [
+      "a function used without its instance",
+      `import { implicit, type Show } from "typesugar";
+function show(a: number, S: Show<number> = implicit()): string { return S.show(a); }
+export const f: (a: number) => string = show;
+`,
+      ["[TS9018] `show` needs `S`"],
+    ],
+    [
+      "a refined type made from an any",
+      `import type { Positive } from "@typesugar/type-system";
+import { VERSION } from "~/version";
+export const p: Positive = JSON.parse(VERSION);
+`,
+      ["This has type any, or holds one, and is used as the refined type Positive"],
+    ],
+    [
+      "nothing wrong with a refined type",
+      `import type { Positive } from "@typesugar/type-system";
+import { VERSION } from "~/version";
+export const twice = (p: Positive) => p * 2 + VERSION.length;
+`,
+      [],
+    ],
+  ])("finds %s in a file that another transformer changed", (_, code, errors) => {
+    const file = path.join(dir, "changed.ts");
+    fs.writeFileSync(file, code);
+    fs.writeFileSync(path.join(dir, "version.ts"), `export const VERSION = "1";\n`);
+    const paths = { "~/*": [path.join(dir, "*")] };
+    const program = ts.createProgram([file], { ...options, paths });
+    const added: ts.Diagnostic[] = [];
+    const extras = { ts, addDiagnostic: (d: ts.Diagnostic) => added.push(d) };
+    // It writes the paths of imports out, and adds a statement.
+    const other: ts.TransformerFactory<ts.SourceFile> = (context) => (sf) => {
+      const visit = (node: ts.Node): ts.Node =>
+        ts.isStringLiteral(node) && node.text.startsWith("~/")
+          ? ts.factory.createStringLiteral(node.text.replace("~", "."))
+          : ts.visitEachChild(node, visit, context);
+      const { factory } = ts;
+      const statements = sf.statements.map((s) => visit(s) as ts.Statement);
+      return factory.updateSourceFile(sf, [...statements, factory.createEmptyStatement()]);
+    };
+    const before = [other, tsPatchEntry(program, {}, extras)];
+    program.emit(undefined, () => {}, undefined, false, { before });
+    expect(added.map((d) => messages([d]))).toEqual(errors.map((e) => expect.stringContaining(e)));
+  });
+
   it("rejects a program from a TypeScript that numbers types differently", () => {
     const program = ts.createProgram([mainPath], options);
     const old = { ...ts, version: "5.9.3", versionMajorMinor: "5.9" } as unknown as typeof ts;

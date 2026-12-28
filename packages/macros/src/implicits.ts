@@ -50,7 +50,6 @@
 
 import * as ts from "typescript";
 import {
-  declaringFileOf,
   defineExpressionMacro,
   globalRegistry,
   hasSourceText,
@@ -93,7 +92,7 @@ import {
 import { isSameType, isTypeReference } from "./same-type.js";
 import { summonInstanceExpression } from "./typeclass.js";
 import { BindingTypes } from "./binding-types.js";
-import { programHasImplicits, reportUndefinedInstances } from "./unfilled-implicits.js";
+import { reportUndefinedInstances } from "./unfilled-implicits.js";
 import { canBeDerived, derivationForFix, tryDeriveViaGeneric } from "./auto-derive.js";
 import type { InstanceType } from "./generic-instance.js";
 import { useInstance } from "./instance-use.js";
@@ -109,7 +108,7 @@ import {
   typeclassNodeOf,
   typeNameOf,
 } from "./implicit-names.js";
-import { mayDeclareImplicits } from "./implicit-files.js";
+import { mayTakeImplicits } from "./implicit-files.js";
 import {
   decidingArguments,
   type FillableCall,
@@ -983,9 +982,12 @@ function instanceFor(
   try {
     const types = typesWanted(ctx.typeChecker, wanted[0]);
     // Has TypeScript compared the other types with the instance, which is in the call, and refused it?
-    const isInCall = decidingArguments(callExpr).length > 0;
-    const isRefused = isInCall && isRefusedCall(ctx.program, callExpr);
-    const find = isInCall && !isRefused ? findDeciding : findForArguments;
+    // What it says is about another type where a comprehension binds a name that hides a variable.
+    const isCompared =
+      decidingArguments(callExpr).length > 0 &&
+      !new BindingTypes(ctx.program).hidingNameIn(writtenArguments(callExpr));
+    const isRefused = isCompared && isRefusedCall(ctx.typeChecker, callExpr);
+    const find = isCompared && !isRefused ? findDeciding : findForArguments;
     const again = () => find(ctx, typeclass, wanted, types, callExpr, { target });
     const result = again();
     const found = result.kind === "found" ? result.found : undefined;
@@ -1141,15 +1143,13 @@ function calledFunction(ctx: AskingContext, callExpr: FillableCall): Called | un
   const { program, typeChecker: checker } = ctx;
   const args = writtenArguments(callExpr);
   try {
-    if (!programHasImplicits(ctx)) return undefined;
     const signature = checker.getResolvedSignature(callExpr);
     if (!signature) return undefined;
     const target = functionCallTarget(ctx, callExpr);
     if (target) {
       return hasImplicitParams(target, checker) ? { decl: target, args: args.slice(1) } : undefined;
     }
-    const file = declaringFileOf(signature);
-    if (file && !mayDeclareImplicits(program, file)) return undefined;
+    if (!mayTakeImplicits(program, signature)) return undefined;
     const decl = signature.getDeclaration() as ts.SignatureDeclaration | undefined;
     return decl?.parameters && hasImplicitParams(decl, checker)
       ? { decl, args, signature }

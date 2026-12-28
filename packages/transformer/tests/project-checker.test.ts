@@ -17,11 +17,21 @@ import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import * as ts from "typescript";
 import { config, isTypeNodeNameableAt } from "@typesugar/core";
-import { createPipeline, type TransformationPipeline } from "../src/pipeline.js";
+import { expandProgramSources } from "../src/declarations.js";
+import {
+  createPipeline,
+  macroTransformerFactory,
+  type TransformationPipeline,
+} from "../src/pipeline.js";
 import { type Api, startApi, stopApis } from "../src/project-checker/api.js";
 import { createChecker } from "../src/project-checker/checker.js";
 import { Failures } from "../src/project-checker/failure.js";
-import { projectProgramMaker } from "../src/project-checker/index.js";
+import {
+  projectProgramMaker,
+  useProjectChecker,
+  withLazyFiles,
+} from "../src/project-checker/index.js";
+import { isParsed } from "../src/project-checker/lazy-file.js";
 import { type Opened, openProgram } from "../src/project-checker/open.js";
 import { createProjectHost, inProject, runnableTypeScript } from "../src/project-typescript.js";
 import { readTsConfig } from "../src/tsconfig-utils.js";
@@ -544,6 +554,7 @@ export const same = (a: Point, b: Point) => summon<Eq<Point>>().equals(a, b);
 describe("the project's checker", { timeout: 60_000 }, () => {
   afterEach(() => {
     delete process.env.TYPESUGAR_CHECKER;
+    config.reset();
     stopApis();
     vi.restoreAllMocks();
   });
@@ -1111,6 +1122,52 @@ export const ${name} = (xs: number[]) => seq: { x << xs } yield: { x };
     for (const nth of [1, 2, 3]) {
       expect(messagesFailingAt(nth)).toEqual([expect.stringContaining(FAILED)]);
     }
+  });
+
+  it("parses no declaration file that can't have the instance or the code it looks for", () => {
+    const dir = makeProject({
+      "limits.d.ts": "export declare const least: number, most: bigint;\n",
+      "shows.d.ts": `import type { Show } from "./show";
+export declare const range: { from: number; to: number }, showDate: Show<Date>;\n`,
+      "show.ts": `/** @typeclass */
+export interface Show<A> { show(a: A): string }\n`,
+      "main.ts": `import { implicit } from "typesugar";
+import { least } from "./limits";
+import type { Show } from "./show";
+import { showDate } from "./shows";
+type Later = Promise<number>;
+/** @impl Show<Later> */
+export const later: Show<Later> = { show: (a) => Object.keys(a).join() };
+/** @impl Show<{ size: number }> */
+export const sized: Show<{ size: number }> = { show: (a) => String(Math.round(a.size)) };
+export const sizeOf = (item: Readonly<{ size: number }>): number => item.size;
+function shown<A>(a: A, S: Show<A> = implicit()): string { return S.show(a); }
+declare const soon: Later;
+export const all = [shown(soon), shown({ size: least }), shown(new Date(0), showDate)];
+`,
+    });
+    config.set({ checker: "project" });
+    const configFile = path.join(dir, "tsconfig.json");
+    const { options, fileNames } = readTsConfig(configFile);
+    const { program, diagnostics, expanded } = inProject(configFile, () => {
+      // As the command makes it.
+      const host = withLazyFiles(createProjectHost(options), options);
+      const program = ts.createProgram(fileNames, options, host);
+      useProjectChecker(program);
+      const diagnostics: string[] = [];
+      const onDiagnostic = ({ message }: { message: string }) => diagnostics.push(message);
+      const factory = macroTransformerFactory(program, { onDiagnostic });
+      return { program, diagnostics, expanded: expandProgramSources(program, factory) };
+    });
+    expect(diagnostics).toEqual([]);
+    // Both calls have their instance, and a copy of `shown` made for it.
+    expect(expanded.get(path.join(dir, "src/main.ts"))!.text).toMatch(
+      /\[__typesugar___shown_\w+\(soon\), __typesugar___shown_\w+\(\{ size: least \}\)/
+    );
+    const parsed = program.getSourceFiles().filter(isParsed);
+    const names = parsed.map((f) => path.basename(f.fileName));
+    expect(names).toContain("shows.d.ts"); // `showDate` may be an instance, without a tag.
+    expect(names.filter((name) => /^(lib|limits)\./.test(name))).toEqual([]);
   });
 
   it("has `Ord` refuse a mapped type where it can't tell whose fields it has", () => {

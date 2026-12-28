@@ -50,7 +50,7 @@ import { abs, ceil, floor, sqrt, sin, cos } from "@typesugar/std";
 
 A method the type already has natively (`[1, 2].map(...)`) is never rewritten.
 
-**With a ts-patched `tsc`**, which checks the source before typesugar runs, also list `"types": ["@typesugar/std/globals"]` in its tsconfig. It declares these functions as methods of Number, String, Array, ReadonlyArray, Map, Promise, Date and Boolean. Nothing else needs it: see [the tsc guide](https://github.com/typesugar/typesugar/blob/main/docs/getting-started/environments/tsc.md#stds-methods-on-built-in-types).
+**With a ts-patched `tsc`**, which checks the source before typesugar runs, also list `"types": ["@typesugar/std/globals"]` in its tsconfig. It declares these functions as methods of Number, String, Array, ReadonlyArray, Map, Promise, Date and Boolean, and of std's `Range`. Nothing else needs it: see [the tsc guide](https://github.com/typesugar/typesugar/blob/main/docs/getting-started/environments/tsc.md#stds-methods-on-built-in-types).
 
 ### Ranges (Scala/Kotlin-style)
 

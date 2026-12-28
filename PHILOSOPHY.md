@@ -200,46 +200,32 @@ match(shape)
 
 The macro figures out how to discriminate.
 
-### `@adt` -- Zero-cost algebraic data types
+### Constructors from the type
 
-TypeScript's discriminated unions require manual boilerplate: tag fields, constructor functions, type guards. The `@adt` macro eliminates all of it.
-
-```typescript
-interface Paid {
-  amount: Money;
-}
-interface Pending {}
-interface Failed {
-  reason: string;
-}
-
-/** @adt */
-type Status = Paid | Pending | Failed;
-```
-
-The macro:
-
-1. **Analyzes distinguishability** -- builds a matrix of which variant pairs can be told apart by field presence alone
-2. **Injects `_tag` only where needed** -- if variants are structurally distinguishable (unique fields), no tag is added
-3. **Generates constructors** -- `Paid(amount)`, `Pending()`, `Failed(reason)`
-4. **Generates type guards** -- `isPaid()` uses `"amount" in value`, `isPending()` uses `!("amount" in value) && !("reason" in value)`
-
-The key insight: most ADTs in practice **are** structurally distinguishable. `@adt` avoids the Haskell/Rust pattern of always adding tags. When tags are genuinely needed (two variants with identical fields), they're injected automatically via intersection types -- the programmer never writes `_tag` by hand.
-
-This composes with `match`:
+A discriminated union needs a constructor per member, and patterns that take the members apart. `@derive(Destructure)` generates both from the type:
 
 ```typescript
+import { type Destructure, match } from "@typesugar/std";
+
+/** @derive(Destructure) */
+type Status =
+  | { kind: "paid"; amount: Money }
+  | { kind: "pending" }
+  | { kind: "failed"; reason: string };
+
 function describe(s: Status): string {
   return match(s)
-    .case({ amount: a })
+    .case(Paid(a))
     .then(`Paid ${a}`)
-    .case({ reason: r })
+    .case(Failed(r))
     .then(`Failed: ${r}`)
     .else("Awaiting payment");
 }
+
+describe(Failed("card declined"));
 ```
 
-No runtime wrapper. No tag boilerplate. Just types and field presence.
+`Failed("card declined")` is the plain object `{ kind: "failed", reason: "card declined" }`, and the patterns compile to checks of `kind` and field reads.
 
 ### Deriving is one annotation away
 

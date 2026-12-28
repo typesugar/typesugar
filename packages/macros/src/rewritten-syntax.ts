@@ -10,7 +10,7 @@
  *
  * Each question is put to the function the rewrite itself decides by, for the
  * file the body is written in: extension methods to extension-imports.ts,
- * operators to operator-chain-types.ts, `@opaque`/`@adt` members to core's
+ * operators to operator-chain-types.ts, `@opaque` members to core's
  * index of type rewrites. All read declarations, so transform order doesn't
  * matter (CLAUDE.md, "Resolving things a macro just generated").
  */
@@ -219,8 +219,8 @@ function isMacro(
   if (ts.isPropertyAccessExpression(callee) && !isNamespace(checker, callee.expression)) {
     return globalRegistry.getAll().some((macro) => macro.name.endsWith(`.${name.text}`));
   }
-  const declarations = symbol?.getDeclarations() ?? [];
-  return isMacroName(name.text) && declarations.every((d) => d.getSourceFile().isDeclarationFile);
+  if (!isMacroName(name.text)) return false; // Before the declarations: to read them parses their files.
+  return (symbol?.getDeclarations() ?? []).every((d) => d.getSourceFile().isDeclarationFile);
 }
 
 /** Is `expression` a namespace import (`import * as T from "typesugar"`)? */
@@ -242,7 +242,7 @@ function isMacroName(name: string): boolean {
 
 /**
  * Is the member `access` names one the transformer supplies, by the receiver's
- * type at the read? A method or accessor of an `@opaque` or `@adt` type; an
+ * type at the read? A method or accessor of an `@opaque` type; an
  * extension method, also one that replaces a member the type has (a `declare
  * global` stub, `Range`'s own `step`); or a method the type doesn't have (a
  * typeclass method written as one). Another library's `declare global` member
