@@ -22,7 +22,7 @@ import {
 } from "@typesugar/core";
 import {
   calledExtension,
-  hasOwnMethod,
+  declaresMethod,
   hasSeveralExtensionsNamed,
   mayHaveMethod,
   type ExtensionImportEnv,
@@ -431,6 +431,9 @@ export function reportMethodChange(
     if (extension) return { extension };
     const [instance] = left ? instancesForMethod(ctx, left) : [];
     if (instance) return instance;
+    // `extend(x)` of an `x` that may be `undefined` is an error (`reportNothingExtends`).
+    const { type } = use.receiver;
+    if (use.isExtend && ctx.typeChecker.getNonNullableType(type) !== type) return "error";
     return mayHaveMethod(ctx.typeChecker, receiver.type, method) ? "own" : "error";
   };
   reportOtherMethod(ctx, use.at, methodBefore(ctx, use), now ?? instead());
@@ -477,6 +480,7 @@ function methodBefore(ctx: MacroContext, use: MethodUse): MethodBefore {
     isMaybe ? checker.getNullableType(type, missing) : type;
   const asked = asBefore(receiver.type);
   const before = { ...importsOf(ctx), isBefore: true, isLaterInChain };
+  const extension = calledExtension(before, use.at, method, asked, argumentCount);
   const written = isExtend
     ? [...new Set([checker.getBaseTypeOfLiteralType(receiver.type), receiver.type])]
     : (use.types ?? [receiver.type]);
@@ -493,10 +497,11 @@ function methodBefore(ctx: MacroContext, use: MethodUse): MethodBefore {
         (t) => !(t.flags & ts.TypeFlags.TypeParameter) && (isExtend || !isBuiltinMethodReceiver(t))
       )
       .map(asBefore),
+    // It took a member of type `any` or `Function` for no method, so an extension came first.
     isOwn:
-      (!isExtend && !isMaybe && hasOwnMethod(checker, receiver.type, method)) ||
+      (!isExtend && !isMaybe && !extension && declaresMethod(checker, receiver.type, method)) ||
       wasInlined(ctx, receiver.expression, method),
-    extension: calledExtension(before, use.at, method, asked, argumentCount),
+    extension,
     again: () => instancesForMethod(ctx, use),
   };
 }
