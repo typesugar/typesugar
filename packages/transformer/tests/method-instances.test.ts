@@ -1172,6 +1172,22 @@ export const is = new Money(5).uses(new Money(5));`,
     ]);
   });
 
+  // remove-in 0.7.0: this, with TS9054
+  it("says so beside a member of type `Function` too, which 0.5 took for no method", () => {
+    const rest = `/** @impl */ const eqFunction: Eq<Function> = { equals: () => true, notEquals: () => false };
+/** @extension */ function equals(a: { cents: number }, b: unknown) { return "ext"; }`;
+    const own = `equals: Function = () => "own";`;
+    const uses = ["extend(this).equals(other)", "this.equals(other)"];
+    const { code, diagnostics } = transformAll(main("/** @derive(Eq) */", own, rest, ...uses));
+    expect(run(code, "main.ts", PACKAGES).is).toEqual([true, "own"]);
+    expect(diagnostics["main.ts"]).toEqual([
+      expect.stringContaining("now uses Money.Eq. typesugar 0.5 called the function equals"),
+      expect.stringContaining(
+        "now calls the value's own. typesugar 0.5 called the function equals"
+      ),
+    ]);
+  });
+
   it("runs a generic instance, which can lack its part", () => {
     const box = (instance: string): Files => ({
       "main.ts": `import type { Show } from "@typesugar/std";
