@@ -67,7 +67,7 @@ typesugar, not just Result. Tracked inline in `src/macros/specialize.ts`.
 
 - [ ] **Deduplication / hoisting** — Currently each call site generates a fresh inlined copy.
       If 50 call sites specialize `parseAge → Option`, we get 50 identical functions. Need to
-      hoist specialized functions to module scope with a cache key (`fnName × targetAlgebra`),
+      hoist specialized functions to module scope with a cache key (the function and its instances),
       generating one `const __parseAge_Option = ...` and reusing it. (C++ COMDAT folding model.)
 
 - [ ] **Early-return inlining** — `classifyInlineFailure()` rejects functions with early
@@ -85,7 +85,7 @@ typesugar, not just Result. Tracked inline in `src/macros/specialize.ts`.
 - [ ] **`@typesugar/result` package** — New package with:
   - `Result<E, T>` type (param order: error first)
   - `ok(value)` / `err(error)` constructors (expression macros, inline to target constructors)
-  - Result algebra instances: Option, Either, Unsafe (bare T), Promise
+  - Typeclass instances for `Result`
   - Extension methods: `.map()`, `.flatMap()`, `.unwrapOr()`, `.toOption()`, `.toEither()`, etc.
   - FlatMap registration for `let:/yield:` do-notation
   - `match()` integration (discriminant: `ok`)

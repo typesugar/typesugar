@@ -1,8 +1,8 @@
 /**
  * specialization.ts: a caught checker failure that skips a specialization
  * is reported once, at the call (CLAUDE.md; review 8). The mechanism is
- * `warnCheckerFailure`; it is driven here with a checker wrapped to throw. `resolveAutoSpecFunctionBody` tells its caller the same
- * way.
+ * `warnCheckerFailure`; it is driven here with a checker wrapped to throw.
+ * `resolveAutoSpecFunctionBody` tells its caller the same way.
  */
 import { describe, it, expect } from "vitest";
 import * as ts from "typescript";
