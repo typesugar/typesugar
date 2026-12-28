@@ -4,7 +4,7 @@
  */
 
 import * as ts from "typescript";
-import { type ModuleFacts, scanModule } from "./import-scan.js";
+import { scanModule } from "./import-scan.js";
 
 /** The fields that a program sets on a file, or that don't need its syntax. */
 type Internal = { -readonly [K in keyof ts.SourceFile]: ts.SourceFile[K] } & {
@@ -15,6 +15,8 @@ type Internal = { -readonly [K in keyof ts.SourceFile]: ts.SourceFile[K] } & {
   externalModuleIndicator: unknown;
   parseDiagnostics: readonly ts.DiagnosticWithLocation[];
   lineMap: readonly number[] | undefined;
+  /** Not one of TypeScript's: for `isAlsoGlobal` of `@typesugar/core`. */
+  isAlsoGlobal: boolean;
 };
 
 /** What the parser and the binder find. */
@@ -24,14 +26,10 @@ const FROM_SYNTAX = [
   ...["symbol", "locals", "symbolCount", "classifiableNames", "endFlowNode", "nextContainer"],
 ] as const;
 
-/** Of the files that haven't been parsed. */
-const unparsed = new WeakMap<ts.SourceFile, ModuleFacts>();
+/** The files that haven't been parsed. */
+const unparsed = new WeakSet<ts.SourceFile>();
 
 export const isParsed = (file: ts.SourceFile): boolean => !unparsed.has(file);
-
-/** Has a file an `export as namespace X`? */
-export const isAlsoGlobal = (file: ts.SourceFile): boolean =>
-  unparsed.get(file)?.isAlsoGlobal ?? file.statements.some(ts.isNamespaceExportDeclaration);
 
 /**
  * `ts.createSourceFile` for a declaration file, which is parsed and bound when its syntax is
@@ -55,6 +53,7 @@ export function createLazyFile(
   file.imports = facts.imports;
   file.moduleAugmentations = facts.augmentations;
   file.ambientModuleNames = facts.ambientModules;
+  file.isAlsoGlobal = facts.isAlsoGlobal;
   for (const name of [...facts.imports, ...facts.augmentations]) statementOf(name).parent = file;
   file.lineMap = undefined;
 
@@ -80,7 +79,7 @@ export function createLazyFile(
     file.imports = facts.imports.map((name) => inTree(file, name));
     file.moduleAugmentations = facts.augmentations.map((name) => inTree(file, name));
   };
-  unparsed.set(file, facts);
+  unparsed.add(file);
   for (const key of FROM_SYNTAX) {
     Object.defineProperty(file, key, {
       get() {

@@ -54,21 +54,25 @@ import {
   type ScannedInstance,
 } from "./instance-scanner.js";
 import type { InstanceType, OtherTypes } from "./generic-instance.js";
+import { genericOtherFits, knownType } from "./later-types.js";
 import { keptBy } from "./supposed.js";
 import type { WantedArgument } from "./type-arguments.js";
+import { aliasUsesOf, isSameType } from "./same-type.js";
 import {
-  aliasUsesOf,
+  type Bindings,
   bindingsFor,
+  boundOf,
   coverOf,
+  COVERS,
   EXACT,
   type Fit,
   type Goal,
   goalOf,
   type InstanceHead,
+  isDeclaredNarrower,
+  isForBound,
   isForType,
-  isMoreSpecific,
   isPartOfUnion,
-  isSameType,
   typesToTry,
 } from "./type-matching.js";
 import { sameTypeclassRef, typeclassCacheKey, type TypeclassRef } from "./typeclass-identity.js";
@@ -83,6 +87,8 @@ export type Place = 1 | 2 | 3 | 4;
 /** An instance, as a file has it. */
 export interface PlacedInstance {
   readonly resolved: ScopeInstance;
+  /** The typeclass that it was looked up for: its own, or one that this extends. */
+  readonly typeclass: TypeclassRef;
   readonly place: Place;
   /** The declaration it stands for: `eqString`'s, for `const eqText: Eq<string> = eqString`. */
   readonly identity: ts.Node | string;
@@ -169,6 +175,7 @@ function placed(
     (identity ??= origin ? standsFor(ctx, tc, origin) : originKey(resolved));
   return {
     resolved,
+    typeclass: tc,
     place,
     get identity() {
       return standing();
@@ -204,6 +211,8 @@ export function placedAs(
 export interface Fitting {
   readonly instance: PlacedInstance;
   readonly fit: Fit;
+  /** What the type parameters of a generic instance stand for. */
+  readonly bound?: Bindings;
   /** How well it fits the other types of a typeclass that is applied to several. */
   readonly otherFits?: readonly Fit[];
 }
@@ -213,10 +222,15 @@ type Fits = Pick<Fitting, "fit" | "otherFits">;
 
 const fitsOf = ({ fit, otherFits = [] }: Fits): readonly Fit[] => [fit, ...otherFits];
 
+/** Is `a` at least as good for every type? */
+function fitsAsWell(a: Fits, b: Fits): boolean {
+  const other = fitsOf(b);
+  return fitsOf(a).every((fit, i) => fit >= other[i]);
+}
+
 /** Is `a` at least as good for every type, and better for one? */
 export function fitsBetter(a: Fits, b: Fits): boolean {
-  const [x, y] = [fitsOf(a), fitsOf(b)];
-  return x.every((fit, i) => fit >= y[i]) && x.some((fit, i) => fit > y[i]);
+  return fitsAsWell(a, b) && !fitsAsWell(b, a);
 }
 
 /** Is it for the types themselves? */
@@ -388,30 +402,45 @@ function exactOf(
   pool: readonly PlacedInstance[]
 ): Fitting[] {
   const { typeChecker: checker } = ctx;
-  const fits = (instance: PlacedInstance): boolean => {
+  const { type } = goal;
+  return pool.flatMap((instance): Fitting[] => {
     const { forType, writtenType, generic, namesOnly } = instance.resolved;
-    if (namesOnly) return !!goal.type && isNamedOnly(ctx, tc, instance.resolved, 0, goal.type);
     if (generic) {
-      return !!goal.type && !!bindingsFor(checker, headOf(instance.resolved), goal.type);
+      const head = headOf(instance.resolved);
+      const bound = type && !isForBound(head) && bindingsFor(checker, head, type);
+      return bound ? [{ instance, fit: EXACT, bound }] : [];
     }
     const isFor = (t: ts.Type): boolean => isForType(checker, goal, t, scanWarnings(ctx));
-    return isFor(forType) || (!!writtenType && isFor(writtenType));
-  };
-  return pool.filter(fits).map((instance) => ({ instance, fit: EXACT }));
+    const fits = namesOnly
+      ? !!type && isNamedOnly(ctx, tc, instance.resolved, 0, type)
+      : isFor(forType) || (!!writtenType && isFor(writtenType));
+    return fits ? [{ instance, fit: EXACT }] : [];
+  });
 }
 
-/** The instances of `pool` for a type that covers `goal`. */
+/** The instances of `pool` for a type or a bound that covers `goal`. */
 function coveringOf(
   ctx: AskingContext,
   tc: TypeclassRef,
   goal: Goal,
   pool: readonly PlacedInstance[]
 ): Fitting[] {
-  return pool.flatMap((instance) => {
+  const { typeChecker: checker } = ctx;
+  // `null` does without `strictNullChecks`. None of these says anything about the value.
+  const { Any, Never, Null, Undefined } = ts.TypeFlags;
+  const meetsAnyBound = !!goal.type && (goal.type.flags & (Any | Never | Null | Undefined)) !== 0;
+  const type = meetsAnyBound ? undefined : goal.type;
+  return pool.flatMap((instance): Fitting[] => {
     const { forType, generic, namesOnly } = instance.resolved;
-    if (generic || namesOnly) return [];
-    const fit = coverOf(ctx.typeChecker, tc, goal, forType, scanWarnings(ctx));
-    return fit ? [{ instance, fit }] : [];
+    if (namesOnly) return [];
+    if (generic) {
+      const head = headOf(instance.resolved);
+      const bound = type && isForBound(head) && bindingsFor(checker, head, type);
+      return bound ? [{ instance, fit: COVERS, bound }] : [];
+    }
+    return coverOf(checker, tc, goal, forType, scanWarnings(ctx))
+      ? [{ instance, fit: COVERS }]
+      : [];
   });
 }
 
@@ -433,7 +462,7 @@ export function fittingFor(
 function forOthers(fitting: readonly Fitting[], others?: OtherTypes): readonly Fitting[] {
   if (!others) return fitting;
   return fitting.flatMap((f) => {
-    const otherFits = others.fitsOf(f.instance.resolved);
+    const otherFits = others.fitsOf(f);
     return otherFits ? [{ ...f, otherFits }] : [];
   });
 }
@@ -494,15 +523,37 @@ export function fittingInstances(
 
 /** What says which of several instances is used. */
 export interface Match extends Fits {
-  readonly head: InstanceHead;
-  readonly isGeneric: boolean;
+  /** What it is for: its type, or the bound that its types meet. */
+  readonly forType: ts.Type;
+  readonly isAlsoFor: (type: ts.Type) => boolean;
+  /** {@link isDeclaredNarrower}: decides between two that are each also for the other's type. */
+  readonly isUnder?: (type: ts.Type) => boolean;
   readonly place: Place;
   readonly identity: ts.Node | string;
 }
 
-export function matchOf({ instance, fit, otherFits }: Fitting): Match {
-  const { resolved, place, identity } = instance;
-  return { fit, otherFits, head: headOf(resolved), isGeneric: !!resolved.generic, place, identity };
+export function matchOf(ctx: AskingContext, { instance, fit, otherFits }: Fitting): Match {
+  const { resolved, typeclass, place, identity } = instance;
+  const head = headOf(resolved);
+  const bound = isForBound(head) ? boundOf(ctx.typeChecker, head.type) : undefined;
+  const forType = bound ?? head.type;
+  return {
+    fit,
+    otherFits,
+    forType,
+    isAlsoFor: (type) => fittingFor(ctx, { typeclass, type }, instance) !== undefined,
+    isUnder: (type) => isDeclaredNarrower(ctx.typeChecker, forType, type),
+    place,
+    identity,
+  };
+}
+
+/**
+ * Is `a` more specific than `b`? `b` serves what `a` is for too, and not the reverse: `Eq<Pair<A,
+ * string>>` against `Eq<Pair<A, B>>`, and `Eq<S>` for each `S extends UserId` against `Eq<string>`.
+ */
+function isMoreSpecific(a: Match, b: Match): boolean {
+  return b.isAlsoFor(a.forType) && (!a.isAlsoFor(b.forType) || !!a.isUnder?.(b.forType));
 }
 
 /**
@@ -511,20 +562,14 @@ export function matchOf({ instance, fit, otherFits }: Fitting): Match {
  * Several where none is, and those are equally near. The one rule, also for
  * the instances of several typeclasses that have a method of one name.
  */
-export function bestOf<T>(
-  { typeChecker: checker }: AskingContext,
-  all: readonly T[],
-  match: (one: T) => Match
-): readonly T[] {
+export function bestOf<T>(all: readonly T[], match: (one: T) => Match): readonly T[] {
   if (all.length < 2) return all;
   const matches = all.map((one) => ({ one, ...match(one) }));
   const isBeaten = (m: Match): boolean =>
-    matches.some(
-      (o) =>
-        fitsBetter(o, m) ||
-        (o !== m && m.isGeneric && !fitsBetter(m, o) && isMoreSpecific(checker, o.head, m.head))
-    );
-  const matching = matches.filter((m) => !isBeaten(m));
+    matches.some((o) => fitsBetter(o, m) || (fitsAsWell(o, m) && isMoreSpecific(o, m)));
+  const unbeaten = matches.filter((m) => !isBeaten(m));
+  // With `any` in their bounds, three can each beat the next.
+  const matching = unbeaten.length > 0 ? unbeaten : matches;
   const place = Math.min(...matching.map((m) => m.place));
   const nearest = matching.filter((m) => m.place === place);
   // One declaration that comes through two imports is one instance.
@@ -536,7 +581,7 @@ export function choose(
   ctx: AskingContext,
   fitting: readonly Fitting[]
 ): { best: Fitting; tie?: readonly PlacedInstance[] } {
-  const [best, ...more] = bestOf(ctx, fitting, matchOf);
+  const [best, ...more] = bestOf(fitting, (f) => matchOf(ctx, f));
   return { best, tie: more.length > 0 ? [best, ...more].map((f) => f.instance) : undefined };
 }
 
@@ -677,11 +722,17 @@ export function othersOf(
   target: ts.Type | undefined
 ): OtherTypes | undefined {
   if (wanted.length < 2) return undefined;
-  const written = wanted.map(({ type }): WantedArgument => ({ type, by: "written" }));
+  const written = wanted.map(
+    ({ type }): WantedArgument => ({ type, by: "written", unchecked: true })
+  );
   return {
     types: wanted.slice(1).map((w) => w.type),
-    fitsOf: (instance, isWritten) =>
-      otherFits(ctx, tc, instance, isWritten ? written : wanted, target),
+    fitsOf: ({ instance: { resolved }, bound }, isWritten) => {
+      const types = isWritten ? written : wanted;
+      return resolved.generic && bound
+        ? genericOtherFits(ctx.typeChecker, tc, resolved.generic, bound, types.slice(1))
+        : otherFits(ctx, tc, resolved, types, target);
+    },
   };
 }
 
@@ -710,6 +761,27 @@ export function findForArguments(
   }
   const byAll = findInstanceForArguments(ctx, tc, wanted, { target, exclude });
   return byAll.kind === "none" ? { ...byAll, failure: failure! } : byAll;
+}
+
+/**
+ * {@link findForArguments}, where the second and later types only choose between several instances.
+ * One that fits the first type is used also if it isn't for the others: TypeScript, which has it in
+ * the call, says what is wrong.
+ */
+export function findDeciding(
+  ctx: AskingContext,
+  tc: TypeclassRef,
+  wanted: readonly WantedArgument[],
+  types: readonly ts.Type[],
+  at: ts.Node,
+  how: ForArgumentsOptions
+): ForArguments {
+  const byAll = findForArguments(ctx, tc, wanted, types, at, how);
+  if (byAll.kind !== "none" || !isOnlyMissing(byAll.failure)) return byAll;
+  const [first, ...others] = wanted;
+  const open = others.map((other): WantedArgument => ({ ...other, type: undefined }));
+  const byFirst = findForArguments(ctx, tc, [first, ...open], types, at, how);
+  return byFirst.kind === "none" ? byAll : byFirst;
 }
 
 /** {@link findInstance}, for what a derive needs too. `steps` is the way that led to `sought`. */
@@ -801,11 +873,9 @@ export function withNeeds(
   search: Search,
   steps: readonly Step[] = []
 ): Found | Failure {
-  const { instance } = fitting;
-  const { generic } = instance.resolved;
-  const bound = generic && bindingsFor(ctx.typeChecker, headOf(instance.resolved), sought.type);
+  const { instance, bound } = fitting;
   const needs: Part[] = [];
-  for (const wanted of generic?.needs ?? []) {
+  for (const wanted of instance.resolved.generic?.needs ?? []) {
     const next = { typeclass: wanted.typeclass, type: bound!.get(wanted.type)! };
     const way = [...steps, { sought, by: instance, needs: next }];
     const need = lookUpPart(ctx, next, search, way);
@@ -876,6 +946,24 @@ function tooEarly(
     if (early) return early;
   }
   return undefined;
+}
+
+/**
+ * The second and later types of `found`, an instance that a function makes: `string` and `number`
+ * of a `MapLike<Map<string, number>, string, number>`. Undefined for one that isn't known.
+ */
+export function otherTypesOf(
+  { typeChecker: checker }: AskingContext,
+  { instance, bound, sought }: Found
+): readonly (ts.Type | undefined)[] {
+  const { generic } = instance.resolved;
+  if (!generic || !bound) return [];
+  return generic.head.rest.map((own, i) => {
+    const known = knownType(checker, own, generic.params, bound);
+    if (known) return known;
+    const asked = sought.others?.types[i];
+    return asked && asked.flags & (ts.TypeFlags.Unknown | ts.TypeFlags.Any) ? undefined : asked;
+  });
 }
 
 /** `eqSet(eqString)`, for a message. */

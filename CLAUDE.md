@@ -133,11 +133,18 @@ approve-macros` (PEP-055) CLI command's `typesugar.config.ts` writer. When
   `= implicit()` parameter is for the type arguments TypeScript infers for the
   call, and a checker infers them only for calls in its own program: it knows no method `same`,
   and can't be asked about a call the transformer builds. It is every extension call, because the
-  type that one leaves (`const z = p.copy()`) decides the instances of others, also in other files. An AST rewrite would have to redo
-  TypeScript's inference (built once, in 2026-12, and dropped: it gave other instances than the
-  function call for some calls). It moves the user's own text and adds only the function's name,
-  the brackets and the comma, a test for a `?.` (`chain-start.ts`), and an import for a method of
-  an `@opaque` type. It finds the calls in the AST and types of the program before. A macro that
+  type that one leaves (`const z = p.copy()`) decides the instances of others, also in other
+  files. An AST rewrite would have to redo TypeScript's inference (built once, in 2026-12, and
+  dropped: it gave other instances than the function call for some calls). It moves the user's own
+  text and adds only the function's name, the brackets and the comma, a test for a `?.`
+  (`chain-start.ts`), and an import for a method of an `@opaque` type or for an instance. For the
+  same reason it adds the instance that says a type which nothing else in a call does:
+  `nodeList(links)` becomes `nodeList(links, linksGraph)` (PEP-076). That is chosen
+  while the call has no instance in it (`deciding-instances.ts`), as one in it says something of
+  the call's types too, and once the types of its arguments are known: `pick` comes last in
+  `const n = first(xs); pick([n], 1)`. It is chosen again if they are others in the end. Where
+  TypeScript makes another one of a generic instance than the call asks for, its types are written too:
+  `setSink<number>()`. It finds the calls in the AST and types of the program before. A macro that
   shows its argument to the user asks for `sourceTextOf(node)`, not `node.getText()`.
 - `packages/transformer-core/src/derived-code.ts` — for the check of the source, what the derives made
   is printed and put into the user's text below each type, as someone would write it by hand

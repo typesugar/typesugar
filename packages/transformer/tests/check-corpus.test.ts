@@ -193,6 +193,7 @@ describe.skipIf(!hasBuild)("check corpus: today's check model", () => {
     expect([...run.suppressedRules].sort()).toEqual([
       "ComprehensionBlock",
       "ContractBlock",
+      "DecidingInstance",
       "ExtensionImport",
       "ExtensionMethodCall",
       "JSDocDeriveImport",
