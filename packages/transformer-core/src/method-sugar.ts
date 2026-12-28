@@ -19,6 +19,7 @@ import {
   hasMethodInstance,
   instancesForMethod,
   isBuiltinMethodReceiver,
+  isGlobalAugmentationStub,
   mayHaveMethod,
   methodInstanceReference,
   receiverViews,
@@ -144,12 +145,13 @@ export function tryResolveTypeclassMethod(
   }
 
   // If the receiver's type NATIVELY declares this method, leave the call alone
-  // -- unless an in-scope extension forces the rewrite (e.g. the interface was
-  // augmented to satisfy the type checker but has no real implementation).
+  // -- unless an in-scope extension forces the rewrite. A `declare global` stub is no such
+  // method: it is there for the types, and an instance runs instead, as an extension does.
   // Mirrors the equivalent guard in `tryRewriteExtensionMethod`; recomputed
   // here rather than shared because this function runs as an independent
   // sibling dispatcher, not nested inside that one.
-  const existingProp = receiverType.getProperty(methodName);
+  const declared = receiverType.getProperty(methodName);
+  const isStub = declared !== undefined && isGlobalAugmentationStub(declared);
   const imported = resolveExtensionFromImports(node, methodName, receiverType);
   const ext =
     ts.isIdentifier(receiver) && imported?.qualifier === receiver.text ? undefined : imported;
@@ -160,7 +162,7 @@ export function tryResolveTypeclassMethod(
     // remove-in 0.7.0: this, with TS9054
     argumentCount: rewrittenArgumentCount(node),
   };
-  if (existingProp && !ext && !isExtend) {
+  if (declared && !isStub && !ext && !isExtend) {
     // remove-in 0.7.0: this, with TS9054. 0.5 went by `T | undefined`, which has no method.
     if (activated.length > 0 && ts.isOptionalChain(propAccess)) {
       reportMethodChange(ctx, { ...asked, at }, undefined);
@@ -199,6 +201,8 @@ export function tryResolveTypeclassMethod(
     // remove-in 0.7.0: this, with TS9054. `extend` has done it, but for a class.
     if (!isExtend || isOfClass) reportMethodChange(ctx, { ...use, at }, undefined);
     if (mayHaveMethod(ctx.typeChecker, receiverType, methodName)) return undefined;
+    // It may be a polyfill's, which runs then.
+    if (isStub && !isExtend) return undefined;
     if (reportOnlyForWhole(ctx, typeclasses, receiverType, at)) return undefined;
     reportNearInstance(ctx, at, `${text} on '${typeName}'`, candidates, askedTypes);
     return undefined;

@@ -30,6 +30,7 @@ import {
   findLocalExtensionMatches,
   hasOwnMethod,
   importedInstances,
+  isGlobalAugmentationStub,
   localCandidateFor,
   localExtensionDeclarations,
   mayHaveMethod,
@@ -108,7 +109,7 @@ export function reportExtensionCall(ctx: MacroContext, use: CalledMethod): void 
   if (
     getTypeclassesDeclaringMethod(ctx.program, method).length > 0 ||
     hasSeveralExtensionsNamed(importsOf(ctx), method) ||
-    mayHaveMethod(ctx.typeChecker, receiver.type, method) ||
+    mayCallOwn(ctx.typeChecker, receiver.type, method) ||
     wasInlined(ctx, receiver.expression, method)
   ) {
     reportMethodChange(ctx, use, undefined);
@@ -147,6 +148,8 @@ interface MethodBefore extends Pick<
   readonly types: readonly ts.Type[];
   /** `x.show()` was the value's own, whatever else there is. For `extend(x)` its instance came first. */
   readonly isOwn: boolean;
+  /** Has the value a method that only a `declare global` declares? It came after an extension. */
+  readonly isStub: boolean;
   /** The extension that it called: `x.show()` before the nearest instance, `extend(x).show()` after it. */
   readonly extension?: CalledExtension | "ambiguous";
   /** Asks again what the call gets now. */
@@ -215,6 +218,7 @@ function methodBefore(ctx: MacroContext, use: CalledMethod): MethodBefore {
     isOwn:
       (!isExtend && !isMaybe && hasOwnMethod(checker, receiver.type, method)) ||
       wasInlined(ctx, receiver.expression, method),
+    isStub: !isExtend && !isMaybe && hasStub(checker, receiver.type, method),
     extension,
     again: () => {
       const views = use.types?.map((type) => ({ type }));
@@ -223,6 +227,17 @@ function methodBefore(ctx: MacroContext, use: CalledMethod): MethodBefore {
         : instancesForMethod(ctx, use);
     },
   };
+}
+
+/** Does only a `declare global` declare the `method` of a `type`? 0.5 called that, a polyfill or not. */
+function hasStub(checker: ts.TypeChecker, type: ts.Type, method: string): boolean {
+  const own = checker.getNonNullableType(type).getProperty(method);
+  return own !== undefined && isGlobalAugmentationStub(own);
+}
+
+/** Did 0.5 leave `x.m()` to a value of `type` where nothing else gave the method? */
+function mayCallOwn(checker: ts.TypeChecker, type: ts.Type, method: string): boolean {
+  return mayHaveMethod(checker, type, method) || hasStub(checker, type, method);
 }
 
 function typeclassesDerivedBy(ctx: MacroContext, type: ts.Type): TypeclassRefSet {
@@ -303,7 +318,7 @@ function isAddedNonNull(e: ts.Expression): e is ts.NonNullExpression {
 function methodThen(
   ctx: MacroContext,
   at: ts.Node,
-  { method, receiver, typeclasses, types, extension, isExtend, isOwn }: MethodBefore,
+  { method, receiver, typeclasses, types, extension, isExtend, isOwn, isStub }: MethodBefore,
   now: Found | undefined
 ): MethodThen {
   if (isOwn && !isExtend) return "own";
@@ -346,12 +361,13 @@ function methodThen(
   } else {
     if (isRefused) return undefined;
     if (extended) return extended;
+    if (isStub) return "own";
     const [first, another] = nearestFor(types);
     // Two typeclasses with an instance: 0.5 refused that.
     if (first) return another ? undefined : first;
   }
-  const mayHave = (t: ts.Type): boolean => mayHaveMethod(ctx.typeChecker, t, method);
   const { typeChecker: checker } = ctx;
+  const mayHave = (t: ts.Type): boolean => mayCallOwn(checker, t, method);
   const holdsUnknown = (t: ts.Type): boolean =>
     entriesNamed(checker, t, method).some((entry) => entry.flags & ts.TypeFlags.Unknown);
   // `extend(x).m()` was `x.m()`, whatever the type said.
@@ -539,8 +555,13 @@ function reportOtherMethod(
     if (now === "error") return;
     if (then === "own") {
       // Not all of the value may have the method: `extend(x)` had no error for that.
-      const isPossible = membersOf(receiver.type).every((t) => mayHaveMethod(checker, t, method));
+      const isPossible = membersOf(receiver.type).every((t) => mayCallOwn(checker, t, method));
       const call = isPossible ? ownCallText(asked) : undefined;
+      if (hasStub(checker, receiver.type, method)) {
+        // Whether the program has it as well can't be told.
+        reportCall("called the one that a `declare global` declares", "call that one", call);
+        return;
+      }
       reportCall("called the value's own", "call the value's own", call);
       return;
     }

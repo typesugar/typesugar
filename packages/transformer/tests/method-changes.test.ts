@@ -101,6 +101,40 @@ export const is = x?.who();`,
   }
 );
 
+// In 0.7.0 this goes to method-instances.test.ts, without the messages.
+it("an instance runs where 0.5 called what a `declare global` declares, a polyfill or nothing", () => {
+  const files = (type: string, use: string): Files => ({
+    "polyfill.ts": `declare global { interface Number { who(): string } }
+Number.prototype.who = () => "polyfill";
+export {};`,
+    "main.ts": `import "./polyfill.js";
+/** @typeclass */ interface Name<A> { who(a: A): string }
+/** @impl */ const name: Name<${type}> = { who: () => "name" };
+void name;
+const use = (at?: number) => ${use};
+export const is = use(4);`,
+  });
+  try {
+    const { is, says } = both(files("number", "[at!.who(), at?.who()].join()"));
+    expect(is).toBe("name,name");
+    const before = "typesugar 0.5 called the one that a `declare global` declares";
+    expect(says).toEqual([
+      expect.stringMatching(
+        `This who\\(\\) now uses name. ${before}\n.*To call that one, write at!\\["who"\\]`
+      ),
+      expect.stringMatching(
+        `This who\\(\\) now uses name. ${before}\n.*To call that one, write at\\?.\\["who"\\]`
+      ),
+    ]);
+    // None fits, or only as a part of a union: it is the polyfill's, and no error.
+    for (const type of ["string", "number | string"]) {
+      expect(both(files(type, "at!.who()"))).toEqual({ is: "polyfill", says: [] });
+    }
+  } finally {
+    delete (Number.prototype as { who?: unknown }).who;
+  }
+});
+
 it("where the transformer runs by itself, as under ts-patch", () => {
   const files: Files = {
     "marks.ts": `/** @typeclass */ export interface Mark<A> { mark(a: A): string }
