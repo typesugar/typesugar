@@ -288,7 +288,7 @@ console.log(cloneCat.clone({ n: 1 }).n);
     expect(printed(code, ["main.js"])).toEqual(["1"]);
   });
 
-  it("isn't there in JavaScript, where no type can be written", () => {
+  it("has its type in a comment in JavaScript", () => {
     const { code, diagnostics } = transformAll(
       {
         "values.ts": `import { implicit, type Eq } from "typesugar";
@@ -304,6 +304,9 @@ export const isSame = same(some, new Set([2, 1]));
       { allowJs: true, checkJs: true }
     );
     expect(diagnostics["main.js"]).toEqual([]);
+    expect(code["main.js"]).toMatch(
+      /^\/\*\* @type \{.*Eq<Set<number>> \| undefined\} \*\/\nvar \w+;$/m
+    );
     expect(typecheck(code, { allowJs: true, checkJs: true })).toEqual([
       "main.js: Type 'boolean' is not assignable to type 'string'.",
     ]);

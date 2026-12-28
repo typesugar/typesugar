@@ -13,6 +13,7 @@
 import * as ts from "typescript";
 import type { MacroContext } from "@typesugar/core";
 import {
+  createCodePrinter,
   declaringFiles,
   getOrCreateWeak,
   importOf,
@@ -53,28 +54,25 @@ export function buildFound(ctx: MacroContext, found: Found, site: UseSite): ts.E
   const container = containerOf(ctx, found, site);
   const annotation =
     container && instanceTypeNode(ctx, found.sought, container, otherTypesOf(ctx, found));
-  // In a `switch` clause without braces nothing always runs first, and there are types that the file
-  // can't write: built at each use.
+  // In a `switch` clause without braces nothing always runs first, and a type that the file can't
+  // name, or one without an end, can't be written: built at each use.
   if (!annotation) return made;
   const f = ctx.factory;
   const isModule = ts.isSourceFile(container);
+  const declaredAs = f.createUnionTypeNode([
+    annotation,
+    f.createKeywordTypeNode(ts.SyntaxKind.UndefinedKeyword),
+  ]);
   const variable = ctx.declareOnce(container, keyOf(ctx, found), labelOf(ctx, found), (name) =>
-    f.createVariableStatement(
-      undefined,
-      f.createVariableDeclarationList(
-        [
-          f.createVariableDeclaration(
-            name,
-            undefined,
-            f.createUnionTypeNode([
-              annotation,
-              f.createKeywordTypeNode(ts.SyntaxKind.UndefinedKeyword),
-            ])
-          ),
-        ],
-        // `var`: a function of the file can run before the file does, called by one that it
-        // imports. Nothing can call into a block before it starts.
-        isModule ? ts.NodeFlags.None : ts.NodeFlags.Let
+    withType(ctx, "type", declaredAs, (type) =>
+      f.createVariableStatement(
+        undefined,
+        f.createVariableDeclarationList(
+          [f.createVariableDeclaration(name, undefined, type)],
+          // `var`: a function of the file can run before the file does, called by one that it
+          // imports. Nothing can call into a block before it starts.
+          isModule ? ts.NodeFlags.None : ts.NodeFlags.Let
+        )
       )
     )
   );
@@ -118,18 +116,39 @@ function apartCall(
   if (!type) return apart(false);
   const label = apartLabel(ctx, sought);
   const name = ctx.declareOnce(container, keyOf(ctx, part), label, (declared) =>
-    f.createFunctionDeclaration(
-      undefined,
-      undefined,
-      declared,
-      undefined,
-      [],
-      type,
-      f.createBlock([f.createReturnStatement(apart(true))], true)
+    withType(ctx, "returns", type, (written) =>
+      f.createFunctionDeclaration(
+        undefined,
+        undefined,
+        declared,
+        undefined,
+        [],
+        written,
+        f.createBlock([f.createReturnStatement(apart(true))], true)
+      )
     )
   );
   return f.createCallExpression(name, undefined, []);
 }
+
+/** What `declare` gives, with its type: in JavaScript that is in a comment, with `tag`. */
+function withType<T extends ts.Statement>(
+  { sourceFile }: MacroContext,
+  tag: "type" | "returns",
+  type: ts.TypeNode,
+  declare: (type?: ts.TypeNode) => T
+): T {
+  if (!isJavaScript(sourceFile)) return declare(type);
+  const text = typePrinter.printNode(ts.EmitHint.Unspecified, type, sourceFile);
+  const { MultiLineCommentTrivia } = ts.SyntaxKind;
+  return ts.addSyntheticLeadingComment(
+    declare(),
+    MultiLineCommentTrivia,
+    `* @${tag} {${text}} `,
+    true
+  );
+}
+const typePrinter = createCodePrinter({ removeComments: true });
 
 // ============================================================================
 // Names and keys
@@ -278,7 +297,7 @@ function isCutShort(node: ts.Node): boolean {
   return !!isElided || !!ts.forEachChild(node, (child) => isCutShort(child) || undefined);
 }
 
-/** `Eq<Set<Money>>` as `container` can write it, or undefined if it can't, as in JavaScript. */
+/** `Eq<Set<Money>>` as `container` can write it, or undefined if it can't. */
 function instanceTypeNode(
   ctx: MacroContext,
   { typeclass, type }: InstanceType,
@@ -286,7 +305,6 @@ function instanceTypeNode(
   others: readonly (ts.Type | undefined)[] = []
 ): ts.TypeNode | undefined {
   const { typeChecker: checker, program, sourceFile, factory: f } = ctx;
-  if (isJavaScript(sourceFile)) return undefined;
   try {
     const all = [type, ...others].map((t) => t && writtenType(ctx, t, container));
     if (all.includes(undefined)) return undefined;
