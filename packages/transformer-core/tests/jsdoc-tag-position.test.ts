@@ -2,7 +2,7 @@
  * JSDoc macro dispatch must only fire on a tag that is a real tag position.
  *
  * TypeScript's JSDoc parser treats any whitespace-preceded `@word` as a tag,
- * including prose mid-line ("Parsed from @adt tag."), a nested example
+ * including prose mid-line ("Parsed from @opaque tag."), a nested example
  * comment (` * /** @hkt *\/`), and lines inside a ``` fenced example. Those
  * used to dispatch the macro (errors were silently dropped until the
  * unplugin started surfacing macro errors), which broke builds of files whose
@@ -26,7 +26,7 @@ const FENCE = "```";
 
 describe("JSDoc macro tags only dispatch at a real tag position", () => {
   it("prose mention mid-line does not dispatch", () => {
-    const code = `/**\n * Parsed null-representation map from @adt tag.\n */\ntype M = Map<string, string>;\n`;
+    const code = `/**\n * Parsed null-representation map from @tailrec tag.\n */\ntype M = Map<string, string>;\n`;
     expect(hasJSDocMacroTags(firstStatement(code))).toBe(false);
     const out = transformCode(code, { fileName: "/virtual/prose.ts" });
     expect(out.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
@@ -71,11 +71,11 @@ describe("JSDoc macro tags only dispatch at a real tag position", () => {
   });
 
   it("a tag at the start of its line (after the `*`) dispatches", () => {
-    const code = `/**\n * Doc.\n * @adt\n */\ntype M = Map<string, string>;\n`;
+    const code = `/**\n * Doc.\n * @tailrec\n */\ntype M = Map<string, string>;\n`;
     expect(hasJSDocMacroTags(firstStatement(code))).toBe(true);
     const out = transformCode(code, { fileName: "/virtual/real.ts" });
     const errors = out.diagnostics.filter((d) => d.severity === "error");
-    expect(errors.map((e) => e.message).join("\n")).toMatch(/@adt requires a union type/);
+    expect(errors.map((e) => e.message).join("\n")).toMatch(/tailrec/);
   });
 
   it("a tag right after `/**` on a single-line comment dispatches", () => {
