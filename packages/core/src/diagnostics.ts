@@ -862,20 +862,13 @@ export const TS9062: DiagnosticDescriptor = {
   severity: "error",
   category: DiagnosticCategory.TypeclassResolution,
   messageTemplate: "Method `{method}` does not exist on type `{type}`",
-  explanation: `The method \`{method}\` is called on \`{type}\`, but:
-1. It's not a native method of \`{type}\`
-2. No extension method \`{method}\` is in scope
+  explanation: `A \`{type}\` has no \`{method}\` when the program runs. \`@typesugar/std/globals\` only declares it,
+so that a ts-patched tsc, which checks the source before typesugar runs, accepts a call of std's
+function as a method.
 
-Extension methods require an import: the function named after the method,
-or an object of extension functions with a JSDoc @extension tag on its import
-(an imported object supplies extension methods only when its import opts in):
+typesugar makes that call a function call where the file imports the function:
 
-  import { capitalize } from "@typesugar/std";  // "hi".capitalize()
-
-  /** @extension */
-  import { StringExt } from "@typesugar/std";   // every StringExt member
-
-Or if it's a typeclass method, ensure the typeclass is in scope.`,
+  import { {method} } from "@typesugar/std";`,
   seeAlso: "https://typesugar.org/errors/TS9062",
 };
 

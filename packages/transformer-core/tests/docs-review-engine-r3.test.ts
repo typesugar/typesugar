@@ -608,7 +608,7 @@ export const t = show([1], own);`;
   });
 });
 
-describe("a .d.ts instance marked /** @impl */ (validate nativeSchema)", () => {
+describe("a .d.ts instance marked /** @impl */", () => {
   it("reports TS9602 even when its declared type is not itself a typeclass", () => {
     const files = fakePackage("fakeval", {
       "index.d.ts": [

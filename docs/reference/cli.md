@@ -357,6 +357,7 @@ a higher `--max-rounds` to finish the search.
 | Diagnostic                                                                                                   | Fix                                                                    | Applied by `fix`                                                                                                   |
 | ------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
 | TS2304, TS2552: a typesugar name is not imported                                                             | Import it                                                              | If the file already imports from typesugar and [nothing else could be meant](#when-a-fix-is-only-offered)          |
+| TS2339, TS2551: a method is an extension of a typesugar package, and isn't imported                          | Import it                                                              | On the same terms, unless its function [takes any object](#when-a-fix-is-only-offered)                             |
 | TS2353: `cacheable` on a macro, or `cacheDir`, options that typesugar no longer has                          | Remove it                                                              | Yes, if its value is a constant                                                                                    |
 | [TS9060](/errors/TS9060): JSDoc `@derive` of a name that isn't imported                                      | Import it as a type                                                    | On the same terms, if the file already imports a typeclass                                                         |
 | [TS9705](/errors/TS9705): no `import "typesugar/required"`                                                   | Add it, to the leaves of the import graph                              | Yes                                                                                                                |
@@ -393,7 +394,9 @@ typesugar fix --code TS9705
   <!-- remove-in 1.0.0: this item, with TS9805 -->
 - **A name with another meaning.** If a project file (a `.d.ts` counts), or a package that one
   imports or re-exports from, exports the name too, each module is offered. So is a name found only
-  in a typesugar package the program already loads (`isValid`), since it could be any word.
+  in a typesugar package the program already loads (`isValid`), since it could be any word. The import
+  for a method is applied all the same if the function takes this value and not any object: `n.isEven()`
+  of a number, but not `form.valid()` of your own class, where you may have misspelt one of its methods.
 - **An operator already used natively.** `value + "text"` and `value += "text"` change
   meaning when `+` becomes a typeclass operator. An operand of type `any` or `unknown`, or
   of an unconstrained type parameter, may be such a value. That includes the names bound in

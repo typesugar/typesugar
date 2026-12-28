@@ -231,5 +231,5 @@ type ValidationResult<T> = { success: true; value: T } | { success: false; error
 ## Learn More
 
 - [API Reference](/reference/packages#reflect)
-- [Validation guide](/guides/validate) — richer runtime validation and schema DSL
+- [Validation guide](/guides/validate) — richer runtime validation, and `parse` for the schemas of other libraries
 - [Package README](https://github.com/typesugar/typesugar/tree/main/packages/reflect)
