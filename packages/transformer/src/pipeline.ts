@@ -2976,9 +2976,9 @@ export class TransformationPipeline {
             const { names, patterns } = this.ambientModules();
             if (given && (given.module || names.has(spec))) return pathOf(given.module);
             // A file may have been added since the Program was made. Where a pattern stands in, only the
-            // project's own are looked for: packages take long, and a project may have many such imports.
+            // project's own matter: packages take long, and a project may have many such imports.
             return given && patterns.some((p) => fits(spec, p))
-              ? pathOf(this.host.resolveOutsidePackages(file, spec, mode))
+              ? pathOf(this.host.resolveOwn(file, spec, mode))
               : this.leadsTo(file, spec, mode);
           },
           typesForAll: () => this.host.typesForAll(this.projectFolder()),

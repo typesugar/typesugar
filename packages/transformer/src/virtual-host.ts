@@ -597,24 +597,23 @@ export class VirtualCompilerHost implements ts.CompilerHost {
   }
 
   /**
-   * As {@link resolveNow}, for a caller that only a file outside `node_modules` matters to. To look in
-   * those folders is most of the work for a name that isn't there, so they are left out where a host's
-   * own `fileExists` keeps such an answer from being kept ({@link nowhere}).
+   * Where `specifier` in `file` leads now, for a caller that needs only a file of the project's own:
+   * one in `node_modules` may be given or left out. To look there is most of the work for a name that
+   * isn't there. {@link nowhere} saves it, but not for a host with its own `fileExists`, so for that one
+   * those folders are left out.
    */
-  resolveOutsidePackages(
+  resolveOwn(
     file: string,
     specifier: string,
     mode: ts.ResolutionMode
   ): ts.ResolvedModule | undefined {
     if (!this.options.fileExists) return this.resolveNow(file, specifier, mode);
-    const host = this.resolutionHost();
-    const directoryExists = (folder: string): boolean =>
-      path.basename(folder) !== "node_modules" && (host.directoryExists?.(folder) ?? true);
+    const directoryExists = (folder: string): boolean => path.basename(folder) !== "node_modules";
     return resolveModule(
       specifier,
       file,
       this.options.compilerOptions,
-      { ...host, directoryExists },
+      { ...this.resolutionHost(), directoryExists },
       undefined,
       mode
     ).resolvedModule;
