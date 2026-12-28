@@ -2599,7 +2599,7 @@ const partsOf = (type: ts.Type): readonly ts.Type[] => (type.isUnion() ? type.ty
  * `Task<A> | Retried<A>` and an instance for `Task`.
  */
 export function partsNotTaken(
-  { takes }: ResolvedDoNotationInstance,
+  { takes }: Pick<ResolvedDoNotationInstance, "takes">,
   type: ts.Type
 ): readonly ts.Type[] {
   return takes ? partsOf(type).filter((part) => !isTaken(part, takes)) : [];

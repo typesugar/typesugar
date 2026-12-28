@@ -577,7 +577,7 @@ function buildChain(
   methods: MethodNames,
   typeConstructor: string,
   kind: BindKind,
-  flatMap: ResolvedDoNotationInstance & { doMeta: DoNotationMeta },
+  flatMap: Pick<ResolvedDoNotationInstance, "exportName" | "takes"> & { doMeta: DoNotationMeta },
   returnIsEffect = false
 ): ts.Expression {
   const { factory } = ctx;

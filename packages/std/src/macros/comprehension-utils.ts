@@ -949,7 +949,7 @@ export function warnParCombineWithoutAll(
 export function reportBindsNotTaken(
   ctx: MacroContext,
   typeclass: "FlatMap" | "ParCombine",
-  instance: ResolvedDoNotationInstance,
+  instance: Pick<ResolvedDoNotationInstance, "exportName" | "takes">,
   steps: readonly ComprehensionStep[]
 ): void {
   if (!instance.takes) return;
