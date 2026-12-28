@@ -419,6 +419,19 @@ describe("settings", () => {
 });
 
 /** Installed for real, without a network: the packages are tarballs next to the project. */
+it("the help for a method that is only declared, once another file loads std", () => {
+  const p = project(
+    { "src/main.ts": "export const even = (n: number) => n.isEven();\n" },
+    { types: ["@typesugar/std/globals"] }
+  );
+  const { errors } = p.expand();
+  expect(p.expand().errors).toEqual(errors);
+  p.write("src/uses.ts", `import { isEven } from "@typesugar/std";\nexport const a = isEven(2);\n`);
+  const later = p.expand().errors;
+  expect(later).toEqual(p.expand(false).errors);
+  expect(later).not.toEqual(errors);
+});
+
 describe("installed packages", () => {
   const tarball = (dir: string, name: string, version: string, dts: string): string => {
     const at = path.join(dir, "..", `${name}-${version}`);
