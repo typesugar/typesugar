@@ -56,6 +56,8 @@ const isCommonJs = (file: ts.SourceFile): boolean =>
   /\.[cm]?jsx?$/.test(file.fileName) &&
   /\b(?:require\s*\(|module\.exports|exports\.)/.test(file.text);
 
+const isDeclarationFile = (file: string): boolean => /\.d\.(?:[^./\\]+\.)?[cm]?ts$/.test(file);
+
 export class ProjectFiles {
   /** Where each file's imports lead, for the text with this hash. */
   private readonly targets = new Map<string, { hash: string; to: Array<string | null> }>();
@@ -93,6 +95,7 @@ export class ProjectFiles {
   private look(): ProjectState {
     const forAll = new Set<string>();
     const texts: string[] = [];
+    const imported: string[] = [];
     const files = new Set(this.host.roots().map((file) => path.normalize(file)));
     const add = (file: string): void => {
       if (isInstalled(file)) forAll.add(`package ${file}`);
@@ -112,9 +115,15 @@ export class ProjectFiles {
       if (facts.declaresForOthers) forAll.add(`file ${file}`);
       for (const library of facts.libraries) forAll.add(`library ${library}`);
       for (const reference of facts.references) files.add(reference);
-      for (const to of this.targetsOf(file, facts)) {
-        if (to !== null) add(to);
-      }
+      const fromOutside = [...facts.libraries, ...facts.references.filter(isDeclarationFile)];
+      this.targetsOf(file, facts).forEach((to, i) => {
+        if (to === null) return;
+        add(to);
+        const [specifier] = facts.imports[i]!;
+        const isOwnSource = /^[./]/.test(specifier) && !isDeclarationFile(to);
+        if (!isOwnSource) fromOutside.push(`${specifier} ${to}`);
+      });
+      if (fromOutside.length > 0) imported.push([file, ...fromOutside].join("\n"));
     }
     // Those of another project that shares the cache folder stay.
     for (const known of this.facts.keys()) {
@@ -128,6 +137,7 @@ export class ProjectFiles {
           .join("\n")
       ),
       texts: shortHash(texts.sort().join("\n")),
+      imports: shortHash(imported.sort().join("\n")),
     };
   }
 

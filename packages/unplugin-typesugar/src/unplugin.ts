@@ -360,11 +360,11 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
   let reloading = false;
   /** Rollup: the text of each TypeScript file that had nothing to expand. */
   const unexpanded = new Map<string, string>();
-  /** The files whose result rests on something that isn't a file, which only typesugar can compare. */
+  /** The files whose result rests on more than what they import, which only typesugar can compare. */
   const restingOnMore = new Set<string>();
   /**
-   * Rollup's watch, and `vite build --watch`, keep a module whose text and files are the same. For
-   * these files they ask again, and typesugar's own cache says whether the result still holds.
+   * Rollup's watch, and `vite build --watch`, keep a module whose text and watched files are the
+   * same. For these files they ask again, and typesugar's own cache says if the result still holds.
    */
   const shouldTransformCachedModule = ({ id }: { id: string }): true | null =>
     restingOnMore.has(path.normalize(fileOf(id))) || null; // Null asks the next plugin.
@@ -486,13 +486,28 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
       reset();
       return dependents;
     }
-    const now = ts.sys.readFile(file);
     for (const view of views) {
       view.code.delete(file);
-      for (const dep of view.pipeline.getDependents(file, now)) dependents.add(dep);
       view.pipeline.invalidate(file);
+      for (const dep of view.pipeline.getDependents(file)) dependents.add(dep);
     }
     return dependents;
+  }
+
+  /**
+   * Vite: `modules`, those of a file that changed, with those of the files whose macros must run
+   * again (a derive/reflect macro reads a dependency's types). Vite keeps the old transform of a
+   * file that imports the changed one statically, unless a hook names it.
+   */
+  function withDependents<M extends object>(
+    file: string,
+    modules: readonly M[],
+    graph: ModuleGraph<M>
+  ): M[] | undefined {
+    const dependents = fileChanged(path.normalize(file));
+    if (dependents.size === 0) return undefined;
+    const ofDependents = [...dependents].flatMap((dep) => [...(graph.getModulesByFile(dep) ?? [])]);
+    return [...new Set([...modules, ...ofDependents])];
   }
 
   /** Handle the edits since the last build, for a bundler that doesn't report them. */
@@ -607,17 +622,19 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
         const scan = (resolveOptions as { scan?: boolean } | undefined)?.scan;
         return scan && isRequiredGuardModule(id) ? { id, external: true } : null;
       },
-      // An edit must also re-run macros in the files that depend on the file (a
-      // derive/reflect macro reads the dependency's types). Vite reuses the old
-      // transform of a file that imports it statically, unless a hook names it.
-      handleHotUpdate(ctx) {
-        const dependents = fileChanged(path.normalize(ctx.file));
-        if (dependents.size === 0) return;
-        const mods = new Set(ctx.modules);
-        for (const dep of dependents) {
-          for (const m of ctx.server.moduleGraph.getModulesByFile(dep) ?? []) mods.add(m);
-        }
-        return [...mods];
+      // From Vite 6, for each environment. It is also called for a file that came or went. The types
+      // here are Vite 5's.
+      ...({
+        hotUpdate(
+          this: { environment: { moduleGraph: ModuleGraph } },
+          { file, modules }: { file: string; modules: readonly object[] }
+        ) {
+          return withDependents(file, modules, this.environment.moduleGraph);
+        },
+      } as object),
+      // Vite 5
+      handleHotUpdate({ file, modules, server }) {
+        return withDependents(file, modules, server.moduleGraph);
       },
     },
 
@@ -799,6 +816,11 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
     },
   };
 };
+
+/** The part of Vite's module graph used here. */
+interface ModuleGraph<M extends object = object> {
+  getModulesByFile(file: string): Set<M> | undefined;
+}
 
 /** The part of Vitest's `configureVitest` context used here; the plugin doesn't depend on Vitest. */
 interface VitestPluginContext {

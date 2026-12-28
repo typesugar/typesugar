@@ -234,35 +234,72 @@ export declare const tip: Tip;
     CLI_TIMEOUT
   );
 
-  it("is expanded again by a bundler when another file's import begins or stops to lead to it", () => {
-    const { dir, write } = project(
-      "bundled",
-      {
-        "a.ts": `${GUARD}import { load } from "scale";\nexport const all = load.doubled();\n`,
-        "b.ts": "",
-        "weight.d.ts": amount("Weight").types,
-        "scale.d.ts": `import type { Weight } from "./weight.js";\nexport declare const load: Weight;\n`,
+  const LOAD = `import type { Weight } from "./weight.js";\nexport declare const load: Weight;\n`;
+  const RESTING = `${GUARD}import { load } from "scale";\nexport const all = load.doubled();\n`;
+  it.each([
+    {
+      name: "a relative path",
+      folder: "by-path",
+      leads: `export type { Weight } from "./weight.js";\n`,
+      options: { paths: { scale: ["./scale.d.ts"] } },
+      files: { "weight.d.ts": amount("Weight").types, "scale.d.ts": LOAD },
+    },
+    {
+      name: "an entry of its package",
+      folder: "by-entry",
+      leads: `export type {} from "scale/extra";\n`,
+      scale: {
+        types: LOAD,
+        js: "",
+        entries: { "./extra": { types: "./extra.d.ts", default: "./extra.js" } },
+        more: {
+          "weight.d.ts": amount("Weight").types,
+          "extra.d.ts": `export { doubled } from "./weight.js";\n`,
+        },
       },
-      { files: ["a.ts", "b.ts"], options: { paths: { scale: ["./scale.d.ts"] } } }
-    );
-    const pipeline = createPipeline(path.join(dir, "tsconfig.json"), {});
-    const [a, b] = [path.join(dir, "a.ts"), path.join(dir, "b.ts")];
-    const expanded = (text: string) => {
-      write("b.ts", text);
-      pipeline.invalidate(b);
-      const { code, diagnostics } = pipeline.transform(a);
-      return [code.includes("doubled(load)"), ...diagnostics.map((d) => d.code)];
-    };
-    const restsOn = (text: string) => pipeline.getDependents(b, text).has(a);
-    const plain = "export const one = 1;\n";
-    expect(expanded(plain)).toEqual([false, 9228]);
-    const leads = `import type { Weight } from "./weight.js";\nexport type W = Weight;\n`;
-    expect(restsOn(leads + plain)).toBe(true);
-    expect(expanded(leads + plain)).toEqual([true]);
-    expect(restsOn(`${leads}export const two = 2;\n`)).toBe(false);
-    expect(restsOn(plain)).toBe(true);
-    expect(expanded(plain)).toEqual([false, 9228]);
-  });
+    },
+  ])(
+    "is expanded again when another file's import begins or stops to lead to it: $name",
+    ({ folder, leads, files = {}, scale, options = {} }) => {
+      const { dir, write } = project(
+        folder,
+        { "a.ts": RESTING, "c.ts": `import type { One } from "./b.js";\nexport type C = One;\n` },
+        { files: ["a.ts", "b.ts", "c.ts"], options }
+      );
+      for (const [file, text] of Object.entries(files)) write(file, text);
+      if (scale) install(dir, "scale", scale);
+      const [a, b, c] = ["a.ts", "b.ts", "c.ts"].map((file) => path.join(dir, file));
+      const open = (diskCache: string | false) =>
+        createPipeline(path.join(dir, "tsconfig.json"), { diskCache });
+      /** How the result for `a.ts` is, and whether the edit before it said that it rests on it. */
+      const after = (pipeline: TransformationPipeline, text: string, isAskedEarly = false) => {
+        write("b.ts", text);
+        if (isAskedEarly) pipeline.transform(c);
+        pipeline.invalidate(b);
+        const isNamed = pipeline.getDependents(b).has(a);
+        const { code, diagnostics } = pipeline.transform(a);
+        return [isNamed, code.includes("doubled(load)"), ...diagnostics.map((d) => d.code)];
+      };
+      // `F<A>` has typesugar write an import of its own there.
+      const rest = `export interface One { one: 1 }\nexport type Apply<F, A> = F<A>;\n`;
+
+      const pipeline = open(false);
+      expect(after(pipeline, rest)).toEqual([false, false, 9228]);
+      expect(after(pipeline, leads + rest)).toEqual([true, true]);
+      expect(after(pipeline, `${leads}${rest}export const two = 2;\n`)).toEqual([false, true]);
+      expect(after(pipeline, `import "./c.js";\n${leads}${rest}`)).toEqual([false, true]);
+      expect(after(pipeline, rest, true)).toEqual([true, false, 9228]);
+
+      write("b.ts", leads + rest);
+      const cache = path.join(dir, ".cache");
+      const first = open(cache);
+      first.transform(a);
+      first.cleanup();
+      const second = open(cache);
+      expect(second.transform(a).code).toContain("doubled(load)");
+      expect(after(second, rest)).toEqual([true, false, 9228]);
+    }
+  );
 
   it(
     "is looked at again by a cached run and a bundler, when an install has the import lead elsewhere",

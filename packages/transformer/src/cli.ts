@@ -1755,11 +1755,12 @@ function watch(options: CliOptions): void {
     const transformerFactory: ts.TransformerFactory<ts.SourceFile> = (context) => {
       const transform = macroFactory(context);
       return (sourceFile) => {
-        const { result, files, ofWholeProject } = collectFileDependencies(() =>
+        const { result, files, ofWholeProject, ofProjectImports } = collectFileDependencies(() =>
           transform(sourceFile)
         );
         recordReads(sourceFile.fileName, files);
-        if (ofWholeProject) crossFileEmitter.restsOnProject(sourceFile.fileName);
+        if (ofWholeProject || ofProjectImports)
+          crossFileEmitter.restsOnProject(sourceFile.fileName);
         return result;
       };
     };

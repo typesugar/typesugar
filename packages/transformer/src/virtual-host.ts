@@ -308,15 +308,6 @@ export class VirtualCompilerHost implements ts.CompilerHost {
     return text && text.original === this.textBeforeCalls(fileName) ? text : undefined;
   }
 
-  /** What was written for `file`, which this host made: before its types and calls were rewritten. */
-  writtenTextOf({ fileName, text }: ts.SourceFile): string {
-    return (
-      this.preprocessedFiles.get(fileName)?.original ??
-      this.callTexts.get(fileName)?.original ??
-      text
-    );
-  }
-
   private textBeforeCalls(fileName: string): string | undefined {
     return this.getContentOverride(fileName) ?? this.textBeforeOverride(fileName);
   }

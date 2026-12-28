@@ -254,10 +254,10 @@ export class TransformCache {
     return this.depGraph.getTransitiveDependents(fileName);
   }
 
-  /** The files whose expansion rests on which modules other files import. */
-  restingOnProjectImports(): string[] {
+  /** The files whose record is one that `isMeant`. */
+  filesWhose(isMeant: (record: ResultRecord) => boolean): string[] {
     return [...this.transformed]
-      .filter(([, { record }]) => record.restsOnProjectImports)
+      .filter(([, { record }]) => isMeant(record))
       .map(([fileName]) => fileName);
   }
 

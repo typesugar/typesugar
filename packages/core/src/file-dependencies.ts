@@ -92,7 +92,7 @@ export interface ExpansionReads {
   readonly imports: readonly ResolvedImport[];
   /** Every file of the project was looked at, such as for a list of its modules. */
   readonly ofWholeProject: boolean;
-  /** So did something that rests on which modules the project's files import. */
+  /** What each of them imports from a package or a declaration file was looked at. */
   readonly ofProjectImports: boolean;
   /** What was read that can't be asked again, if anything. */
   readonly notCacheable: readonly string[];
@@ -147,14 +147,14 @@ export function recordImport(
 }
 
 /**
- * Record that the expansion in progress looks at every file of the project. "imports": at the
- * modules that each imports, and nothing else of it.
+ * Record that the expansion in progress looks at every file of the project. "imports": only at
+ * what each imports from a package or a declaration file.
  */
 export function recordProjectRead(of: "texts" | "imports" = "texts"): void {
   const current = state[CURRENT_KEY];
   if (!current) return;
-  current.ofWholeProject = true;
   if (of === "imports") current.ofProjectImports = true;
+  else current.ofWholeProject = true;
 }
 
 /**

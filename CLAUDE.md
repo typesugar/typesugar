@@ -212,7 +212,8 @@ everything the derivation reads is written by the user, not by a macro.
 
 **What else an expansion reads is recorded too** (PEP-075), or a kept result would be used after it
 changed: a file (`ctx.addDependency`), whether a file is there, a folder's list or an environment
-variable (`recordAnswer`), every file of the project (`recordProjectRead`), a package's module that no
+variable (`recordAnswer`), every file of the project, or only what they import from packages and declaration files
+(`recordProjectRead`, `recordProjectRead("imports")`), a package's module that no
 import of the file may lead to (`packageModule`, which finds it and records that), where an import that
 the file doesn't have would lead (`recordImport`), and anything that can't be asked again, such as the
 time (`ctx.doNotCache`). A setting of the typesugar config needs nothing: the whole config is in the
