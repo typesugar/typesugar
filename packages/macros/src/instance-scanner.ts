@@ -1340,8 +1340,11 @@ export class InstanceScanner {
     const written = annotated && isSameTypeclass(annotated, tc) ? annotated.forType : undefined;
     if (written && named && isTypeConstructor(typeChecker, named)) read.writtenType = written;
     else if (written && !(named && written.flags & ts.TypeFlags.Any)) read.forType = written;
-    // 0.5 took it from the annotation only for a tag with one type that it couldn't read.
-    const now = withOldReading(read, named ?? (tagArguments?.length === 1 ? written : undefined));
+    // 0.5 took it from the annotation only for a tag with one type that it couldn't read, such as
+    // a name with a dot.
+    const readBefore = tag.args.includes(".") ? undefined : named;
+    const isOne = named !== undefined || tagArguments?.length === 1;
+    const now = withOldReading(read, readBefore ?? (isOne ? written : undefined));
     return annotated ? now : this.withMembers(typeChecker, now, decl);
   }
 
