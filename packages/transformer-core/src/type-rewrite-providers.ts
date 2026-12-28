@@ -7,7 +7,6 @@
  *
  * - an `@opaque` interface in one of the program's own source files (what the
  *   `@opaque` attribute macro validates);
- * - an `@adt` type alias in one of the program's own source files;
  * - an `@opaque`-tagged type alias or interface in a published `.d.ts`
  *   (e.g. `@typesugar/fp`'s `dist/data/option.d.ts`, whose JSDoc keeps the
  *   `@opaque A | null` tag). Which module a file imports its companion functions
@@ -46,14 +45,13 @@ import {
   mentions,
 } from "@typesugar/core";
 import {
-  deriveAdtTypeRewrite,
   deriveOpaqueInterfaceRewrite,
   opaqueTagType,
 } from "@typesugar/macros";
 import { jsDocTagMacroName } from "./macro-helpers.js";
 
 // ---------------------------------------------------------------------------
-// Project sources: @opaque interfaces and @adt type aliases
+// Project sources: @opaque interfaces
 // ---------------------------------------------------------------------------
 
 /** Opt-out scopes per file, built once per program. */
@@ -109,18 +107,6 @@ const sourceOpaqueProvider: TypeRewriteProvider = {
   },
   representation: (declaration, program) =>
     macroWouldRun(declaration, "opaque", program) ? opaqueTagType(declaration) : undefined,
-};
-
-const adtProvider: TypeRewriteProvider = {
-  name: "@adt",
-  fallback: true,
-  mayDeclareIn: (sourceFile, program) =>
-    isProjectSource(program, sourceFile) && mentions(sourceFile, "@adt"),
-  derive(declaration, program) {
-    if (!ts.isTypeAliasDeclaration(declaration)) return undefined;
-    if (!macroWouldRun(declaration, "adt", program)) return undefined;
-    return deriveAdtTypeRewrite(declaration, declaration.getSourceFile(), program.getTypeChecker());
-  },
 };
 
 // ---------------------------------------------------------------------------
@@ -300,6 +286,5 @@ function leadingTag(node: ts.Node, name: string): string | undefined {
  */
 export function ensureTypeRewriteProviders(): void {
   registerTypeRewriteProvider(sourceOpaqueProvider);
-  registerTypeRewriteProvider(adtProvider);
   registerTypeRewriteProvider(dtsOpaqueProvider);
 }

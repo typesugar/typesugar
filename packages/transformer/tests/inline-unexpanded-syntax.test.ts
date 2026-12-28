@@ -414,22 +414,6 @@ describe("a body in, or a type from, another file", () => {
     return seen;
   };
 
-  it("an @adt type's method; its variants' own fields are still copied", () => {
-    const li = `import "typesugar";
-      /** @adt */ export type Li = Cons | Nil;
-      export interface Cons { readonly h: number; total(k: number): number }
-      export interface Nil { readonly z: string; total(k: number): number }
-      export function total(l: Li, k: number): number { return ((l as any).h ?? 0) + k; }`;
-    const main = `import { type Li, type Cons } from "./li";
-      ${HIDE}interface Codec<T> { enc(x: T): number }
-      const codec: Codec<Li> = { enc: (l: Li): number => l.total(1) };
-      const field: Codec<Li> = { enc: (l: Li): number => (l as Cons).h };
-      const l = { h: 5 } as unknown as Li;
-      export const seen = [codec.enc(l), field.enc(l)];
-      export const plain = [hide(codec).enc(l), hide(field).enc(l)];`;
-    expect(same({ "li.ts": li, "main.ts": main })).toEqual([6, 5]);
-  });
-
   it("a method on a value made with an extension method, which TypeScript has no type for", () => {
     const ext = `/** @extension */ export function plus(n: number, k: number): number { return n + k; }`;
     const main = `import { plus } from "./ext";

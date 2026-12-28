@@ -1,5 +1,5 @@
 /**
- * The accessors and methods of `@opaque`/`@adt` types that the expansion left
+ * The accessors and methods of `@opaque` types that the expansion left
  * in the code (PEP-060 item 3 W2).
  *
  * The expanded program (B) is checked against the types as declared, where
@@ -15,7 +15,6 @@
  * Found by declaration identity: the receiver's type is resolved through B's
  * checker to its declaration, and that declaration to the one of the program
  * the macros saw (A), whose type-rewrite index says which types are erased.
- * B's own index can't: an `@adt` alias is already expanded there.
  *
  * The opposite is reported too: a member erased by the type of another
  * variable, where the value isn't an erased one (`isWronglyErased`).
@@ -51,7 +50,6 @@ const UNUSED_EXPECT_ERROR = 2578;
 export interface ErasedType {
   readonly entry: TypeRewriteEntry;
   readonly declaration: ts.InterfaceDeclaration | ts.TypeAliasDeclaration;
-  readonly kind: "@opaque" | "@adt";
   readonly members: ReadonlyMap<string, Member>;
 }
 
@@ -124,7 +122,7 @@ export function survivingMemberDiagnostics(params: SurvivingMemberParams): ts.Di
     copied = false
   ): readonly (HasMember | number)[] | undefined => {
     const { declaration, entry } = type;
-    if (!ts.isInterfaceDeclaration(declaration) || type.kind !== "@opaque") return [false];
+    if (!ts.isInterfaceDeclaration(declaration)) return [false];
     const parts = askMember(A, declaration, entry.underlyingTypeText, name, copied);
     if (name !== "value" || !parts?.includes(false) || parts.every((p) => p === false)) {
       return parts;
@@ -182,7 +180,6 @@ export function survivingMemberDiagnostics(params: SurvivingMemberParams): ts.Di
     t: ts.Type,
     file: ts.SourceFile
   ): boolean => {
-    if (type.kind === "@adt") return true;
     // Its accessor reads the value itself, whatever the value has.
     if (type.entry.accessors?.has(name)) return true;
     if (member === "rewritten" && file.fileName !== type.declaration.getSourceFile().fileName) {
@@ -282,7 +279,6 @@ export function survivingMemberDiagnostics(params: SurvivingMemberParams): ts.Di
           if (member && isMissing(candidate, member, name, t, sf)) {
             found = candidate;
           }
-          // An @adt alias' own variants are looked at as well.
           return candidate.members.size > 0;
         });
       } catch (error) {
@@ -477,10 +473,6 @@ function erasedTypesOf(A: ts.Program): {
       .getPropertiesOfType(checker.getDeclaredTypeOfSymbol(symbol))
       .filter((p) => !/^__[@#]/.test(String(p.escapedName)))
       .map((p) => p.name);
-  const methodNames = (d: ts.InterfaceDeclaration): string[] =>
-    d.members.flatMap((m) =>
-      ts.isMethodSignature(m) && ts.isIdentifier(m.name) ? [m.name.text] : []
-    );
 
   for (const [node, entry] of getTypeRewriteDeclarations(A)) {
     const declaration = node as ts.InterfaceDeclaration | ts.TypeAliasDeclaration;
@@ -491,29 +483,12 @@ function erasedTypesOf(A: ts.Program): {
       if (symbol) for (const name of memberNames(symbol)) members.set(name, "unmapped");
       for (const name of entry.accessors?.keys() ?? []) members.set(name, "rewritten");
       for (const name of entry.methods?.keys() ?? []) members.set(name, "rewritten");
-      add(declarations, { entry, declaration, kind: "@opaque", members });
+      add(declarations, { entry, declaration, members });
       continue;
     }
     for (const name of entry.methods?.keys() ?? []) members.set(name, "rewritten");
     for (const name of entry.accessors?.keys() ?? []) members.set(name, "rewritten");
-    if (!ts.isUnionTypeNode(declaration.type) || declaration.getSourceFile().isDeclarationFile) {
-      add(declarations, { entry, declaration, kind: "@opaque", members });
-      continue;
-    }
-    // An @adt: its values are built from the variants' fields, without the
-    // method signatures. Reached through the alias or a narrowed variant.
-    add(declarations, { entry, declaration, kind: "@adt", members });
-    for (const variant of declaration.type.types) {
-      if (!ts.isTypeReferenceNode(variant)) continue;
-      let target = checker.getSymbolAtLocation(variant.typeName);
-      if (target && target.flags & ts.SymbolFlags.Alias) target = checker.getAliasedSymbol(target);
-      for (const d of target?.declarations ?? []) {
-        // A library's own interface (`Date`) has its methods at run time.
-        if (!ts.isInterfaceDeclaration(d) || d.getSourceFile().isDeclarationFile) continue;
-        const own = new Map(methodNames(d).map((m) => [m, "rewritten" as const]));
-        if (own.size > 0) add([d], { entry, declaration, kind: "@adt", members: own });
-      }
-    }
+    add(declarations, { entry, declaration, members });
   }
   return { byDeclaration, names };
 }
@@ -632,10 +607,10 @@ function isUnchecked(file: ts.SourceFile): boolean {
 function messageOf(
   descriptor: DiagnosticDescriptor,
   member: string,
-  { kind, entry }: ErasedType,
+  { entry }: ErasedType,
   consequence = ""
 ): string {
-  const values: Record<string, string> = { member, kind, type: entry.typeName, consequence };
+  const values: Record<string, string> = { member, type: entry.typeName, consequence };
   return descriptor.messageTemplate.replace(/\{(\w+)\}/g, (_, key: string) => values[key]);
 }
 

@@ -1,7 +1,7 @@
 # JSDoc Tags and Decorators
 
 Write TypeSugar's attribute macros (`@derive`, `@typeclass`, `@impl`, `@reflect`,
-`@adt`, `@hkt`, `@extension`, `@tailrec`, and friends) as JSDoc tags, on every
+`@hkt`, `@extension`, `@tailrec`, and friends) as JSDoc tags, on every
 declaration:
 
 ```typescript
@@ -150,7 +150,7 @@ class or class member, or use a function call such as `cfg(condition, value)`. T
 until the error is fixed.
 
 For any other macro, the text after the tag is documentation: `/** @tailrec(see below) */` is
-`/** @tailrec */`. `@derive`, `@typeclass`, `@impl`, `@opaque` and `@adt` each read their own text.
+`/** @tailrec */`. `@derive`, `@typeclass`, `@impl` and `@opaque` each read their own text.
 
 ## Why TS1206 happens
 

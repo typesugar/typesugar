@@ -194,7 +194,6 @@ These were left over from the overnight review-and-fix loop on PR #83 (`case-stu
 - [ ] With multiple overloads, `getContextualType` reflects the `number` overload TypeScript chose for the source.
 - [ ] Operator-chain hoisting with an effectful operand falls back to an inner IIFE where all arguments could have been hoisted in order. This is an optimization, not a correctness issue.
 - [ ] `specialization.ts` `methodFreeNameMismatch` accepts every name for a synthetic call with no original node.
-- [ ] `@adt` type rewrites register only during the transform, so the TypeRewriteAssignment rule may not apply to them under `check`. This is unverified.
 - [ ] Name-based lookups are left for PEP-062 Wave 11 (resolving by type identity):
   - `getTypeclassDef(program, name)` (typeclass.ts:2233; fp's `@impl FlatMap` bridges get fp's FlatMap, not std's);
   - `typeclass.ts:1863` `tcName` via `getText()`;

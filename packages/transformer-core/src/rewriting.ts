@@ -2040,14 +2040,14 @@ export function tryRewriteTypeclassUnaryOperator(
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
-// Declaration identity for @opaque / @adt type rewrites
+// Declaration identity for @opaque type rewrites
 // ---------------------------------------------------------------------------
 //
 // Lookup shape (CLAUDE.md "Resolving things a macro just generated"): NOT a
 // live registry filled while the defining file expands (what this was before
 // PEP-060 D2, and why a consumer transformed first saw nothing). Each lookup
 // goes to @typesugar/core's per-Program index, which derives a type's rewrite
-// from its declaration (the `@opaque`/`@adt` tag and companions, all in the
+// from its declaration (the `@opaque` tag and companions, all in the
 // source before any pass starts) and caches it by declaration node. A value's
 // type, or a constructor reference, is resolved through the checker (following
 // import aliases) to that declaration; names are used only as cheap
@@ -2269,39 +2269,9 @@ function resolveConstructorRewrite(
   const index = constructorIndexFor(ctx);
   if (index.names.size === 0) return undefined;
   if (!constructorCandidateNames(ctx, index).has(ident.text)) return undefined;
-  const sym =
-    resolveReferencedSymbol(ctx, ident, ts.SymbolFlags.Value) ?? resolveImportBinding(ctx, ident);
+  const sym = resolveReferencedSymbol(ctx, ident, ts.SymbolFlags.Value);
   const match = sym ? index.bySymbol.get(sym) : undefined;
   return match && sym ? { ...match, symbol: sym } : undefined;
-}
-
-/**
- * The declaration an identifier with NO value meaning refers to through an
- * import binding in scope, alias resolved. Before expansion an `@adt` null
- * variant (`Empty` in `@adt { Empty: null }`) exists only as an interface:
- * the `export const Empty = null` is what the macro generates. So a consumer's
- * `import { Empty }` (or `import type { Empty }`, or `Empty as Nothing`) has
- * no value symbol, and the checker resolves the reference `Empty` to nothing.
- * The import binding still names the variant's declaration: resolve it through
- * the checker (the binding in scope at the reference, then alias ->
- * declaration), so the caller compares by identity. Only consulted when the
- * value lookup found nothing, so a local value that shadows the import wins.
- */
-function resolveImportBinding(ctx: MacroContextImpl, ident: ts.Identifier): ts.Symbol | undefined {
-  // The scope lookup needs a real location; a synthetic identifier is looked
-  // up from the file, as resolveReferencedSymbol does.
-  const location = isProgramNode(ident) ? ident : ctx.sourceFile;
-  const checker = ctx.typeChecker;
-  try {
-    const binding = checker.resolveName(ident.text, location, ts.SymbolFlags.Alias, false);
-    return binding ? skipAlias(checker, binding) : undefined;
-  } catch (error) {
-    ctx.reportWarning(
-      ident,
-      `typesugar skipped @adt/@opaque erasure of '${ident.text}': its import could not be resolved (${error}).`
-    );
-    return undefined;
-  }
 }
 
 /**
@@ -3198,11 +3168,7 @@ export function tryEraseOpaqueConstructorCall(
       return preserveSourceMap(eraseTo(ctx.factory, value, keptCall(ctx, visit, node)), node);
     }
 
-    // A "custom" rewrite whose expression is the constructor's own name (what
-    // `@adt` registers for object-building variants) would turn `Circle(5)`
-    // into the bare function `Circle`, dropping the arguments -- the call
-    // already IS the runtime representation, so leave it as-is.
-    if (ctor.kind === "custom" && ctor.value && ctor.value !== ctorName) {
+    if (ctor.kind === "custom" && ctor.value) {
       if (verbose) {
         console.log(`[typesugar] Constructor erasure: ${ctorName}(...) → ${ctor.value}`);
       }

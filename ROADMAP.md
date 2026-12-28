@@ -81,27 +81,6 @@ Half-day fix with immediate impact on every bundler integration.
 
 These are what goes in the README, blog posts, and conference talks. Each one solves a real, universal TypeScript pain point and makes a compelling "before/after" demo.
 
-### Algebraic Data Types (`@adt`) ✅ Complete (PEP-014)
-
-**Difficulty: 2 · Impact: 4**
-
-Implemented via PEP-014. The `@adt` JSDoc macro generates constructors, type guards, and match arms from discriminated union types.
-
-- [x] `@adt` decorator generates constructors, type guards, and match arms
-- [x] Integration with `match()` for exhaustive pattern matching
-- [x] Auto-derive `Eq`, `Show`, `Clone` for ADT variants
-
-```typescript
-/** @adt */
-type Shape = { kind: "circle"; radius: number } | { kind: "rect"; width: number; height: number };
-
-const area = match(shape)
-  .case({ kind: "circle", radius })
-  .then(Math.PI * radius ** 2)
-  .case({ kind: "rect", width, height })
-  .then(width * height);
-```
-
 ### Zero-Cost Optics (`@optics` / Lens)
 
 **Difficulty: 3 · Impact: 5**
