@@ -333,7 +333,9 @@ describe("Rollup", () => {
   function watching(dir: string, earlier: unknown[] = []) {
     const input = path.join(dir, "src/index.ts");
     const tsconfig = path.join(dir, "tsconfig.json");
-    const typesugar = unplugin.rollup({ tsconfig }) as { watchChange: (id: string) => void };
+    const typesugar = unplugin.rollup({ tsconfig }) as unknown as {
+      watchChange(id: string): void;
+    };
     const transformed: string[] = [];
     const last = {
       name: "last",
@@ -341,7 +343,7 @@ describe("Rollup", () => {
     };
     const plugins = [...earlier, typesugar, last];
     let cache: unknown;
-    return async (changed?: string) => {
+    return async (changed?: string): Promise<Record<string, unknown>> => {
       if (changed) typesugar.watchChange(changed);
       transformed.length = 0;
       const built = await rollup({ input, plugins, cache, onwarn: () => {} });
