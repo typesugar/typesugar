@@ -271,16 +271,50 @@ export declare const tip: Tip;
       files: { "weight.d.ts": amount("Weight").types, "scale.d.ts": LOAD, "d.ts": "export {};\n" },
       listed: ["d.ts"],
     },
+    {
+      name: "the source of a linked package, by a relative path",
+      folder: "by-linked-source",
+      leads: `export type {} from "./linked/extra.js";\n`,
+      files: {
+        "linked/package.json": JSON.stringify({
+          name: "scale",
+          type: "module",
+          exports: { ".": "./index.ts", "./extra": "./extra.ts" },
+        }),
+        "linked/weight.ts": `import "typesugar";
+/** @opaque number */
+export interface Weight { doubled(): number }
+export function doubled(self: Weight): number { return (self as unknown as number) * 2; }\n`,
+        "linked/index.ts": `import type { Weight } from "./weight.js";\nexport const load = 1 as unknown as Weight;\n`,
+        "linked/extra.ts": `export { doubled } from "./weight.js";\n`,
+      },
+      linked: "linked",
+    },
   ])(
     "is expanded again when another file's import begins or stops to lead to it: $name",
-    ({ folder, leads, files = {}, scale, options = {}, listed = ["a.ts", "b.ts", "c.ts"] }) => {
+    ({
+      folder,
+      leads,
+      files = {},
+      scale,
+      linked,
+      options = {},
+      listed = ["a.ts", "b.ts", "c.ts"],
+    }) => {
       const { dir, write } = project(
         folder,
         { "a.ts": RESTING, "c.ts": `import type { One } from "./b.js";\nexport type C = One;\n` },
         { files: listed, options }
       );
-      for (const [file, text] of Object.entries(files)) write(file, text);
+      for (const [file, text] of Object.entries(files)) {
+        fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+        write(file, text);
+      }
       if (scale) install(dir, "scale", scale);
+      if (linked) {
+        fs.mkdirSync(path.join(dir, "node_modules"), { recursive: true });
+        fs.symlinkSync(path.join(dir, linked), path.join(dir, "node_modules/scale"), "junction");
+      }
       const [a, b, c] = ["a.ts", "b.ts", "c.ts"].map((file) => path.join(dir, file));
       const open = (diskCache: string | false) =>
         createPipeline(path.join(dir, "tsconfig.json"), { diskCache });
@@ -296,7 +330,7 @@ export declare const tip: Tip;
         if (isAskedEarly) pipeline.transform(c);
         pipeline.invalidate(b);
         const isNamed = pipeline.getDependents(b).has(a);
-        if (last) expect(pipeline.currentResults().has(last)).toBe(!isNamed);
+        if (last) expect(pipeline.currentResults().get(a) === last).toBe(!isNamed);
         const { code, diagnostics } = (last = expand(pipeline));
         return [isNamed, code.includes("doubled(load)"), ...diagnostics.map((d) => d.code)];
       };
@@ -307,7 +341,9 @@ export declare const tip: Tip;
       expect(after(pipeline, rest)).toEqual([false, false, 9228]);
       expect(after(pipeline, leads + rest)).toEqual([true, true]);
       expect(after(pipeline, `${leads}${rest}export const two = 2;\n`)).toEqual([false, true]);
-      expect(after(pipeline, `import "./c.js";\n${leads}${rest}`)).toEqual([false, true]);
+      // A file that comes into the project can be the source of a linked package.
+      const isNew = !listed.includes("c.ts");
+      expect(after(pipeline, `import "./c.js";\n${leads}${rest}`)).toEqual([isNew, true]);
       expect(after(pipeline, rest, true)).toEqual([true, false, 9228]);
 
       write("b.ts", leads + rest);

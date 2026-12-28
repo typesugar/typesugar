@@ -1919,24 +1919,27 @@ export class TransformationPipeline {
   }
 
   /**
-   * The kept results that {@link transform} would give again, the very same objects. For a host that
-   * keeps a result until its files change, such as Rollup's watch: it can rest on more, such as what
-   * is installed. Asked for all at once, as most of what they are compared with is the same.
+   * The kept result of each file that {@link transform} would give again. For a host that keeps a
+   * result until its files change, such as Rollup's watch: it can rest on more, such as what is
+   * installed. Asked for all at once, as most of what they are compared with is the same.
    */
-  currentResults(): Set<TransformResult> {
-    const own = this.withProjectConfig(() => {
+  currentResults(): Map<string, TransformResult> {
+    // A file that has joined the project since has a result in both: the project's counts.
+    const results = this.outOfProject?.currentResults() ?? new Map<string, TransformResult>();
+    this.withProjectConfig(() => {
       const now = this.now();
-      return this.cache.entries().flatMap(([file]) => {
+      for (const [file] of this.cache.entries()) {
         const hash = this.getContentHash(file, true);
-        return (hash !== undefined && this.checkCache(file, hash, now)) || [];
-      });
+        const result = hash !== undefined && this.checkCache(file, hash, now);
+        if (result) results.set(file, result);
+      }
     });
-    return new Set([...own, ...(this.outOfProject?.currentResults() ?? [])]);
+    return results;
   }
 
   /**
    * Files whose cached transform depends (transitively) on `fileName` -- the
-   * ones a host must re-request after `fileName` changes (e.g. Vite HMR). After {@link invalidate},
+   * ones that may give something else after `fileName` changes (for Vite's HMR). After {@link invalidate},
    * also those that rest on what the project's files import, if that is no longer the same: the
    * function of a method can be imported by a name that only another file has.
    */

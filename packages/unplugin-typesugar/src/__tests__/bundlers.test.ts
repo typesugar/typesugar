@@ -88,6 +88,10 @@ export declare function doubled(self: Weight): number;\n`,
   return { dir, file, write, resolveId, dropImport: () => write("src/b.ts", others) };
 }
 
+// Vite 7 is the one of Vitest 3, which other packages here use.
+const vitest3 = createRequire(path.join(__dirname, "../../../collections/package.json"));
+const vite7 = createRequire(vitest3.resolve("vitest/package.json"));
+
 /** The exports of a bundle, by running it. */
 async function run(code: string): Promise<Record<string, unknown>> {
   return import(/* @vite-ignore */ `data:text/javascript,${encodeURIComponent(code)}`);
@@ -410,7 +414,7 @@ describe("Rollup", () => {
     const build = watching(dir);
     expect(await build()).toMatchObject({ names: ["id"] });
     write("src/plain.js", "globalThis.isPlain = 1;\n");
-    // The files that import it are watched with it.
+    // A file rests on those that it imports.
     expect((await build(file("src/plain.js"))).transformed).toEqual(["index.ts", "plain.js"]);
     write("outside/user.ts", user("id: number; name: string"));
     const { names, transformed } = await build(file("outside/user.ts"));
@@ -590,9 +594,6 @@ describe("Vite", () => {
     }
   });
 
-  // Vite 7 is the one of Vitest 3, which other packages here use.
-  const vitest3 = createRequire(path.join(__dirname, "../../../collections/package.json"));
-  const vite7 = createRequire(vitest3.resolve("vitest/package.json"));
   it.each([
     { version: "5", from: viteRequire, change: "edit" },
     { version: "7", from: vite7, change: "edit" },
@@ -624,6 +625,83 @@ describe("Vite", () => {
         if (change === "edit") dropImport();
         else fs.rmSync(file("src/b.ts"));
         await vi.waitFor(() => expect(all()).rejects.toThrow(/TS9228/), { timeout: 10_000 });
+      } finally {
+        await server.close();
+      }
+    }
+  );
+});
+
+describe("Vite's hot updates", () => {
+  const PART = (n: number) =>
+    `export const part: number = ${n};\nif (import.meta.hot) import.meta.hot.accept();\n`;
+
+  /** A server for a page that \`main.ts\` loads, and one that isn't open: \`index.ts\`. Gives what an edit sends. */
+  async function serve(tsconfig: "listed" | "only references") {
+    const { dir, file, write, resolveId } = usesImportOfAnother();
+    write(
+      "src/main.ts",
+      `import { part } from "./part.ts";\nimport "./s.css";\nconsole.log(part);\n`
+    );
+    write("src/part.ts", PART(1));
+    write("src/s.css", "a { width: 1px }\n");
+    write("src/vite.d.ts", "interface ImportMeta { hot?: { accept(): void } }\n");
+    if (tsconfig === "only references") {
+      write("tsconfig.app.json", fs.readFileSync(file("tsconfig.json"), "utf8"));
+      const { compilerOptions } = TSCONFIG;
+      const references = [{ path: "./tsconfig.app.json" }];
+      write("tsconfig.json", JSON.stringify({ files: [], references, compilerOptions }));
+    }
+    const { createServer } = (await import(pathToFileURL(vite7.resolve("vite")).href)) as {
+      createServer(options: Record<string, unknown>): Promise<{
+        transformRequest(url: string): Promise<{ code: string } | null>;
+        watcher: { getWatched(): Record<string, string[]> };
+        environments: { client: { hot: { send(payload: { type: string }): void } } };
+        close(): Promise<void>;
+      }>;
+    };
+    const server = await createServer({
+      root: dir,
+      configFile: false,
+      logLevel: "silent",
+      server: { middlewareMode: true, ws: false },
+      optimizeDeps: { noDiscovery: true },
+      plugins: [{ name: "money", enforce: "pre", resolveId }, unplugin.vite()],
+    });
+    const { hot } = server.environments.client;
+    const sent: string[] = [];
+    hot.send = (payload) => void sent.push(payload.type);
+    const open = async (...files: string[]) => {
+      for (const f of files) await server.transformRequest(`/src/${f}`);
+    };
+    const page = ["main.ts", "part.ts", "s.css"];
+    await open("b.ts", "index.ts", ...page);
+    const watched = () => server.watcher.getWatched()[path.dirname(file("src/b.ts"))] ?? [];
+    await vi.waitFor(() => expect(watched()).toEqual(expect.arrayContaining(["b.ts", "part.ts"])), {
+      timeout: 10_000,
+    });
+    const edit = async (rel: string, text: string) => {
+      sent.length = 0;
+      write(rel, text);
+      await vi.waitFor(() => expect(sent).not.toEqual([]), { timeout: 10_000 });
+      await open(...page);
+      return [...sent];
+    };
+    return { server, edit };
+  }
+
+  it.each(["listed", "only references"] as const)(
+    "load the page again only for a file whose output changed, with a tsconfig with its files %s",
+    async (tsconfig) => {
+      const { server, edit } = await serve(tsconfig);
+      try {
+        // `main.ts` imports it, and doesn't accept updates itself.
+        expect(await edit("src/part.ts", PART(2))).toEqual(["update"]);
+        // `index.ts` loses the import that it rests on.
+        expect(await edit("src/b.ts", `export const one = 1;\n`)).toEqual(["full-reload"]);
+        // Nothing has asked for `index.ts` since.
+        expect(await edit("src/s.css", "a { width: 2px }\n")).toEqual(["update"]);
+        expect(await edit("src/part.ts", PART(3))).toEqual(["update"]);
       } finally {
         await server.close();
       }

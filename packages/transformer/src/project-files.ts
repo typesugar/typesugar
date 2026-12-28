@@ -137,7 +137,8 @@ export class ProjectFiles {
           .join("\n")
       ),
       texts: shortHash(texts.sort().join("\n")),
-      imports: shortHash(imported.sort().join("\n")),
+      // A relative import brings in a file, which can be the source of a package that is linked.
+      imports: shortHash([...files, ...imported].sort().join("\n")),
     };
   }
 

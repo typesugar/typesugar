@@ -148,7 +148,7 @@ export function recordImport(
 
 /**
  * Record that the expansion in progress looks at every file of the project. "imports": only at
- * what each imports from a package or a declaration file.
+ * which files there are, and what each imports from a package or a declaration file.
  */
 export function recordProjectRead(of: "texts" | "imports" = "texts"): void {
   const current = state[CURRENT_KEY];

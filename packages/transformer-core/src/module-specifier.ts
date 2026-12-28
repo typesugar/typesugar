@@ -657,10 +657,13 @@ export function moduleSpecifierFor(
   if (otherPackage) {
     const isLinked = isLinkedSource(program, declaringFile);
     const own = () => packageSpecifierResolvingTo(program, consumer, declaringFile);
-    const exporting = () =>
-      isLinked || !projectSource
+    const exporting = () => {
+      // Source of another package is linked unless a file of the project imports it by its path.
+      if (projectSource) recordProjectRead("imports");
+      return isLinked || !projectSource
         ? specifierExporting(program, consumer, declaringFile, name)
         : undefined;
+    };
     const isByPath = !projectSource && declaringPackage?.json.exports === undefined;
     const found = isByPath ? (exporting() ?? own()) : (own() ?? exporting());
     if (found || isLinked) return found;

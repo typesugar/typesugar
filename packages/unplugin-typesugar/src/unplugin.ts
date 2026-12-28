@@ -9,7 +9,6 @@
 import * as ts from "typescript";
 import * as fs from "fs";
 import * as path from "path";
-import { randomUUID } from "crypto";
 import { createUnplugin, type UnpluginBuildContext, type UnpluginFactory } from "unplugin";
 import { createFilter } from "@rollup/pluginutils";
 import {
@@ -18,11 +17,10 @@ import {
   type TransformationPipeline,
   type TransformResult,
 } from "@typesugar/transformer";
-import { computeCacheConfigKey } from "@typesugar/transformer/cache";
+import { computeCacheConfigKey, hashContent } from "@typesugar/transformer/cache";
 import {
   assertSupportedTypeScript,
   config as typesugarConfig,
-  getOrCreateWeak,
   typeScriptParentheses,
 } from "@typesugar/core";
 import remapping, { type SourceMapInput } from "@ampproject/remapping";
@@ -361,29 +359,26 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
   const configTexts = new Map<string, string | undefined>();
   /** Whether the config files have been read before. */
   let reloading = false;
+  /** Vite: the last edit, which it asks about for each environment, and the files that it may change. */
+  let edit: { file: string; timestamp: number; dependents: ReadonlySet<string> } | undefined;
   /** Rollup: the text of each TypeScript file that had nothing to expand. */
   const unexpanded = new Map<string, string>();
-  /** A name for each result, which no other plugin object or process gives. */
-  const names = new WeakMap<TransformResult, string>();
-  const ownName = randomUUID();
-  let count = 0;
-  const nameOf = (result: TransformResult): string =>
-    getOrCreateWeak(names, result, () => `${ownName} ${++count}`);
-  /** The names of the results that still held when this build first asked. */
-  let current: ReadonlySet<unknown> | undefined;
+  /** The results of each view that still held when this build first asked. */
+  let current: ReadonlyArray<ReadonlyMap<string, TransformResult>> | undefined;
   /**
    * Rollup's watch, and `vite build --watch`, keep a module whose text and watched files are the
    * same. Its result can rest on more: what other files import, or a package that wasn't there. The
    * module can also have an older result than the pipeline: after a build that failed, it is the one
-   * of the last build that didn't. So a module has the name of its result in its `meta`.
+   * of the last build that didn't. So a module says in its `meta` what it was given.
    */
   const shouldTransformCachedModule = (module: {
     id: string;
     meta: Record<string, unknown>;
   }): true | null => {
     if (!includes(module.id)) return null; // Null asks the next plugin.
-    current ??= new Set(views.flatMap((v) => [...v.pipeline.currentResults()].map(nameOf)));
-    return current.has(module.meta.typesugar) ? null : true;
+    current ??= views.map((view) => view.pipeline.currentResults());
+    const file = path.normalize(fileOf(module.id));
+    return current.some((results) => hasOutput(module, results.get(file))) ? null : true;
   };
   const verbose = options?.verbose ?? false;
   const framework: string = meta?.framework ?? "unknown";
@@ -514,21 +509,36 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
   }
 
   /**
-   * Vite: `modules`, those of a file that changed, with those of the files whose macros must run
-   * again (a derive/reflect macro reads a dependency's types). Vite keeps the old transform of a
-   * file that imports the changed one statically, unless a hook names it.
+   * Vite: `modules`, those of a file that changed, with those that have another output now (a
+   * derive/reflect macro reads the types of another file). Vite keeps the old transform of a file that
+   * imports the changed one statically, unless a hook names it. One whose output is the same isn't
+   * named: where nothing accepts its update, the browser loads the whole page again.
    */
-  function withDependents<M extends object>(
-    file: string,
-    modules: readonly M[],
+  function withDependents<M extends ViteModule>(
+    { file, timestamp, modules }: { file: string; timestamp: number; modules: readonly M[] },
     graph: ModuleGraph<M>
   ): M[] | undefined {
-    const dependents = fileChanged(path.normalize(file));
-    if (dependents.size === 0) return undefined;
-    const ofDependents = [...dependents].flatMap((dep) => [
-      ...(graph.getModulesByFile(dep.split(path.sep).join("/")) ?? []),
-    ]);
-    return [...new Set([...modules, ...ofDependents])];
+    if (edit?.timestamp !== timestamp || edit.file !== file) {
+      edit = { file, timestamp, dependents: fileChanged(path.normalize(file)) };
+    }
+    const isOutdated = (dep: string, module: M): boolean =>
+      includes(module.id ?? dep) &&
+      !views.some((view) => view.code.has(dep) && hasOutput(module.info, tryTransform(view, dep)));
+    const outdated = [...edit.dependents].flatMap((dep) =>
+      [...(graph.getModulesByFile(dep.split(path.sep).join("/")) ?? [])].filter((module) =>
+        isOutdated(dep, module)
+      )
+    );
+    return outdated.length > 0 ? [...new Set([...modules, ...outdated])] : undefined;
+  }
+
+  /** The result is kept for when the module is asked for, which also reports what goes wrong. */
+  function tryTransform({ pipeline }: View, file: string): TransformResult | undefined {
+    try {
+      return pipeline.transform(file);
+    } catch {
+      return undefined;
+    }
   }
 
   /** Handle the edits since the last build, for a bundler that doesn't report them. */
@@ -648,14 +658,14 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
       ...({
         hotUpdate(
           this: { environment: { moduleGraph: ModuleGraph } },
-          { file, modules }: { file: string; modules: readonly object[] }
+          context: { file: string; timestamp: number; modules: readonly ViteModule[] }
         ) {
-          return withDependents(file, modules, this.environment.moduleGraph);
+          return withDependents(context, this.environment.moduleGraph);
         },
       } as object),
       // Vite 5
-      handleHotUpdate({ file, modules, server }) {
-        return withDependents(file, modules, server.moduleGraph);
+      handleHotUpdate(context) {
+        return withDependents(context, context.server.moduleGraph);
       },
     },
 
@@ -758,15 +768,15 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
         throw new Error(message);
       }
 
-      const itsName =
+      const given =
         framework === "rollup" || framework === "vite"
-          ? { meta: { typesugar: nameOf(result) } }
+          ? { meta: { typesugar: outputHash(result) } }
           : undefined;
       // Only return if the code actually changed
       if (!result.changed) {
         if (framework === "rollup" && /\.[cm]?tsx?$/.test(file)) unexpanded.set(file, code);
         // unplugin's type asks for `code`. Rollup and Vite take a `meta` alone.
-        return (itsName ?? null) as null;
+        return (given ?? null) as null;
       }
       unexpanded.delete(file);
 
@@ -780,12 +790,12 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
         const js = toJavaScript(result.code, file, compilerOptions);
         const maps = result.sourceMap ? [js.map, result.sourceMap] : [js.map];
         const map = remapping(maps as SourceMapInput[], () => null).toString();
-        return { code: js.code, map, ...itsName };
+        return { code: js.code, map, ...given };
       }
       return {
         code: result.js ?? result.code,
         map: result.jsSourceMap ?? result.sourceMap,
-        ...itsName,
+        ...given,
       };
     },
 
@@ -844,8 +854,28 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
   };
 };
 
+/** What a module is given for `result`: its output, or its errors. */
+const outputHash = ({ js, code, diagnostics }: TransformResult): string =>
+  hashContent(
+    [js ?? code, ...diagnostics.filter((d) => d.severity === "error").map((d) => d.message)].join(
+      "\0"
+    )
+  );
+
+/** Was a module with this `meta` given what `result` would give it? */
+const hasOutput = (
+  info: { readonly meta: Record<string, unknown> } | undefined,
+  result: TransformResult | undefined
+): boolean => !!result && info?.meta.typesugar === outputHash(result);
+
+/** The part of Vite's modules used here. */
+interface ViteModule {
+  readonly id: string | null;
+  readonly info?: { readonly meta: Record<string, unknown> };
+}
+
 /** The part of Vite's module graph used here. */
-interface ModuleGraph<M extends object = object> {
+interface ModuleGraph<M extends ViteModule = ViteModule> {
   getModulesByFile(file: string): Set<M> | undefined;
 }
 

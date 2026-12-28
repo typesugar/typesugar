@@ -39,7 +39,7 @@ export interface ProjectState {
   readonly installed: string;
   /** The text of every one of them. */
   readonly texts: string;
-  /** What each of them imports from a package or a declaration file. */
+  /** Which files they are, and what each imports from a package or a declaration file. */
   readonly imports: string;
 }
 

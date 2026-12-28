@@ -164,7 +164,8 @@ export class TransformCache {
   private maxSize: number;
 
   /** Access order for LRU eviction */
-  private accessOrder: string[] = [];
+  /** The files, the one asked for last at the end. */
+  private readonly accessOrder = new Set<string>();
 
   constructor(options: { maxSize?: number } = {}) {
     this.maxSize = options.maxSize ?? 1000;
@@ -233,7 +234,7 @@ export class TransformCache {
   clear(): void {
     this.transformed.clear();
     this.depGraph.clear();
-    this.accessOrder = [];
+    this.accessOrder.clear();
   }
 
   // ---------------------------------------------------------------------------
@@ -272,7 +273,7 @@ export class TransformCache {
   } {
     return {
       transformedCount: this.transformed.size,
-      accessOrderLength: this.accessOrder.length,
+      accessOrderLength: this.accessOrder.size,
     };
   }
 
@@ -281,20 +282,16 @@ export class TransformCache {
   // ---------------------------------------------------------------------------
 
   private recordAccess(fileName: string): void {
-    const index = this.accessOrder.indexOf(fileName);
-    if (index !== -1) {
-      this.accessOrder.splice(index, 1);
-    }
-    this.accessOrder.push(fileName);
+    this.accessOrder.delete(fileName);
+    this.accessOrder.add(fileName);
   }
 
   private evictIfNeeded(): void {
-    while (this.accessOrder.length > this.maxSize) {
-      const oldest = this.accessOrder.shift();
-      if (oldest) {
-        this.transformed.delete(oldest);
-        this.depGraph.remove(oldest);
-      }
+    for (const oldest of this.accessOrder) {
+      if (this.accessOrder.size <= this.maxSize) return;
+      this.accessOrder.delete(oldest);
+      this.transformed.delete(oldest);
+      this.depGraph.remove(oldest);
     }
   }
 }
