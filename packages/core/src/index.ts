@@ -281,6 +281,7 @@ export {
   cloneWithoutComments,
   cloneNodeDeep,
   forEachDescendant,
+  pathsTo,
   jsValueToExpression,
   numberToExpression,
   bigintToExpression,
@@ -413,9 +414,13 @@ export {
   rewrittenArgumentCount,
   type TypeArguments,
 } from "./extension-receiver.js";
+export { filesOfImport } from "./import-steps.js";
 export {
   packageNameOfFile,
+  packageFolderOfFile,
   packageOfSpecifier,
+  isFileOfPackage,
+  isInNodeModules,
   clearPackageIdentityCache,
   declaredExportOf,
 } from "./package-identity.js";
