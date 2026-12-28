@@ -28,26 +28,12 @@ export {
 export type { GraphLike, WeightedGraphLike } from "./typeclass.js";
 export { graphLike, weightedGraphLike } from "./typeclass.js";
 
-// Generic algorithms (parameterized over GraphLike + Eq + Hash)
-export {
-  topoSortG,
-  hasCyclesG,
-  bfsG,
-  dfsG,
-  reachableG,
-  hasPathG,
-  shortestPathG,
-  dijkstraWithG,
-  sccG,
-} from "./generic-algorithms.js";
-
-// Algorithms on the Graph type
-export type { PathCostConfig } from "./algorithms.js";
-
+// Algorithms, for any graph type with a GraphLike instance
 export {
   topoSort,
   detectCycles,
   hasCycles,
+  isDAG,
   bfs,
   dfs,
   reachable,
@@ -55,9 +41,8 @@ export {
   shortestPath,
   dijkstra,
   dijkstraWith,
-  numberMonoid,
   stronglyConnectedComponents,
-  isDAG,
+  // of Graph
   transitiveClosure,
   reverseGraph,
 } from "./algorithms.js";
@@ -86,3 +71,17 @@ export {
   __typesugar_createStateMachine,
   __typesugar_stateMachineRuntime,
 } from "./templates.js";
+
+// Names from before PEP-079
+export {
+  topoSortG,
+  hasCyclesG,
+  bfsG,
+  dfsG,
+  reachableG,
+  hasPathG,
+  shortestPathG,
+  dijkstraWithG,
+  sccG,
+  numberMonoid,
+} from "./deprecated.js";

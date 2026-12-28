@@ -180,15 +180,34 @@ export {
   operatorActivation,
 } from "./syntax-activation.js";
 // --- Implicit parameter resolution (= implicit() default pattern) ---
-export { implicitLeft, isImplicitDefault, valueParameters } from "./implicit-params.js";
 export {
-  hasImplicitDefaults,
-  mayRunImplicit,
-  reportUnfilledDefaults,
+  implicitPackage,
+  isImplicitDefault,
+  isImplicitParameter,
+  lacksImplicitType,
+} from "./implicit-names.js";
+export {
+  calledFunctionName,
+  decidingArguments,
+  type FillableCall,
+  hasImplicitParams,
+  implicitLeft,
+  takesInstance,
+  valueParameters,
+  writtenArguments,
+} from "./implicit-params.js";
+export { moveAddedInstances, recordAddedInstances } from "./added-instances.js";
+export { refusedArgument } from "./deciding-messages.js";
+export { mayDeclareImplicits } from "./implicit-files.js";
+export {
+  programHasImplicits,
+  reportHiddenInstance,
+  reportUndefinedInstances,
+  reportUnfillableDefaults,
 } from "./unfilled-implicits.js";
+export { isTypeReference } from "./same-type.js";
 export {
   summonAllMacro,
-  hasImplicitParams,
   functionCallTarget,
   buildImplicitScopeFromDecl,
   transformImplicitsCall,
@@ -196,6 +215,14 @@ export {
   type ImplicitScope,
   type ImplicitScopeEntry,
 } from "./implicits.js";
+export {
+  argumentTexts,
+  type Deciding,
+  decidingInstances,
+  madeTypes,
+  takesDecidingInstance,
+  unknownPlaces,
+} from "./deciding-instances.js";
 
 // --- Generic programming (Product/Sum) ---
 export {
@@ -343,8 +370,6 @@ export {
   type Receiver,
   type ReceiverView,
 } from "./method-instance.js";
-export { EXACT, typesToTry } from "./type-matching.js";
-export type { Place } from "./instance-lookup.js";
 export { askingContext, type AskingContext } from "./instance-resolver.js";
 // --- Import-scoped extension providers (shared by the rewrite and the ExtensionMethodCall rule) ---
 export {
@@ -363,10 +388,11 @@ export {
   extensionCallSite,
   type ExtensionCallSite,
   hasExtensionNamed,
-  hasOwnMethod,
   entriesNamed,
+  hasOwnMethod,
+  isMethodOnlyNow,
   mayHaveMethod,
-  mayHoldMethod,
+  mayHaveMethodEntry,
   isBuiltInMethod,
   extensionImportUses,
   chooseExtensionMatch,
@@ -560,6 +586,7 @@ export {
   // Extension registration stubs (deprecated, use @extension instead)
   // Implicit parameter resolution stub
   implicit,
+  type Implicit,
   // Comptime stub
   comptime,
   // Derive stub

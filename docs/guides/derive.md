@@ -748,6 +748,7 @@ Some uses aren't found yet, so give these values a type too:
 - arrays of two types for one `= implicit()` parameter: `isSame([a], [pick(Size(2))])`
 - a derived field whose type is taken from such a value: `interface Box { size: typeof x }` after `const x = pick(Size(1))`
 - a `match` on such a value that leaves out a variant, which throws at that variant
+- with `check --strict`, or with TypeScript 7.1: an argument of another type than the call's instance is for, `has(links, Point(1))`, where `has` is in the same file and `links` is a graph of numbers
 
 The editor doesn't report an operator that stays as written, and has a warning for an extension that does.
 

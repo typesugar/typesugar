@@ -453,14 +453,64 @@ function readPackageJson(text: string): PackageJson {
   }
 }
 
-/** The `version` in the package.json that {@link packageNameOfSourceFile} reads the name from. */
+function packageHostOf(program: ts.Program): PackageJsonHost | undefined {
+  const sys = ts.sys as ts.System | undefined;
+  return hostOfProgram(program) ?? (typeof sys?.fileExists === "function" ? sys : undefined);
+}
+
+interface PackageAt {
+  readonly folder: string;
+  readonly json: { readonly name: string; readonly version?: unknown; readonly exports?: unknown };
+}
+
+/**
+ * The package that `sf` is in. A `package.json` without a name isn't one of a package:
+ * `{ "type": "module" }` in `dist/esm` only says what kind of files are there.
+ */
+function packageAt(program: ts.Program, sf: ts.SourceFile): PackageAt | undefined {
+  const host = packageHostOf(program);
+  let folder = sf.fileName.replace(/\\/g, "/");
+  while (host && folder) {
+    folder = folder.slice(0, Math.max(folder.lastIndexOf("/"), 0));
+    const file = `${folder}/package.json`;
+    if (!host.fileExists(file)) continue;
+    try {
+      const json = JSON.parse(host.readFile(file) ?? "{}") as Partial<PackageAt["json"]>;
+      if (typeof json.name === "string") return { folder, json: { ...json, name: json.name } };
+    } catch {
+      // An unreadable one names no package.
+    }
+  }
+  return undefined;
+}
+
+/** The folder of the package that `sf` is in: two installed copies of a package have two. */
+export function packageFolderOf(program: ts.Program, sf: ts.SourceFile): string | undefined {
+  return packageAt(program, sf)?.folder;
+}
+
+/** The version of the package that `sf` is in. */
 export function packageVersionOfSourceFile(
   program: ts.Program,
   sf: ts.SourceFile
 ): string | undefined {
-  const sys = ts.sys as ts.System | undefined;
-  const host = hostOfProgram(program) ?? (typeof sys?.fileExists === "function" ? sys : undefined);
-  return host && packageJsonAt(directoryOf(sf), host)?.version;
+  const version = packageAt(program, sf)?.json.version;
+  return typeof version === "string" ? version : undefined;
+}
+
+/**
+ * What the package that `sf` is in can be imported by, as its `exports` say: `graph` and
+ * `graph/links`. Not what a pattern in them stands for (`./*`).
+ */
+export function packageEntriesOf(program: ts.Program, sf: ts.SourceFile): readonly string[] {
+  const { name, exports } = packageAt(program, sf)?.json ?? {};
+  if (!name || !exports) return [];
+  const paths = typeof exports === "object" ? Object.keys(exports) : [];
+  // `"exports": "./index.js"`, or only conditions: `{ "import": … }`.
+  if (!paths.some((path) => path.startsWith("."))) return [name];
+  return paths
+    .filter((path) => /^\.(\/[^*]+)?$/.test(path) && path !== "./package.json")
+    .map((path) => name + path.slice(1));
 }
 
 /**

@@ -21,7 +21,11 @@ const HEAD = `import { derive, implicit, summon } from "typesugar";
 import { eqSet, type Eq, type Show } from "@typesugar/std";
 interface Item { name: string; price: number }
 declare const tea: Item, coffee: Item;
-export { derive, implicit, summon, eqSet, tea, coffee, type Item, type Show };
+interface ZodType { readonly _output: unknown; parse(value: unknown): this["_output"] }
+type output<S extends ZodType> = S["_output"];
+/** @typeclass */
+interface Schema<S, A> { parse(schema: S, value: unknown): A }
+export { derive, implicit, summon, eqSet, tea, coffee, type Item, type Show, type output, type Schema };
 `;
 
 /** What each commented call or field of `code` becomes, without the variables that keep an instance. */
@@ -49,7 +53,7 @@ function answers(code: string): { said: string[]; written: string[]; actual: str
 
 describe("the guide's section on instances", () => {
   it("has the examples that this test reads", () => {
-    expect(blocks.length).toBe(7);
+    expect(blocks.length).toBe(9);
     expect(blocks.filter((code) => /\); \/\/ /.test(code)).length).toBe(5);
   });
 

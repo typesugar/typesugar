@@ -131,5 +131,6 @@ describe("Entry points", () => {
     expect(names.filter((name) => name in macros)).toEqual(names);
     expect(Object.keys(macros)).toEqual(expect.arrayContaining(Object.keys(effectDiagnostics)));
     expect(names.filter((name) => name in main)).toEqual([]);
-  });
+    // It compiles all of effect, which has taken over 30 s on a busy CI runner.
+  }, 90_000);
 });

@@ -18,7 +18,10 @@ import { removeRequiredGuard } from "./required-guard.js";
 import {
   hasImplicitParams,
   implTagOf,
+  reportHiddenInstance,
+  reportUnfillableDefaults,
   transformImplicitsCall,
+  type FillableCall,
   functionCallTarget,
   buildImplicitScopeFromDecl,
   SpecializationCache,
@@ -36,6 +39,9 @@ import {
   type LeftOut,
   tagParts,
   decoratorMacro,
+  isMacroCallee,
+  macroCalleeName,
+  type MacroCallee,
   MacroContextImpl,
   globalRegistry,
   type MacroDefinition,
@@ -104,6 +110,7 @@ import {
   isNodeInProgram,
   scanImportsForExtension,
   reportInactiveExtensionImportTags,
+  forgetFoundFor,
   commentPlaceholderFor,
 } from "./import-resolution.js";
 
@@ -139,7 +146,6 @@ import {
   tryRewriteTypeclassOperator as tryRewriteTypeclassOperatorFn,
   tryRewriteTypeclassUnaryOperator as tryRewriteTypeclassUnaryOperatorFn,
   tryRewriteOpaqueMethodCall as tryRewriteOpaqueMethodCallFn,
-  reportUnreachableOpaqueMethod,
   tryEraseOpaqueConstructorCall as tryEraseOpaqueConstructorCallFn,
   tryEraseOpaqueConstantRef as tryEraseOpaqueConstantRefFn,
 } from "./rewriting.js";
@@ -322,7 +328,9 @@ class MacroTransformer {
     private ctx: MacroContextImpl,
     private verbose: boolean,
     private expansionTracker?: ExpansionTracker
-  ) {}
+  ) {
+    forgetFoundFor(ctx.sourceFile);
+  }
 
   private printNodeSafe(node: ts.Node): string | undefined {
     try {
@@ -422,6 +430,8 @@ class MacroTransformer {
     }
     const { importClause, moduleSpecifier } = statement;
     if (!importClause || importClause.isTypeOnly) return false;
+    // Behind a `./weight.d.ts` there is JavaScript of the project too.
+    if (ts.isExternalModuleNameRelative(moduleSpecifier.text)) return true;
     const { program, sourceFile } = this.ctx;
     const file = resolveModuleInProgram(program, moduleSpecifier.text, sourceFile);
     // One that isn't found stays where it is.
@@ -527,7 +537,7 @@ class MacroTransformer {
     return (name) => isInIt(name) && !isReferenced(name);
   }
 
-  private tryTransformImplicitsCall(node: ts.CallExpression): ts.Expression | undefined {
+  private tryTransformImplicitsCall(node: FillableCall): ts.Expression | undefined {
     const currentScope = this.getCurrentImplicitScope();
     const result = transformImplicitsCall(this.ctx, node, currentScope);
     if (result) {
@@ -792,14 +802,24 @@ class MacroTransformer {
     this.reportUnsupportedTriggerLabels(node);
 
     if (
-      (ts.isFunctionDeclaration(node) ||
-        ts.isArrowFunction(node) ||
-        ts.isFunctionExpression(node) ||
-        ts.isMethodDeclaration(node) ||
-        ts.isConstructorDeclaration(node)) &&
-      hasImplicitParams(node)
+      ts.isFunctionDeclaration(node) ||
+      ts.isArrowFunction(node) ||
+      ts.isFunctionExpression(node) ||
+      ts.isMethodDeclaration(node) ||
+      ts.isConstructorDeclaration(node)
     ) {
-      return this.visitImplicitParamsFunction(node);
+      reportUnfillableDefaults(this.ctx, node);
+      if (hasImplicitParams(node, this.ctx.typeChecker)) {
+        return this.visitImplicitParamsFunction(node);
+      }
+    }
+
+    if (
+      ts.isIdentifier(node) ||
+      ts.isPropertyAccessExpression(node) ||
+      ts.isExpressionWithTypeArguments(node)
+    ) {
+      reportHiddenInstance(this.ctx, node);
     }
 
     const transformed = this.tryTransform(node);
@@ -1599,6 +1619,11 @@ class MacroTransformer {
       }
     }
 
+    if (ts.isNewExpression(node)) {
+      const implicitsResult = this.tryTransformImplicitsCall(node);
+      if (implicitsResult !== undefined) return implicitsResult;
+    }
+
     if (ts.isCallExpression(node)) {
       reportWrittenMethod(this.ctx, node);
       const result = this.tryExpandExpressionMacro(node);
@@ -1772,13 +1797,15 @@ class MacroTransformer {
       // @opaque type rewrites are checked FIRST, before native/extension
       // methods -- mirrors legacy's tryRewriteExtensionMethod, which checked
       // type rewrites before falling back to standalone extensions.
+      let reportLeft: (() => void) | undefined;
       const opaqueResult = tryRewriteOpaqueMethodCallFn(
         this.ctx,
         this.verbose,
         this.visit.bind(this),
         this.resolveMacroFromSymbol.bind(this),
         this.resolveExtensionFromImports.bind(this),
-        node
+        node,
+        (report) => (reportLeft = report)
       );
       if (opaqueResult !== undefined) {
         if (this.expansionTracker) {
@@ -1841,12 +1868,7 @@ class MacroTransformer {
         return methodSugarResult;
       }
 
-      reportUnreachableOpaqueMethod(
-        this.ctx,
-        this.resolveMacroFromSymbol.bind(this),
-        this.resolveExtensionFromImports.bind(this),
-        node
-      );
+      reportLeft?.();
       reportUnrewrittenSugaredReceiverCall(
         this.ctx,
         this.resolveExtensionFromImports.bind(this),
@@ -2136,27 +2158,10 @@ class MacroTransformer {
       return undefined;
     }
 
-    let macroName: string | undefined;
-    let identNode: ts.Node | undefined;
-
-    if (ts.isIdentifier(node.expression)) {
-      macroName = node.expression.text;
-      identNode = node.expression;
-    } else if (ts.isPropertyAccessExpression(node.expression)) {
-      if (ts.isIdentifier(node.expression.expression)) {
-        if (node.expression.expression.text === "macro") {
-          macroName = node.expression.name.text;
-          identNode = node.expression.name;
-        } else {
-          macroName = node.expression.name.text;
-          identNode = node.expression;
-        }
-      }
-    }
-
-    if (!macroName || !identNode) return undefined;
-
-    const macro = this.resolveMacroFromSymbol(identNode, macroName, "expression") as
+    const callee = node.expression;
+    if (!isMacroCallee(callee)) return undefined;
+    const macroName = macroCalleeName(callee);
+    const macro = this.resolveMacroFromSymbol(callee, macroName, "expression") as
       | ExpressionMacro
       | undefined;
     if (!macro) return undefined;
@@ -2420,7 +2425,8 @@ class MacroTransformer {
           this.ctx.sourceFile,
           exported,
           name,
-          "expression"
+          "expression",
+          bindings.name
         );
         return macro ? { macro: macro as ExpressionMacro, namespaceSymbol } : undefined;
       } catch (error) {
@@ -2496,17 +2502,8 @@ class MacroTransformer {
     // `match(x)…` or, through a namespace import, `std.match(x)…`: resolved
     // by the callee's symbol either way.
     const rootCallee = rootCall.expression;
-    let macroName: string;
-    if (ts.isIdentifier(rootCallee)) {
-      macroName = rootCallee.text;
-    } else if (
-      ts.isPropertyAccessExpression(rootCallee) &&
-      ts.isIdentifier(rootCallee.expression)
-    ) {
-      macroName = rootCallee.name.text;
-    } else {
-      return undefined;
-    }
+    if (!isMacroCallee(rootCallee)) return undefined;
+    const macroName = macroCalleeName(rootCallee);
 
     const macro = this.resolveMacroFromSymbol(rootCallee, macroName, "expression") as
       | ExpressionMacro
@@ -2626,18 +2623,21 @@ class MacroTransformer {
     // (attribute-dispatch.ts). The others stay.
     const sources = new Map<ts.Decorator, AttributeSource>();
     for (const decorator of decorators) {
-      const { macroName, args, identNode } = parseDecorator(decorator);
-      const macro =
-        identNode && isNodeInProgram(this.ctx.program, identNode)
-          ? decoratorMacro(this.ctx.typeChecker, identNode)
-          : { name: macroName, isDerive: isDeriveName(macroName) };
+      const { macroName, args, callee } = parseDecorator(decorator);
+      if (!callee) continue;
+      // In a declaration that another macro made, only a plain name says which macro its decorator is.
+      const byName = ts.isIdentifier(callee)
+        ? { name: macroName, isDerive: isDeriveName(macroName) }
+        : undefined;
+      const macro = isNodeInProgram(this.ctx.program, callee)
+        ? decoratorMacro(this.ctx.typeChecker, callee)
+        : byName;
       if (!macro) continue;
       sources.set(decorator, {
         macroName: macro.name,
         isDerive: macro.isDerive,
-        macro: macro.isDerive ? undefined : this.attributeMacro(macro.name, identNode),
+        macro: macro.isDerive ? undefined : this.attributeMacro(macro.name, callee, macroName),
         args,
-        identNode,
         decorator,
         reportAt: decorator,
         optOutAt: decorator,
@@ -2731,12 +2731,17 @@ class MacroTransformer {
   }
 
   /**
-   * The macro a decorator names. The bare-name fallback picks among same-named
-   * macros of several modules by the file's imports (lookupMacroByName), as
-   * every other bare-name site does.
+   * The macro a decorator names: `written` in the file, `name` where it is
+   * exported. The bare-name fallback picks among same-named macros of several
+   * modules by the file's imports (lookupMacroByName), as every other bare-name
+   * site does.
    */
-  private attributeMacro(name: string, ident?: ts.Identifier): AttributeMacro | undefined {
-    const resolved = ident && this.resolveMacroFromSymbol(ident, ident.text, "attribute");
+  private attributeMacro(
+    name: string,
+    callee: MacroCallee,
+    written: string
+  ): AttributeMacro | undefined {
+    const resolved = this.resolveMacroFromSymbol(callee, written, "attribute");
     return (resolved ?? lookupMacroByName(this.ctx.sourceFile, name, "attribute")) as
       | AttributeMacro
       | undefined;

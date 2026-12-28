@@ -11,6 +11,7 @@ import {
   globalExpansionTracker,
   answerNow,
   collectFileDependencies,
+  type ResolvedImport,
   hashFileOnDisk,
   settledFileStamp,
   globalRegistry,
@@ -34,12 +35,16 @@ import {
   TS9705,
   TS9706,
   TS9707,
+  TS9708,
   TS9224,
   TS9228,
   isInOptedOutScope,
   registerProgramHost,
   followCrossFileFacts,
   crossFileReadsOf,
+  importModeOf,
+  packageNameOfSourceFile,
+  packageNameOfSpecifier,
   parseAsWritten,
   recordExpanded,
   commentDirectives,
@@ -48,6 +53,7 @@ import {
   type ErasedReads,
   withKeptForms,
   typeScriptParentheses,
+  declaresForOthers,
   modulesNamedIn,
 } from "@typesugar/core";
 import { setCfgConfig, clearDerivationCaches } from "@typesugar/macros";
@@ -86,6 +92,7 @@ import {
   VirtualCompilerHost,
   firstCandidate,
   importKey,
+  packagePlace,
   type PreprocessedFile,
 } from "./virtual-host.js";
 import { composeSourceMapChain } from "./source-map-utils.js";
@@ -114,20 +121,15 @@ import {
   isInstallList,
   leadToTheSame,
   manifestOf,
+  shortHash,
   apartFromDependencies,
   type CurrentState,
   type ResultRecord,
   type LeadsTo,
   type ProjectState,
-  type ResolvedImport,
 } from "./result-record.js";
 import { ProjectFiles, type FileFacts } from "./project-files.js";
-import {
-  declaresForOthers,
-  jsxRuntimeOf,
-  filesForAll,
-  moduleSpecifiersIn,
-} from "./module-graph.js";
+import { jsxRuntimeOf, filesForAll, moduleSpecifiersIn } from "./module-graph.js";
 import type { PreprocessResult } from "./arrow-comprehension-preprocess.js";
 import {
   attachDiagnosticData,
@@ -1365,8 +1367,8 @@ export class TransformationPipeline {
   private isOutOfProjectPipeline = false;
   /** Gives the transformer factory, reused across all file transforms, or throws what stopped it */
   private cachedTransformerFactory: (() => ts.TransformerFactory<ts.SourceFile>) | null = null;
-  /** The {@link ambientModules} of the Program they were read from */
-  private ambient: { program: ts.Program | null; names: ReadonlySet<string> } | undefined;
+  /** The {@link ambientModules} of the Program they were read from. */
+  private ambient: (AmbientModules & { program: ts.Program | null }) | undefined;
   /** What each file imports itself, for the Program it was read from */
   private imports:
     | { program: ts.Program | null; byFile: Map<string, readonly ResolvedImport[]> }
@@ -1705,6 +1707,7 @@ export class TransformationPipeline {
       },
       files: macroReadFiles,
       answers,
+      imports: askedImports,
       ofWholeProject,
       notCacheable,
     } = collectFileDependencies(
@@ -1714,11 +1717,21 @@ export class TransformationPipeline {
       (file) => readHashes.set(file, this.readFileHash(file, false))
     );
 
+    imports.push(...askedImports);
+
     const reads = crossFileReadsOf(this.program, sourceFile);
     // A package's module that another file's import brought into the Program, or may bring.
     const ledTo = this.leadsFrom([normalizedFileName, ...dependencies]);
     const isBroughtIn = [...(reads?.packages ?? [])].some((file) => !ledTo(file));
     if (isBroughtIn && !isRetry && this.lacksFoundFile()) return this.transformAfresh(fileName);
+    // A package that a macro looked for in vain counts as an import of this file that leads
+    // nowhere: the result stands only while it does.
+    const mode = importModeOf(sourceFile, this.compilerOptions);
+    const missing = [...(reads?.missing ?? [])].map(
+      (name): ResolvedImport => [normalizedFileName, name, null, mode]
+    );
+    imports.push(...missing);
+    if (!isRetry && !leadToTheSame(missing, this.leadsTo)) return this.transformAfresh(fileName);
 
     // Expanded with what other files say: their types, or what a function there
     // promises. An edit of one that nobody reported would leave a check out that
@@ -2461,6 +2474,8 @@ export class TransformationPipeline {
       // Any file may decide which calls are of an extension: found anew below.
       this.host.setCallTexts(new Map());
       this.program = this.createProgram(this.oldProgram);
+      // The project was looked at before this Program was made: without a package that has only now arrived.
+      this.projectFiles?.forget();
       this.held = { key, project: before ?? this.project(), manifests };
       const elapsed = profiler.end("ensureProgram");
       if (PROFILING_ENABLED && elapsed > 100) {
@@ -2897,11 +2912,40 @@ export class TransformationPipeline {
   getCacheKey(): string {
     const { key, project } = this.now();
     const { forAll, installed } = this.withProjectConfig(() => project());
-    return `${key}-${forAll}-${installed}`;
+    return `${key}-${forAll}-${installed}-${this.countArrivals()}`;
+  }
+
+  /** The imports that gave no types in the last Program (`of`), and where they led when last asked. */
+  private untyped: Record<"of" | "now", readonly ResolvedImport[]> = { of: [], now: [] };
+  private arrivals = 0;
+
+  /**
+   * How often an import that gave no types has come to lead elsewhere between two calls. While there
+   * is no Program, as after an edit, those of the last one are asked about. It only goes up: a new
+   * Program made for one file has the package that arrived, and the other files still rest on it.
+   */
+  private countArrivals(): number {
+    const latest = this.program ? this.untypedImports(this.program).all : this.untyped.of;
+    const { of, now } = this.untyped;
+    const led = new Map<string, string | null>();
+    const leadsTo: LeadsTo = (file, spec, mode) => {
+      const place = placeOf(file, spec, mode);
+      let to = led.get(place);
+      if (to === undefined) led.set(place, (to = this.leadsTo(file, spec, mode)));
+      return to;
+    };
+    const isMoved =
+      !leadToTheSame(now, leadsTo) || (latest !== of && !leadToTheSame(latest, leadsTo));
+    if (isMoved) this.arrivals++;
+    this.untyped = {
+      of: latest,
+      now: latest.map(([file, spec, , mode]) => [file, spec, leadsTo(file, spec, mode), mode]),
+    };
+    return this.arrivals;
   }
 
   /**
-   * Files that aren't there, and would change what an import that `fileName` rests on leads
+   * Files and folders that aren't there, and would change what an import that `fileName` rests on leads
    * to: for a host that keeps its result and doesn't resolve imports as TypeScript does,
    * such as webpack for `import type`.
    */
@@ -2932,10 +2976,13 @@ export class TransformationPipeline {
           specifiersIn: (file) => this.specifiersIn(file),
           leadsTo: (file, spec, mode) => {
             const given = this.host.resolutionGiven(file, spec, mode);
-            if (given?.module || (given && this.ambientModules().has(spec)))
-              return pathOf(given.module);
-            // A file may have been added since the Program was made.
-            return this.leadsTo(file, spec, mode);
+            const { names, patterns } = this.ambientModules();
+            if (given && (given.module || names.has(spec))) return pathOf(given.module);
+            // A file may have been added since the Program was made. Where a pattern stands in, only the
+            // project's own matter: packages take long, and a project may have many such imports.
+            return given && patterns.some((p) => fits(spec, p))
+              ? pathOf(this.host.resolveOwn(file, spec, mode))
+              : this.leadsTo(file, spec, mode);
           },
           typesForAll: () => this.host.typesForAll(this.projectFolder()),
         },
@@ -2973,12 +3020,9 @@ export class TransformationPipeline {
     if (!program) return new Set();
     let found = linkedIn.get(program);
     if (!found) {
-      this.project();
-      const files = program
-        .getSourceFiles()
-        .filter((f) => !program.isSourceFileDefaultLibrary(f))
-        .map((f) => path.normalize(f.fileName))
-        .filter((f) => !isInstalled(f) && !this.projectFiles!.has(f) && this.currentHash(f));
+      const files = this.filesByOwner(program).others.filter(
+        (f) => !isInstalled(f) && this.currentHash(f)
+      );
       const folders = new Set(files.map((f) => path.dirname(f)));
       found = new Set([...files, ...installListsFor(folders)]);
       linkedIn.set(program, found);
@@ -3032,10 +3076,9 @@ export class TransformationPipeline {
     }
 
     // Not a result with a diagnostic about what an entry's dependencies don't list:
-    // the files that lead to a guard (TS9705), or a macro package's (TS9704, TS9707).
-    const isOfOtherFiles = result.diagnostics.some(
-      ({ code }) => code === TS9705.code || code === TS9704.code || code === TS9707.code
-    );
+    // the files that lead to a guard (TS9705), or a macro package's (TS9704, TS9707, TS9708).
+    const ofOtherFiles: readonly unknown[] = [TS9705.code, TS9704.code, TS9707.code, TS9708.code];
+    const isOfOtherFiles = result.diagnostics.some(({ code }) => ofOtherFiles.includes(code));
     if (!this.diskCache || !canBeOnDisk || notCacheable.length > 0 || isOfOtherFiles) return;
     const { checked } = result;
     this.diskCache.set(fileName, {
@@ -3154,10 +3197,11 @@ export class TransformationPipeline {
         if (given?.module && target === undefined && !isProjectFile(given.module)) {
           const manifest = manifestOf(pathOf(given.module));
           if (manifest) dependencies.add(manifest);
-          continue;
+          // Its types may be installed later, in a package of their own.
+          if (!givesNoTypes(pathOf(given.module))) continue;
         }
         // Node's own modules, mostly. TypeScript takes these before a file of that name.
-        if (given && !given.module && this.ambientModules().has(spec)) continue;
+        if (given && !given.module && this.ambientModules().names.has(spec)) continue;
         const asked = placeOf(file, spec, mode);
         let now = resolved.get(asked);
         if (now === undefined) {
@@ -3228,7 +3272,7 @@ export class TransformationPipeline {
           this.importsOf(path.normalize(fileName)).some(
             ([file, spec, to, mode]) =>
               to === null &&
-              !this.ambientModules().has(spec) &&
+              !this.ambientModules().names.has(spec) &&
               this.leadsTo(file, spec, mode) !== null
           )
       );
@@ -3250,8 +3294,9 @@ export class TransformationPipeline {
 
   /**
    * What every file depends on, though no import of its own leads there: the
-   * project's files that declare something for all with what these import, and
-   * the packages that do. Found once per Program.
+   * project's files that declare something for all, with what these import or
+   * would if it were installed, the packages that do, and the {@link untypedImports} `forRecords`.
+   * Found once per Program.
    */
   private behindAll(): Behind {
     const { program } = this;
@@ -3265,28 +3310,121 @@ export class TransformationPipeline {
         .flatMap((f) => manifestOf(f.fileName) ?? []);
       const imports = own
         .flatMap((f) => this.importsOf(f))
-        .filter(([, , to]) => to !== null && !isInstalled(to));
+        .filter(([, spec, to]) => this.isUntyped(spec, to) || (to !== null && !isInstalled(to)));
       const files = new Set([...own, ...installed]);
-      behindAllOf.set(program, (found = { files, imports: this.thatCanMove(imports) }));
+      found = {
+        files,
+        imports: [...this.thatCanMove(imports), ...this.untypedImports(program).forRecords],
+      };
+      behindAllOf.set(program, found);
     }
     return found;
   }
 
-  /** The modules that a file of the Program declares by name (`declare module "fs"`). Found once per Program. */
-  private ambientModules(): ReadonlySet<string> {
-    if (this.ambient?.program !== this.program) {
+  /**
+   * The imports that give no types, of packages that may be installed later: in linked packages, in
+   * installed ones that no package manager's list has, and, where the project has no list, in its own
+   * files. Found once per Program.
+   *
+   * `forRecords`: those that every file may rest on. A file may rest on what one package gets from
+   * another. Of the project's own, it may rest on those of a package that the Program has files of, by
+   * way of another package: once any file can import it, the functions of its `@opaque` types can be
+   * imported everywhere. The others matter to a file that imports them, whose record has its imports,
+   * or by what they declare for all, which is compared for the whole project ({@link project}).
+   * `all`: for a host that keeps results and asks only for the key.
+   */
+  private untypedImports(program: ts.Program): UntypedImports {
+    let found = untypedIn.get(program);
+    if (!found) {
+      const unlisted = this.unlistedPackages();
+      const { own, others } = this.filesByOwner(program);
+      const untypedOf = (files: readonly string[]): ResolvedImport[] =>
+        files.flatMap((f) => this.importsOf(f)).filter(([, spec, to]) => this.isUntyped(spec, to));
+      const ofPackages = untypedOf(
+        others.filter((f) => !isInstalled(f) || unlisted.has(manifestOf(f) ?? ""))
+      );
+      const isListed = installListsFor([this.projectFolder()]).length > 0;
+      const ofProject = (isListed ? [] : untypedOf(own)).filter(
+        ([, spec]) => !ts.isExternalModuleNameRelative(spec)
+      );
+      const isInProgram = ofProject.length > 0 ? this.packagesIn(program) : new Set<string>();
+      const ofThose = ofProject.filter(([, spec]) =>
+        isInProgram.has(packageNameOfSpecifier(spec) ?? "")
+      );
+      found = {
+        forRecords: this.thatCanMove([...ofPackages, ...ofThose]),
+        all: this.thatCanMove([...ofPackages, ...ofProject]),
+      };
+      untypedIn.set(program, found);
+    }
+    return found;
+  }
+
+  /**
+   * The names that the packages of the Program are imported by. A linked package is outside
+   * `node_modules`, so it is found by the folders of its files.
+   */
+  private packagesIn(program: ts.Program): ReadonlySet<string> {
+    const oneOfEach = new Map<string, ts.SourceFile>();
+    for (const file of program.getSourceFiles()) {
+      if (program.isSourceFileDefaultLibrary(file)) continue;
+      oneOfEach.set(manifestOf(file.fileName) ?? path.dirname(file.fileName), file);
+    }
+    return new Set(
+      [...oneOfEach.values()].flatMap((file) => {
+        const name = packageNameOfSourceFile(file);
+        return name === undefined ? [] : importedAs(name);
+      })
+    );
+  }
+
+  /** The files of the Program, without TypeScript's: the project's own, and those of packages. */
+  private filesByOwner(program: ts.Program): { own: string[]; others: string[] } {
+    this.project();
+    const own: string[] = [];
+    const others: string[] = [];
+    for (const f of program.getSourceFiles()) {
+      if (program.isSourceFileDefaultLibrary(f)) continue;
+      const file = path.normalize(f.fileName);
+      (this.projectFiles!.has(file) ? own : others).push(file);
+    }
+    return { own, others };
+  }
+
+  /**
+   * Has `spec`, which leads to `to`, no types, nor a declaration of them in a file of the Program,
+   * such as `declare module "*.svg"`? A module that is there would come before such a pattern, but
+   * isn't looked for here: a project may have many of these imports. {@link project} finds one of its own.
+   */
+  private isUntyped(spec: string, to: string | null): boolean {
+    const { names, patterns } = this.ambientModules();
+    return givesNoTypes(to) && !names.has(spec) && !patterns.some((p) => fits(spec, p));
+  }
+
+  /**
+   * The modules that a file of the Program declares (`declare module "fs"`), or of the last one while
+   * there is none, as after an edit. Found once per Program.
+   */
+  private ambientModules(): AmbientModules {
+    const program = this.program ?? this.oldProgram;
+    if (this.ambient?.program !== program) {
       const names = new Set<string>();
-      for (const file of this.program?.getSourceFiles() ?? []) {
+      const patterns: Pattern[] = [];
+      for (const file of program?.getSourceFiles() ?? []) {
         if (ts.isExternalModule(file)) continue; // There it only adds to a module.
         for (const statement of file.statements) {
           if (ts.isModuleDeclaration(statement) && ts.isStringLiteral(statement.name)) {
-            names.add(statement.name.text);
+            const { text } = statement.name;
+            names.add(text);
+            const [start, end] = text.split("*");
+            // One that ends in `*` (`"@acme/*"`) stands in for packages, which may still arrive.
+            if (end) patterns.push([start, end]);
           }
         }
       }
-      this.ambient = { program: this.program, names };
+      this.ambient = { program, names, patterns };
     }
-    return this.ambient!.names;
+    return this.ambient!;
   }
 
   /** What `file` of the Program imports itself, as the Program has it; looked up once for each. */
@@ -3416,6 +3554,21 @@ interface Behind {
 
 const behindAllOf = new WeakMap<ts.Program, Behind>();
 
+interface AmbientModules {
+  readonly names: ReadonlySet<string>;
+  /** The names with something after a `*`, such as `"*.svg"`. */
+  readonly patterns: readonly Pattern[];
+}
+
+/** What is before and after the `*`. */
+type Pattern = readonly [string, string];
+const fits = (spec: string, [start, end]: Pattern): boolean =>
+  spec.length >= start.length + end.length && spec.startsWith(start) && spec.endsWith(end);
+
+/** {@link TransformationPipeline.untypedImports} */
+type UntypedImports = Record<"forRecords" | "all", readonly ResolvedImport[]>;
+const untypedIn = new WeakMap<ts.Program, UntypedImports>();
+
 /** {@link TransformationPipeline.linkedBehindInstalled} */
 const linkedIn = new WeakMap<ts.Program, ReadonlySet<string>>();
 const manifestsIn = new WeakMap<ts.Program, ReadonlySet<string>>();
@@ -3450,7 +3603,17 @@ const pathOf = (module: ts.ResolvedModule | undefined): string | null =>
 const isProjectFile = (module: ts.ResolvedModule | undefined): boolean =>
   module !== undefined && !isInstalled(pathOf(module)!);
 
+/** Does an import that leads to `to` say nothing of types: is it missing, or JavaScript? */
+const givesNoTypes = (to: string | null): boolean => to === null || /\.[cm]?jsx?$/.test(to);
+
 const isManifest = (file: string): boolean => path.basename(file) === "package.json";
+
+/** The name that the package is imported by: `@s/money` for `@types/s__money`, which has its types. */
+function importedAs(packageName: string): string {
+  const [, scope, name] = /^@types\/(?:(.+)__)?(.+)$/.exec(packageName) ?? [];
+  if (!name) return packageName;
+  return scope ? `@${scope}/${name}` : name;
+}
 
 /**
  * What a relative import names, before the extension; undefined for a package or a
@@ -3466,7 +3629,7 @@ const relativeTarget = (file: string, spec: string): string | undefined =>
  * format decides which of a package's files it is, but not which relative one.
  */
 const placeOf = (file: string, spec: string, mode: ts.ResolutionMode): string =>
-  relativeTarget(file, spec) ?? `${path.dirname(file)}\0${mode ?? ""} ${spec}`;
+  relativeTarget(file, spec) ?? packagePlace(file, spec, mode);
 
 /** A module specifier, and what it names if it is a relative one. */
 interface Specifier {

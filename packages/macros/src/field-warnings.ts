@@ -32,7 +32,7 @@ import {
   reportBroughtInPart,
   stepNotes,
 } from "./instance-messages.js";
-import { findShippedInstance } from "./instance-resolver.js";
+import { shippedInstance } from "./instances-elsewhere.js";
 import { sameTypeclassRef, STD_EQ, STD_HASH, type TypeclassRef } from "./typeclass-identity.js";
 
 /** How the messages say that a typeclass's instance handles a field. Only words: by its name. */
@@ -132,9 +132,9 @@ export function declareShipped(
   gets: Use["gets"]
 ): string | undefined {
   const type = resolved.declaredFor ?? resolved.forType;
-  const shipped = findShippedInstance(ctx, typeclass, type)?.resolved;
+  const shipped = shippedInstance(ctx, typeclass, type);
   if (!shipped) return undefined;
-  const target = placedAs(ctx, typeclass, shipped);
+  const target = placedAs(ctx, typeclass, shipped.resolved);
   return adviceFor(ctx, { typeclass, types: [type], gets }, alone(target), { to }, ["declare"])
     ?.help;
 }

@@ -282,6 +282,7 @@ summon<T>();
 derived<T>(); // export const cloneFeature = derived<Clone<Feature>>(): an instance for a type you don't own
 extend(value).method(); // a call form: extend(p).show() → showPoint.show(p); not storable
 implicit(); // default parameter marker
+type S = Implicit<Show<A>>; // the same for a parameter without a default (an overload, a .d.ts)
 ```
 
 **Inspired by:** Scala 3 typeclasses, Haskell typeclasses
@@ -586,12 +587,11 @@ digraph`...`; // tagged template
 (stronglyConnectedComponents(), detectCycles());
 (defineStateMachine(), verify());
 
-// GraphLike typeclass
+// The algorithms run on any graph type with an instance of
 (GraphLike, WeightedGraphLike);
-(graphLike, weightedGraphLike);
 
-// Generic algorithms (parameterized over GraphLike + Eq + Hash)
-(topoSortG, hasCyclesG, bfsG, dfsG, reachableG, hasPathG, shortestPathG, dijkstraWithG, sccG);
+// "@typesugar/graph/graphology": the instances for graphology's graphs
+(graphologyLike, graphologyWeighted);
 ```
 
 **Inspired by:** Boost.Graph

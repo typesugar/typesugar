@@ -98,7 +98,7 @@ import {
 import { readGenericInstance, type InstanceType } from "./generic-instance.js";
 import { typeclassArguments } from "./type-arguments.js";
 import { writtenType } from "./instance-emission.js";
-import { findForArguments } from "./instance-lookup.js";
+import { findForArguments, othersOf } from "./instance-lookup.js";
 import {
   instancesForMethod,
   reportAmbiguousMethod,
@@ -115,9 +115,11 @@ import {
   untaggedText,
   type FailureText,
 } from "./instance-messages.js";
+import type { AskedIn } from "./instances-elsewhere.js";
 import { warnDerivedInPlace, suggestedInstanceName } from "./derived-in-place.js";
 import { formatResolutionTrace, type ResolutionAttempt } from "@typesugar/core";
 import {
+  canBeDerived,
   derivationForFix,
   hasGenericDerivation,
   tryDeriveViaGeneric,
@@ -2356,7 +2358,7 @@ export const summonMacro = defineExpressionMacro({
  * records for `@impl Functor<Option>` (`resolveTypeNameInScope`), so the
  * constructor matches its own instances and nothing else.
  */
-function summonTargetType(ctx: MacroContext, innerType: ts.TypeNode): ts.Type {
+function summonTargetType(ctx: AskingContext, innerType: ts.TypeNode): ts.Type {
   const checker = ctx.typeChecker;
   if (ts.isTypeReferenceNode(innerType) && !innerType.typeArguments?.length) {
     let sym = checker.getSymbolAtLocation(innerType.typeName);
@@ -2374,7 +2376,7 @@ function summonTargetType(ctx: MacroContext, innerType: ts.TypeNode): ts.Type {
  * default counts too. `isAliased`: `type` isn't the first argument written.
  */
 function appliedTo(
-  ctx: MacroContext,
+  ctx: AskingContext,
   applied: ts.TypeReferenceNode,
   typeclass: TypeclassRef
 ): { type: ts.Type; rest: readonly ts.Type[]; isAliased: boolean } {
@@ -2522,18 +2524,6 @@ function defaultedGenericType(ctx: MacroContext, typeNode: ts.TypeNode): ts.Type
   }
 }
 
-/** If `typeNode` names a type parameter in scope (`A` in `Show<A>`), its name. */
-function typeParameterName(ctx: MacroContext, typeNode: ts.TypeNode): string | undefined {
-  if (!ts.isTypeReferenceNode(typeNode) || !ts.isIdentifier(typeNode.typeName)) return undefined;
-  if (isSyntheticNode(typeNode)) return undefined;
-  try {
-    const sym = ctx.typeChecker.getSymbolAtLocation(typeNode.typeName);
-    return sym && sym.flags & ts.SymbolFlags.TypeParameter ? typeNode.typeName.text : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * Resolve `TC<A>` (a type node such as `Show<Point>`) to an instance
  * expression, as `summon<TC<A>>()` does: an explicit instance in scope
@@ -2553,7 +2543,7 @@ function typeParameterName(ctx: MacroContext, typeNode: ts.TypeNode): string | u
  * the checker can't see) has no declaration and keeps its written spelling;
  * an import from a module the host can't resolve is `(module, name)`.
  */
-export function typeclassOf(ctx: MacroContext, typeName: ts.EntityName): TypeclassRef {
+export function typeclassOf(ctx: AskingContext, typeName: ts.EntityName): TypeclassRef {
   const written = getNodeText(typeName);
   if (isSyntheticNode(typeName)) return { name: written };
   try {
@@ -2629,12 +2619,19 @@ export function summonInstanceExpression(
   const attempts: ResolutionAttempt[] = [];
   /** What the lookup asked for, if it could. */
   let sought: InstanceType | undefined;
+  /** The same in the types of another program. */
+  const askedIn: AskedIn = (there) => {
+    const same = typeclassOf(there, typeArg.typeName);
+    const { type, rest } = appliedTo(there, typeArg, same);
+    const all = [type, ...rest].map((type): WantedArgument => ({ type, by: "written" }));
+    return { typeclass: same, type, others: othersOf(there, same, all, undefined) };
+  };
   const derive = derivationForFix(ctx);
 
   // 1. Resolve an explicit instance from scope (PEP-052): a local, imported,
   //    or imported-module `@impl` value for this typeclass +
   //    concrete type. Registry-free — the file brings the instance into scope
-  //    by importing (or defining) it. Registry shape (CLAUDE.md): resolveInstance
+  //    by importing (or defining) it. Registry shape (CLAUDE.md): findForArguments
   //    reads the live same-pass `getSynthesized` table alongside the pass-start
   //    scan, so same-pass `@derive` companions are visible.
   if (isSyntheticNode(innerType)) {
@@ -2649,7 +2646,9 @@ export function summonInstanceExpression(
       const { type: forType, rest, isAliased } = appliedTo(ctx, typeArg, typeclass);
       if (!isAliased)
         allTypes = [typeName, ...rest.map((t) => ctx.typeChecker.typeToString(t))].join(", ");
-      const wanted = [forType, ...rest].map((type): WantedArgument => ({ type, by: "written" }));
+      const wanted = [forType, ...rest].map(
+        (type): WantedArgument => ({ type, by: "written", unchecked: true })
+      );
       const exclude = initializedDeclarationName(errorNode);
       const target = ctx.typeChecker.getTypeFromTypeNode(typeArg);
       const options = { exclude, target };
@@ -2659,8 +2658,9 @@ export function summonInstanceExpression(
         typeclass,
         wanted,
         again,
-        canDerive: !isAliased,
+        keepsMissing: !isAliased && canBeDerived(typeclass),
         derive,
+        askedIn,
         // remove-in 0.7.0: this, with TS9054
         before: options,
       });
@@ -2764,31 +2764,16 @@ export function summonInstanceExpression(
   }
 
   // 3. No instance found — compile error with resolution trace
-  const typeParam = typeParameterName(ctx, innerType);
   reportNoInstance(ctx, errorNode, {
     typeclass,
-    type: typeParam || isSyntheticNode(innerType) ? undefined : summonTargetType(ctx, innerType),
+    type: isSyntheticNode(innerType) ? undefined : summonTargetType(ctx, innerType),
     typeName,
     allTypes,
     sought,
+    askedIn,
     derivation: derivationResult,
     attempts,
     derive,
-    // `function f<A>(x: A, S: Show<A> = summon<Show<A>>())`: summon resolves
-    // at the definition site, where `A` is still abstract. The supported form
-    // for an instance-parameter default is `= implicit()`, which the CALLER
-    // fills in with the instance for its concrete `A`.
-    instead: typeParam
-      ? {
-          notes: [
-            `'${typeParam}' is a type parameter, so there is no concrete type to resolve ` +
-              `${tcName}<${typeName}> for here; summon() resolves at this definition site, not at each call.`,
-          ],
-          help:
-            `For an instance parameter, use \`= implicit()\` instead (the caller supplies the instance): ` +
-            `\`${tcName.charAt(0)}: ${tcName}<${typeName}> = implicit()\``,
-        }
-      : undefined,
   });
   return undefined;
 }
@@ -3986,7 +3971,7 @@ function declaringPackageExport(
   const declFile = declaringFiles(symbol)[0];
   const module = declFile && packageNameOfSourceFile(declFile);
   if (!module) return undefined;
-  const root = packageModule(ctx.program, module, ctx.sourceFile, declFile);
+  const root = packageModule(ctx.program, module, ctx.sourceFile);
   if (root) {
     const rootSymbol = ctx.typeChecker.getSymbolAtLocation(root);
     const own = rootSymbol && ctx.typeChecker.tryGetMemberInModuleExports(name, rootSymbol);

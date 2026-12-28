@@ -17,7 +17,7 @@ The transformer recognizes several distinct trigger patterns:
 | HKT Syntax          | `TypeParameter`            | `F<A>`                    | Auto-detected                                   |
 | Extension Method    | `CallExpression`           | `x.show()`                | Auto via `@impl`                                |
 | Operator Overload   | `BinaryExpression`         | `a + b`                   | Via `@op` JSDoc on typeclass methods            |
-| Implicit Parameter  | `CallExpression`           | `fn(x, ord = implicit())` | `= implicit()` marker                           |
+| Implicit Parameter  | `CallExpression`, `new`    | `fn(x, ord = implicit())` | `= implicit()`, or the type `Implicit<…>`       |
 | Auto-Specialization | `CallExpression`           | `fn(optionMonad, x)`      | Auto via `@impl`                                |
 
 ---
@@ -32,9 +32,6 @@ The transformer recognizes several distinct trigger patterns:
 // Direct call
 const result = comptime(() => fibonacci(10));
 
-// Namespaced call (for macro conflicts)
-const result = macro.comptime(() => ...);
-
 // Via namespace import
 import * as M from "typesugar";
 M.comptime(() => ...);
@@ -48,7 +45,7 @@ import { comptime } from "./prelude";
 comptime(() => 1 + 2);
 ```
 
-The namespace form is for expression macros called as `M.name(...)`. A tagged template (`` M.regex`a+` ``), a decorator (`@M.derive(Eq)`) or a namespace inside a namespace (`P.M.comptime(...)`) is left as written, so import those by name.
+The namespace form is for expression macros called as `M.name(...)`, and for decorators (`@M.invariant(...)`). A tagged template (`` M.regex`a+` ``) or a namespace inside a namespace (`P.M.comptime(...)`) is left as written, so import those by name. So is `C.config.when(...)` after `import * as C from "@typesugar/core"`: it then makes its choice at run time, so import `config` by name.
 
 A file of your own that re-exports macros still runs: `import { comptime } from "./prelude"` becomes `import "./prelude"` once every use has expanded.
 
@@ -472,7 +469,7 @@ mention it. `typesugar expand` and the editor say why
 The transformer processes each node in a single pass, checking for macro triggers in this order:
 
 1. **Statement containers** (SourceFile, Block) → scan for labeled block macros first
-2. **CallExpression** → expression macro → `= implicit()` resolution → extension method → auto-specialize
+2. **CallExpression** (and `new`, for `= implicit()`) → expression macro → `= implicit()` resolution → extension method → auto-specialize
 3. **TaggedTemplateExpression** → tagged template macro
 4. **TypeReferenceNode** → type macro
 5. **Decorated declarations** → attribute macros → derive macros

@@ -25,6 +25,8 @@ import {
   getOrCreateWeak,
   deriveMacroAt,
   isJSDocTagAtLineStart,
+  jsDocTagPosition,
+  textBesideTag,
   deriveNamesOf,
   isSyntheticNode,
   declaringFiles,
@@ -206,8 +208,8 @@ export interface ScannedInstance {
    */
   tagArguments?: readonly (ts.Type | undefined)[];
   // remove-in 0.7.0: this, with TS9054
-  /** What 0.5 read of a long tag, if that is another type, or none. */
-  before?: ScannedInstance;
+  /** What 0.5 read of a long tag, if that is another type, or none; "nothing" if it wasn't one. */
+  before?: ScannedInstance | "nothing";
   /** For a long tag that says more than a name, without an annotation: see {@link wholeInstance}. */
   readMembers?(): MemberTypes | undefined;
   /** Export name of the instance variable */
@@ -266,7 +268,7 @@ export function needsArguments(decl: ts.Declaration): boolean {
 }
 
 /** Is `type` a generic type without its arguments, which a tag's `Functor<Option>` names? */
-function isTypeConstructor(checker: ts.TypeChecker, type: ts.Type): boolean {
+export function isTypeConstructor(checker: ts.TypeChecker, type: ts.Type): boolean {
   const symbol = type.aliasSymbol ?? type.symbol;
   return (
     !!symbol?.declarations?.some(needsArguments) && checker.getDeclaredTypeOfSymbol(symbol) === type
@@ -293,17 +295,39 @@ export function hasImplTag(target: ts.Node): boolean {
 
 /** The `@impl` tag of a declaration: on the statement, for a constant. */
 export function implTagOf(target: ts.Node): ts.JSDocTag | undefined {
-  const statement = taggedNode(target);
-  return (
-    statement &&
-    ts.getJSDocTags(statement).find((t) => t.tagName.text === "impl" && isJSDocTagAtLineStart(t))
-  );
+  return ts
+    .getJSDocTags(taggedNode(target))
+    .find((t) => t.tagName.text === "impl" && isJSDocTagAtLineStart(t));
 }
+
+/**
+ * An `@impl` after other text on its line, which makes it no tag: `/** The links. @impl *\/`. With
+ * more beside it than the type of the instance, it is a mention: "so it has no @impl tag".
+ */
+export function misplacedImplOf(target: ts.Node): ts.JSDocTag | undefined {
+  return ts
+    .getJSDocTags(taggedNode(target))
+    .find(
+      (t) =>
+        t.tagName.text === "impl" &&
+        jsDocTagPosition(t) === "mid-line" &&
+        isTextOfImpl(textBesideTag(t))
+    );
+}
+
+/** Nothing or a type, such as `Ord<number>`. A description (`- by size`) or another tag can follow. */
+function isTextOfImpl(text: string): boolean {
+  const type = withoutBrackets(text.replace(/(?:^|\s)(?:-\s|@).*$/, ""));
+  const named = parseTypeInstantiation(type);
+  return type === "" || (!!named && !/\s/.test(named.base) && named.rest === "");
+}
+
+/** `Ord<number>` for `("Ord<number>")`. */
+const withoutBrackets = (text: string): string => text.replace(/^["'()\s]+|["'()\s]+$/g, "");
 
 /** What the `@impl` tag of a declaration says: `Ord<number>`, also in `@impl("Ord<number>")`. */
 export function implTextOf(target: ts.Node): string {
-  const text = ts.getTextOfJSDocComment(implTagOf(target)?.comment) ?? "";
-  return text.replace(/^["'()\s]+|["'()\s]+$/g, "");
+  return withoutBrackets(ts.getTextOfJSDocComment(implTagOf(target)?.comment) ?? "");
 }
 
 /** The typeclass and the types that the `@impl` tag of a declaration names, as written: `Ord`, `number`. */
@@ -1352,13 +1376,13 @@ export class InstanceScanner {
     if (!read) return undefined;
     // `const x: TC<T> = derived()`: a resolver drops it when its derivation fails, as for
     // `derived<TC<T>>()`.
-    const untagged = hasImplTag(decl) ? "impl-tag" : "type-annotation";
+    const isTagged = hasImplTag(decl);
+    const untagged = isTagged ? "impl-tag" : "type-annotation";
     const detectedVia = derivedCallOf(decl) ? "derived-call" : untagged;
+    const now: ScannedInstance = { ...read, detectedVia, origin: decl };
     // 0.5 read an annotation with one type only, and a long tag with several only for `implicit()`.
-    return withOldReading(
-      { ...read, detectedVia, origin: decl },
-      appliedName(annotation.node)!.typeArguments.length < 2 ? read.forType : undefined
-    );
+    if (appliedName(annotation.node)!.typeArguments.length < 2) return now;
+    return isTagged ? withOldReading(now, undefined) : { ...now, before: "nothing" };
   }
 
   /** What `applied`, a typeclass applied to its types or an alias of that, says that `exportName` is. */
@@ -1413,7 +1437,7 @@ export function appliedName(
 
 /**
  * The type beside a constant, if it may be a typeclass applied to its types. Without a tag, only what
- * looks like one, applied to a single type.
+ * looks like one.
  */
 function annotationOf(decl: ts.VariableDeclaration): ts.TypeNode | undefined {
   const { type } = decl;
@@ -1423,7 +1447,7 @@ function annotationOf(decl: ts.VariableDeclaration): ts.TypeNode | undefined {
   const looksLikeOne =
     ts.isTypeReferenceNode(type) &&
     ts.isIdentifier(typeName) &&
-    typeArguments.length === 1 &&
+    typeArguments.length > 0 &&
     /^[A-Z][a-zA-Z0-9]*$/.test(typeName.text);
   return looksLikeOne ? type : undefined;
 }

@@ -13,6 +13,7 @@
 
 import * as ts from "typescript";
 import {
+  collectedFrom,
   deriveMacroAt,
   deriveNamesOf,
   forEachDescendant,
@@ -146,11 +147,7 @@ function namesWhatIsMissing(
  * has its own name there, so `this` in a class that does needs no more.
  */
 function mayName(file: ts.SourceFile, names: ReadonlySet<string>): boolean {
-  // What the parser and the program collected
-  const { identifiers, imports } = file as {
-    identifiers?: ReadonlyMap<string, string>;
-    imports?: readonly ts.StringLiteralLike[];
-  };
+  const { identifiers, imports } = collectedFrom(file);
   if (!identifiers || !imports) return true;
   const isOfStatement = ({ parent }: ts.Node): boolean =>
     ts.isImportDeclaration(parent) || ts.isExportDeclaration(parent);

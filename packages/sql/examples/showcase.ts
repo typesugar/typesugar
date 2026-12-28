@@ -368,8 +368,8 @@ assert(emptyTf.toFragment().text === "");
 // ============================================================================
 
 // Transactor runs ConnectionIO programs on a driver's own client. For a real one the
-// instance comes from the driver's entry: Transactor.fromPool(new pg.Pool(), pgPool), with
-// pgPool from "@typesugar/sql/pg". Here the "client" is the rows that it answers with.
+// instance comes from the driver's entry: Transactor.fromPool(new pg.Pool()), with
+// import "@typesugar/sql/pg". Here the "client" is the rows that it answers with.
 
 const canned: Connection<SqlRow[]> = {
   dialect: postgres,

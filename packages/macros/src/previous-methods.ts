@@ -25,12 +25,14 @@ import { derivedTypeclassesAt } from "./derived-values.js";
 import {
   checkImportedSymbolForExtension,
   chooseExtensionMatch,
+  declaresMethod,
   entriesNamed,
   findImportedExtensionMatches,
   findLocalExtensionMatches,
   hasOwnMethod,
   importedInstances,
   isGlobalAugmentationStub,
+  isImportExtensionInScopeAt,
   localCandidateFor,
   localExtensionDeclarations,
   mayHaveMethod,
@@ -52,7 +54,8 @@ import {
 } from "./method-instance.js";
 import { changeText, foundOf, placedConstant, previousAnswer, report } from "./previous-answers.js";
 import { activatedMethodTypeclasses } from "./syntax-activation.js";
-import { isSameTypeByIdentity, membersOf } from "./type-matching.js";
+import { membersOf } from "./same-type.js";
+import { isSameTypeByIdentity } from "./type-matching.js";
 import { instanceTypeclassRef, sameTypeclassRef, type TypeclassRef } from "./typeclass-identity.js";
 import { getTypeclassesDeclaringMethod } from "./typeclass-index.js";
 
@@ -97,6 +100,9 @@ export function reportMethodChange(
     // For `use` itself the caller has looked, or the value declares the method.
     const [instance] = left ? instancesForMethod(ctx, left) : [];
     if (instance) return instance;
+    // `extend(x)` of an `x` that may be `undefined` is an error (`reportNothingExtends`).
+    const { type } = use.receiver;
+    if (use.isExtend && ctx.typeChecker.getNonNullableType(type) !== type) return "error";
     return mayHaveMethod(ctx.typeChecker, receiver.type, method) ? "own" : "error";
   };
   reportOtherMethod(ctx, use.at, methodBefore(ctx, use), now ?? instead());
@@ -146,7 +152,10 @@ interface MethodBefore extends Pick<
   /** The typeclasses whose nearest instance it took, and the types that it looked for, in turn. */
   readonly typeclasses: readonly TypeclassRef[];
   readonly types: readonly ts.Type[];
-  /** `x.show()` was the value's own, whatever else there is. For `extend(x)` its instance came first. */
+  /**
+   * `x.show()` was the value's own, whatever instance there is. Of a member of type `any`, only if no
+   * extension fits. For `extend(x)` its instance came first.
+   */
   readonly isOwn: boolean;
   /** Has the value a method that only a `declare global` declares? It came after an extension. */
   readonly isStub: boolean;
@@ -198,7 +207,7 @@ function methodBefore(ctx: MacroContext, use: CalledMethod): MethodBefore {
   const extension = extensionBefore(importsOf(ctx), use.at, isLaterInChain, ...asked);
   // For `this`, it found no constant, and what the class derives only after an extension.
   const isThis = type !== receiver.type;
-  const isExtensionFirst = isThis && !!extension && !hasOwnMethod(checker, receiver.type, method);
+  const isExtensionFirst = isThis && !!extension;
   const derived = isThis ? typeclassesDerivedBy(ctx, type) : undefined;
   return {
     method,
@@ -215,8 +224,9 @@ function methodBefore(ctx: MacroContext, use: CalledMethod): MethodBefore {
         (t) => !(t.flags & ts.TypeFlags.TypeParameter) && (isExtend || !isBuiltinMethodReceiver(t))
       )
       .map(asBefore),
+    // It took a member of type `any` or `Function` for no method, so an extension came first.
     isOwn:
-      (!isExtend && !isMaybe && hasOwnMethod(checker, receiver.type, method)) ||
+      (!isExtend && !isMaybe && !extension && declaresMethod(checker, receiver.type, method)) ||
       wasInlined(ctx, receiver.expression, method),
     isStub: !isExtend && !isMaybe && hasStub(checker, receiver.type, method),
     extension,
@@ -413,7 +423,10 @@ function extensionNow(
 ): CalledExtension | "ambiguous" | undefined {
   const own = ownExtension(env, at, ...asked);
   if (own) return own;
-  const { match } = chooseExtensionMatch(importedExtensions(env, ...asked));
+  const matches = importedExtensions(env, ...asked);
+  const { match } = chooseExtensionMatch(
+    matches.filter((m) => isInScope(env, at, asked[0], m.ext.qualifier))
+  );
   // One that only offers the method is for the lookup.
   if (!match || match.ext.offers) return undefined;
   return { name: writtenName(match.ext), instance: match.instance };
@@ -437,8 +450,21 @@ function extensionBefore(
   const others = importedExtensions(before, ...asked).filter((m) => !m.instance && !m.ext.offers);
   const { match, ambiguous } = chooseExtensionMatch(others);
   if (instance ? match : ambiguous) return "ambiguous";
+  if (!isInScope(env, at, asked[0], instance?.exportName ?? match?.ext.qualifier)) return undefined;
   if (instance) return { name: `${instance.exportName}.${asked[0]}`, instance };
   return match && { name: writtenName(match.ext) };
+}
+
+/** Does `label`, or `format` of `format.label`, mean the import at `at`, and no parameter or local? */
+function isInScope(
+  env: ExtensionImportEnv,
+  at: ts.Node,
+  methodName: string,
+  qualifier: string | undefined
+): boolean {
+  const location = ts.getParseTreeNode(at) ?? env.sourceFile;
+  const extension = { methodName, forType: "", qualifier };
+  return isImportExtensionInScopeAt(env.checker, location, extension);
 }
 
 function writtenName({ qualifier, methodName }: StandaloneExtensionInfo): string {
@@ -566,8 +592,9 @@ function reportOtherMethod(
       return;
     }
     const { called } = then;
-    // That both have the method is an error too.
-    const isBoth = !!found && !asked.isExtend;
+    // That both have the method is an error too, unless an entry stops the function.
+    const isStopped = hasOwnMethod(checker, receiver.type, method);
+    const isBoth = !!found && !asked.isExtend && !isStopped;
     if (isBoth || called === named?.called) return;
     reportCall(`called the function ${called}`, "call the function", callText(asked, called));
     return;
@@ -585,7 +612,7 @@ function reportOtherMethod(
   const isFixed =
     !asked.isExtend &&
     (now === "own"
-      ? hasOwnMethod(checker, receiver.type, method)
+      ? declaresMethod(checker, receiver.type, method)
       : typeof now === "object" && "extension" in now);
   if (isFixed) {
     // Of what the file can't name there is nothing to write.
