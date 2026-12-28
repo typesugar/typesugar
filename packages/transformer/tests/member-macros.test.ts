@@ -70,6 +70,10 @@ export const r = (n: number) => match(${call} as string).case("a").then(1).else(
 export const r = (n: number) => pipe(${call} as string, (v) => v + ${call}, (v) => [v, ${call}]);`,
   "in the branch cfg keeps": (call) => `
 export const r = (n: number) => cfg("no.such.setting", 1 as unknown, ${call});`,
+  "in a method of an instance, which is inlined when it has no macro": (call) => `
+interface Shown<A> { shown(a: A): unknown }
+const shown: Shown<number> = { shown: (n: number) => ${call} };
+export const r = () => shown.shown(1);`,
   "in a function with an implicit parameter": (call) => `
 export interface P { k: number }
 /** @impl Eq<P> */
