@@ -1741,6 +1741,44 @@ do something else without a word:
   seeAlso: "https://typesugar.org/errors/TS9233",
 };
 
+export const TS9236: DiagnosticDescriptor = {
+  code: 9236,
+  severity: "error",
+  category: DiagnosticCategory.MacroSyntax,
+  messageTemplate: "'{name}' isn't expanded here: it only works {where}",
+  explanation: `A macro is replaced where the file uses it, before the program runs. A constant,
+a parameter or a property that holds it is not such a use, so the call through it
+would reach the function that the package exports for the types' sake. That one
+throws, or does nothing at all:
+
+  import { comptime } from "typesugar";
+  import { is, parse, guardSchema } from "@typesugar/validate";
+
+  const atBuild = comptime;             // error
+  const checks = { is };                // error
+  parse(is<User>, data, guardSchema()); // error
+
+So is a call or a tag that is written in a form that isn't expanded, through two
+namespaces (P.T.comptime(…)), or a template's tag through one (T.regex\`…\`).
+
+Call the macro, and pass on what it gives:
+
+  const isUser = is<User>();
+  parse(isUser, data, guardSchema());
+
+For another name, or to offer a macro from a file of your own, use the import and
+the export themselves. They keep it a macro:
+
+  import { comptime as atBuild } from "typesugar";
+  export { is } from "@typesugar/validate";
+
+An object of macros is a namespace: export * as checks from "./checks.js".
+
+A macro whose function does the same job when it runs, such as pipe, can be used
+as a value. A macro package says which of its macros can't, with mustExpand.`,
+  seeAlso: "https://typesugar.org/errors/TS9236",
+};
+
 // ============================================================================
 // Error Catalog: HKT Issues (9300-9399)
 // ============================================================================
@@ -2385,6 +2423,7 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9231, TS9231],
   [9232, TS9232],
   [9233, TS9233],
+  [9236, TS9236],
 
   // HKT Issues (9300-9399)
   [9301, TS9301],

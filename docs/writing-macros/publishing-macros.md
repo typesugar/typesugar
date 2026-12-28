@@ -176,6 +176,7 @@ import * as ts from "typescript";
 export const myMacro = defineExpressionMacro({
   name: "myMacro",
   module: "my-macro-package", // only expand myMacro() imported from this package
+  mustExpand: true,
   expand(ctx, callExpr, args) {
     const arg = args[0];
     if (!arg) {
@@ -510,7 +511,7 @@ Before publishing:
 - [ ] Each macro sets `module` to the package name
 - [ ] README.md is complete, and mentions `typesugar approve-macros`
 - [ ] Types are exported
-- [ ] Runtime placeholder throws helpful error
+- [ ] Runtime placeholder throws helpful error, and its macro says `mustExpand: true`
 - [ ] Peer dependencies are correct
 - [ ] `files` in package.json includes necessary files
 - [ ] Version number is updated

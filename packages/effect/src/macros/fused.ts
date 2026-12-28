@@ -222,6 +222,7 @@ function transformWithFusion(ctx: MacroContext, node: ts.Node): ts.Node {
 export const fusedAttribute = defineAttributeMacro({
   name: "fused",
   module: "@typesugar/effect",
+  mustExpand: true,
   description: "Fuse Effect pipelines to eliminate intermediate allocations",
   validTargets: ["property", "function"],
   form: "tag",
@@ -254,6 +255,7 @@ export const fusedAttribute = defineAttributeMacro({
 export const fusePipelineExpression = defineExpressionMacro({
   name: "fusePipeline",
   module: "@typesugar/effect",
+  mustExpand: true,
   description: "Fuse an Effect pipeline expression to eliminate intermediate allocations",
 
   expand(ctx, call, args) {
