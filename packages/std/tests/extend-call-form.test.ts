@@ -113,6 +113,9 @@ const note: Note = { text: "note", own: () => "own" };
 const untyped: any = "untyped";
 const missing = undefined as string | undefined;
 const byName: Record<string, () => string> = { first: () => "first" };
+const noNames = undefined as Record<string, () => string> | undefined;
+const counts: Record<string, number> = { first: 1 };
+const dashed: { [key: \`data-\${string}\`]: any } = {};
 const nothing = undefined as Record<string, any> | undefined;
 declare global { interface Date { stub(): string } }
 const part: string | number = Math.random() > 2 ? "part" : 1;
@@ -123,8 +126,11 @@ export const call = () => ${call};`);
       ["extend([note]).label()", "'Note[]' has no method 'label'"],
       ["extend(note).nosuch()", "there is no extension 'nosuch' in scope that takes it"],
       ["extend(note).shout()", "there is no extension 'shout' in scope that takes it"],
+      ["extend(counts).first()", "'Record<string, number>' has no method 'first'"],
+      ["extend(dashed).first()", "has no method 'first'"],
       ["extend(part).toUpperCase()", "'string | number' has no method 'toUpperCase'"],
       ["extend(missing).trim()", "check the value first"],
+      ["extend(noNames).first()", "check the value first"],
       // An entry of the type may be a method, and `undefined` has none.
       ["extend(nothing).first()", "check the value first"],
       ["extend(new Date()).stub()", "'Date' has no method 'stub'"],
@@ -149,17 +155,30 @@ export const call = () => ${call};`);
 /** @typeclass */
 interface Label<A> { label(a: A): string }
 const byName: Record<string, () => string> = { first: () => "first" };
+const row: Record<string, any> = { first: () => "any" };
 const tagged = Object.assign(() => 1, { tag: () => "tag" });
 const half: string | number = Math.random() > 2 ? "part" : 0.5;
 const maybe = undefined as number | undefined;
 const generic = <T extends { own(): string }>(value: T) => extend(value).own();
 class Note { own() { return "own"; } label() { return extend(this).own(); } }
 export const all = [
-  extend(new Note()).own(), extend(new Note()).label(), extend(byName).first(), extend(tagged).tag(),
+  extend(new Note()).own(), extend(new Note()).label(), extend(byName).first(), extend(row).first(),
+  extend(tagged).tag(),
   extend(half).toString(), extend(maybe ?? 2).toFixed(1), extend("a" as string).toUpperCase(),
   extend([1, 2]).map((n: number) => n + 1), generic(new Note()),
 ];`);
     expect(errors).toEqual([]);
-    expect(exports?.all).toEqual(["own", "own", "first", "tag", "0.5", "2.0", "A", [2, 3], "own"]);
+    expect(exports?.all).toEqual([
+      "own",
+      "own",
+      "first",
+      "any",
+      "tag",
+      "0.5",
+      "2.0",
+      "A",
+      [2, 3],
+      "own",
+    ]);
   });
 });
