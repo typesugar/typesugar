@@ -143,6 +143,7 @@ import { defineTaggedTemplateMacro, globalRegistry } from "@typesugar/core";
 export const myTagMacro = defineTaggedTemplateMacro({
   name: "myTag",
   module: "my-package", // the macro only fires on a `myTag` imported from here
+  mustExpand: true,
   expand(ctx, node) {
     const template = node.template;
     // Process the template...

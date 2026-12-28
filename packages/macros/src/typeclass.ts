@@ -997,6 +997,7 @@ function escapeRegExp(s: string): string {
 export const typeclassAttribute = defineAttributeMacro({
   name: "typeclass",
   module: "@typesugar/typeclass",
+  mustExpand: true,
   optOutFeature: "typeclasses",
   description: "Define a typeclass from an interface, enabling derivation and extension methods",
   validTargets: ["interface"],
@@ -1535,6 +1536,7 @@ function reportUnusableFunction(ctx: MacroContext, decl: ts.FunctionDeclaration)
 export const implAttribute = defineAttributeMacro({
   name: "impl",
   module: "@typesugar/typeclass",
+  mustExpand: true,
   optOutFeature: "typeclasses",
   description: "Register a typeclass instance for a specific type",
   validTargets: ["property", "function"],
@@ -2304,6 +2306,7 @@ function aliasedUnionMembers(
 export const summonMacro = defineExpressionMacro({
   name: "summon",
   module: "@typesugar/typeclass",
+  mustExpand: true,
   optOutFeature: "typeclasses",
   description:
     "Resolve a typeclass instance at compile time with Scala 3-style auto-derivation via Mirror",
@@ -2778,6 +2781,7 @@ export function summonInstanceExpression(
 export const derivedMacro = defineExpressionMacro({
   name: "derived",
   module: "@typesugar/typeclass",
+  mustExpand: true,
   description:
     "Derive a typeclass instance once, from a type's structure, as the initializer of a top-level const",
   // Field instances are resolved from THIS file's scope.
@@ -3222,6 +3226,7 @@ function extendWithoutMethodMessage(
 export const extendMacro = defineExpressionMacro({
   name: "extend",
   module: "@typesugar/typeclass",
+  mustExpand: true,
   description: "Call extension methods on a value via typeclass instances",
   // Expansion depends on the instances in scope in this file and on the
   // value's type, not only on the call text.
