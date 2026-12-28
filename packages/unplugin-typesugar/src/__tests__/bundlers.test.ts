@@ -64,6 +64,23 @@ export const x = comptime(() => { throw new Error("boom"); });
 export const y = comptime(() => { throw new Error("bang"); });
 `;
 
+/** `src/index.ts` calls a method whose function it can only import while `src/b.ts` imports `weight.d.ts`. */
+function usesImportOfAnother() {
+  const { compilerOptions, include } = TSCONFIG;
+  const paths = { scale: ["./scale/index.d.ts"] };
+  return project({
+    "tsconfig.json": JSON.stringify({ compilerOptions: { ...compilerOptions, paths }, include }),
+    "src/index.ts": `import { load } from "scale";\nexport const all = load.doubled();\n`,
+    "src/b.ts": `export type { Weight } from "../scale/weight.js";\n`,
+    "scale/index.js": `export const load = 1;\n`,
+    "scale/index.d.ts": `import type { Weight } from "./weight.js";\nexport declare const load: Weight;\n`,
+    "scale/weight.js": `export const doubled = (self) => self * 2;\n`,
+    "scale/weight.d.ts": `/** @opaque number */
+export interface Weight { doubled(): number }
+export declare function doubled(self: Weight): number;\n`,
+  });
+}
+
 /** The exports of a bundle, by running it. */
 async function run(code: string): Promise<Record<string, unknown>> {
   return import(/* @vite-ignore */ `data:text/javascript,${encodeURIComponent(code)}`);
@@ -264,6 +281,7 @@ describe("Rollup", () => {
   type Warning = { message: string };
   type Rollup = {
     rollup(options: Record<string, unknown>): Promise<{
+      cache?: unknown;
       generate(o: Record<string, unknown>): Promise<{ output: Array<{ code: string; map: any }> }>;
     }>;
   };
@@ -302,6 +320,24 @@ describe("Rollup", () => {
     expect((add as (a: number, b: number) => number)(2, 3)).toBe(5);
     const source = output[0].map.sources.findIndex((s: string) => s.endsWith("add.ts"));
     expect(output[0].map.sourcesContent[source]).toBe(fs.readFileSync(file("src/add.ts"), "utf8"));
+  });
+
+  it("a watch expands again after an edit to another file's import that it rests on", async () => {
+    const { write, file } = usesImportOfAnother();
+    const plugins = [
+      {
+        name: "scale",
+        resolveId: (id: string) => (id === "scale" ? file("scale/index.js") : null),
+      },
+      unplugin.rollup({ tsconfig: file("tsconfig.json") }),
+    ];
+    // As its watch does, with what the last build kept.
+    const build = (cache?: unknown) => rollup({ input: file("src/index.ts"), plugins, cache });
+    const first = await build();
+    const { output } = await first.generate({ format: "es" });
+    expect((await run(output[0].code)).all).toBe(2);
+    write("src/b.ts", `export const one = 1;\n`);
+    await expect(build(first.cache)).rejects.toThrow(/TS9228/);
   });
 
   it("gives later plugins a file's types, and Rollup the import paths as written", async () => {
@@ -474,20 +510,7 @@ describe("Vite", () => {
   });
 
   it("the dev server expands again after an edit to another file's import that it rests on", async () => {
-    const { compilerOptions, include } = TSCONFIG;
-    const paths = { scale: ["./scale/index.d.ts"] };
-    // Only through b.ts does a relative import lead to `weight.d.ts`, which a.ts then imports `doubled` from.
-    const { dir, write, file } = project({
-      "tsconfig.json": JSON.stringify({ compilerOptions: { ...compilerOptions, paths }, include }),
-      "src/a.ts": `import { load } from "scale";\nexport const all = load.doubled();\n`,
-      "src/b.ts": `export type { Weight } from "../scale/weight.js";\n`,
-      "scale/index.js": `export const load = 1;\n`,
-      "scale/index.d.ts": `import type { Weight } from "./weight.js";\nexport declare const load: Weight;\n`,
-      "scale/weight.js": `export const doubled = (self) => self * 2;\n`,
-      "scale/weight.d.ts": `/** @opaque number */
-export interface Weight { doubled(): number }
-export declare function doubled(self: Weight): number;\n`,
-    });
+    const { dir, write, file } = usesImportOfAnother();
     const server = await vite.createServer({
       root: dir,
       configFile: false,
@@ -497,7 +520,7 @@ export declare function doubled(self: Weight): number;\n`,
       resolve: { alias: { scale: file("scale/index.js") } },
       plugins: [unplugin.vite()],
     });
-    const all = async () => (await server.transformRequest("/src/a.ts"))?.code;
+    const all = async () => (await server.transformRequest("/src/index.ts"))?.code;
     try {
       expect(await all()).toContain("doubled(load)");
       await vi.waitFor(
