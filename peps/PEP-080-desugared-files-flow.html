@@ -1,0 +1,494 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PEP-080 desugared files: flow</title>
+    <style>
+      :root {
+        --bg: #fbfaf7;
+        --fg: #1f2328;
+        --muted: #5b636d;
+        --line: #8a929b;
+        --box: #ffffff;
+        --box-border: #c9ced4;
+        --sel: #2f6fb3;
+        --today: #eef1f4;
+        --w2: #e3f0e6;
+        --w3: #e2ecf8;
+        --w4: #efe5f6;
+        --panel: #ffffff;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme="light"]) {
+          --bg: #16181b;
+          --fg: #e6e8eb;
+          --muted: #a0a8b1;
+          --line: #79828c;
+          --box: #1f2226;
+          --box-border: #3b4148;
+          --sel: #6ea8e6;
+          --today: #262a2f;
+          --w2: #1f3324;
+          --w3: #1e2c3d;
+          --w4: #2f2438;
+          --panel: #1f2226;
+        }
+      }
+      :root[data-theme="dark"] {
+        --bg: #16181b;
+        --fg: #e6e8eb;
+        --muted: #a0a8b1;
+        --line: #79828c;
+        --box: #1f2226;
+        --box-border: #3b4148;
+        --sel: #6ea8e6;
+        --today: #262a2f;
+        --w2: #1f3324;
+        --w3: #1e2c3d;
+        --w4: #2f2438;
+        --panel: #1f2226;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--fg);
+        font:
+          15px/1.45 -apple-system,
+          BlinkMacSystemFont,
+          "Segoe UI",
+          Roboto,
+          sans-serif;
+      }
+      header {
+        padding: 16px 16px 4px;
+        max-width: 1280px;
+        margin: 0 auto;
+      }
+      h1 {
+        font-size: 20px;
+        margin: 0 0 4px;
+      }
+      header p {
+        margin: 0;
+        color: var(--muted);
+      }
+      .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin: 10px 0 0;
+        font-size: 13px;
+      }
+      .legend span {
+        padding: 2px 8px;
+        border-radius: 4px;
+        border: 1px solid var(--box-border);
+      }
+      main {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 380px;
+        gap: 16px;
+        padding: 12px 16px 24px;
+        max-width: 1280px;
+        margin: 0 auto;
+      }
+      @media (max-width: 900px) {
+        main {
+          grid-template-columns: 1fr;
+        }
+      }
+      svg {
+        width: 100%;
+        height: auto;
+        display: block;
+      }
+      .node rect {
+        stroke: var(--box-border);
+        stroke-width: 1.2;
+        rx: 8;
+        cursor: pointer;
+      }
+      .node text {
+        fill: var(--fg);
+        font-size: 13px;
+        pointer-events: none;
+      }
+      .node text.tag {
+        fill: var(--muted);
+        font-size: 11px;
+      }
+      .node:hover rect,
+      .node:focus rect {
+        stroke: var(--sel);
+      }
+      .node.selected rect {
+        stroke: var(--sel);
+        stroke-width: 2.6;
+      }
+      .node:focus {
+        outline: none;
+      }
+      .edge {
+        stroke: var(--line);
+        stroke-width: 1.4;
+        fill: none;
+        marker-end: url(#arrow);
+      }
+      .edge.dashed {
+        stroke-dasharray: 5 4;
+      }
+      .elabel {
+        fill: var(--muted);
+        font-size: 11px;
+      }
+      .group {
+        fill: none;
+        stroke: var(--box-border);
+        stroke-dasharray: 3 4;
+      }
+      .glabel {
+        fill: var(--muted);
+        font-size: 12px;
+      }
+      aside {
+        background: var(--panel);
+        border: 1px solid var(--box-border);
+        border-radius: 10px;
+        padding: 14px 16px;
+        align-self: start;
+        position: sticky;
+        top: 12px;
+      }
+      aside h2 {
+        font-size: 17px;
+        margin: 0 0 2px;
+      }
+      aside .wave {
+        color: var(--muted);
+        font-size: 13px;
+        margin-bottom: 10px;
+      }
+      .cols {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+      }
+      .cols div {
+        border: 1px solid var(--box-border);
+        border-radius: 6px;
+        padding: 8px;
+        font-size: 13px;
+      }
+      .cols h3,
+      aside h3 {
+        font-size: 12px;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--muted);
+        margin: 0 0 4px;
+      }
+      aside dl {
+        margin: 12px 0 0;
+        font-size: 13px;
+      }
+      aside dt {
+        font-weight: 600;
+        margin-top: 8px;
+      }
+      aside dd {
+        margin: 2px 0 0;
+      }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>PEP-080: from a library's functions to a file that works without typesugar</h1>
+      <p>
+        How <code>topoSort</code> gets from the library into any TypeScript project. Click a box to
+        compare today with the proposal.
+      </p>
+      <div class="legend">
+        <span style="background: var(--today)">Today</span
+        ><span style="background: var(--w4)">PEP-076</span
+        ><span style="background: var(--w2)">Waves 1 and 3</span
+        ><span style="background: var(--w3)">Wave 2</span>
+      </div>
+    </header>
+    <main>
+      <svg
+        viewBox="0 0 870 600"
+        role="img"
+        aria-label="Flow from the file that the author writes, through the two checks, to the project that uses it"
+      >
+        <defs>
+          <marker
+            id="arrow"
+            viewBox="0 0 10 10"
+            refX="9"
+            refY="5"
+            markerWidth="7"
+            markerHeight="7"
+            orient="auto-start-reverse"
+          >
+            <path d="M0,0 L10,5 L0,10 z" fill="var(--line)"></path>
+          </marker>
+        </defs>
+
+        <g id="edges"></g>
+        <g id="nodes"></g>
+      </svg>
+      <aside id="panel" aria-live="polite"></aside>
+    </main>
+    <script>
+      const N = [
+        {
+          id: "file",
+          x: 250,
+          y: 20,
+          w: 320,
+          h: 54,
+          fill: "--today",
+          title: "The author writes 0.ts",
+          tag: "topoSort = (g: Graph) => algorithms.topoSort(g)",
+          wave: "Input",
+          today: "It can be written like this, since PEP-076. Nothing checks it.",
+          prop: 'The same, and the file starts with <code>import "@typesugar/core/0"</code>, or <code>"typesugar/0"</code>.',
+          inputs: "The library's functions, which work for many types.",
+          outputs: "A function for the types that this entry is for.",
+          decisions: "The path of the entry is the library's choice. We suggest <code>/0</code>.",
+          checks:
+            "The import fails a build without typesugar, as <code>typesugar/required</code> does.",
+        },
+        {
+          id: "call",
+          x: 250,
+          y: 120,
+          w: 320,
+          h: 54,
+          fill: "--w4",
+          title: "typesugar fills in the calls",
+          tag: "algorithms.topoSort(g, graphLike(), eqString, …)",
+          wave: "PEP-076, built",
+          today: "The same.",
+          prop: "No change. There is no second way to find an instance.",
+          inputs: "The calls in the file.",
+          outputs: "The instances in each call, or the error that a call gives: TS9001.",
+          decisions: "None here.",
+          checks: "PEP-076's own tests.",
+        },
+        {
+          id: "lost",
+          x: 250,
+          y: 220,
+          w: 320,
+          h: 54,
+          fill: "--w2",
+          title: "Does a function lose its instance?",
+          tag: "links.map(labelOf)",
+          wave: "An error in Wave 1 (M), works in Wave 3 (S to M)",
+          today:
+            "<code>map(labelOf)</code> is TS2345, and <code>const f: F = labelOf</code> is TS9018, without a fix. Inside another value (<code>table</code>), it passes, and a call throws.",
+          prop: "Wave 1: TS9018, with a fix that writes <code>(a) => labelOf(a)</code> into the code. Wave 3: typesugar writes it itself, in the text that TypeScript checks, so fewer functions lose one. The call in it gets its instance as any call does.",
+          inputs:
+            "A function with an instance parameter, in a place that says what it is called with. In every file, not only in desugared ones.",
+          outputs:
+            "In Wave 3: <code>links.map(labelOf$1)</code>, and one function <code>labelOf$1</code> at the end of the file for all uses with the same instances.",
+          decisions:
+            "D1, decided on 28 December 2026: this works in the end. The errors come first, then <code>typesugar/0</code>, and the function that typesugar writes last.",
+          checks:
+            "<code>const own = labelOf</code> and <code>satisfies</code> lose nothing, and stay as they are.",
+        },
+        {
+          id: "exports",
+          x: 250,
+          y: 320,
+          w: 320,
+          h: 54,
+          fill: "--w3",
+          title: "Does an export still need typesugar?",
+          tag: "export { labelOf } from …",
+          wave: "New in Wave 2 (L)",
+          today: "Nobody asks. It builds, and throws at the user.",
+          prop: "typesugar looks at the type of each export, and at what a user gets from it. It writes each <code>@opaque</code> type as its plain type and compares the export before and after. Any other difference is an error.",
+          inputs: "The exports of the desugared file, also those that it only passes on.",
+          outputs: "Nothing, or an error for each export.",
+          decisions:
+            "D2, decided on 28 December 2026: an <code>@opaque</code> type is written as its plain type. It is only an error where that can't be done, or wouldn't be true.",
+          checks: "A test for each row of the PEP's table, from a file and from a package.",
+        },
+        {
+          id: "built",
+          x: 250,
+          y: 420,
+          w: 320,
+          h: 54,
+          fill: "--w3",
+          title: "The file is built",
+          tag: "0.js and 0.d.ts",
+          wave: "Changed in Wave 2 (L)",
+          today:
+            "Ordinary JavaScript and types. An <code>Option&lt;string&gt;</code> has a <code>map</code> that throws without typesugar.",
+          prop: "The import is taken out of both. In the <code>.d.ts</code>, each <code>@opaque</code> type is written as the type that its tag states: <code>string | null</code> for an <code>Option&lt;string&gt;</code>. The JavaScript is the same.",
+          inputs: "A file without errors.",
+          outputs:
+            "<code>topoSort: (g: Graph) => …</code>, with its types written out, so every editor shows the right ones.",
+          decisions:
+            "D2: the plain type, for every <code>@opaque</code> type and without a rule for <code>Option</code>.",
+          checks: "The <code>.d.ts</code> names nothing that a user would need typesugar for.",
+        },
+        {
+          id: "user",
+          x: 250,
+          y: 520,
+          w: 320,
+          h: 54,
+          fill: "--w3",
+          title: "Any TypeScript project uses it",
+          tag: 'import { topoSort } from "@typesugar/graph/0"',
+          wave: "First user in Wave 2",
+          today: "Has to put typesugar in its build to call <code>topoSort(g)</code>.",
+          prop: "Calls it. Its build stays as it is.",
+          inputs:
+            "The published package. npm also installs typesugar's packages, which it depends on.",
+          outputs: "A program that runs.",
+          decisions: "The main entry stays as it is, and works for every graph.",
+          checks:
+            "A project that installs graph's packed file, and is built by plain <code>tsc</code>.",
+        },
+        {
+          id: "fix",
+          x: 640,
+          y: 220,
+          w: 210,
+          h: 54,
+          fill: "--w2",
+          title: "TS9018",
+          tag: "the error, with a fix",
+          wave: "New in Wave 1 (M)",
+          today:
+            "PEP-076's Wave 4 sees it where the function is named. Inside another value it is lost without a word.",
+          prop: "An error wherever the place would call a function without its instance, also one inside another value.",
+          inputs:
+            "Each value in a place with a type: <code>const api: { label: F } = table</code>.",
+          outputs: "The error names the function, its instance and what to write.",
+          decisions:
+            "Also with Wave 3, nothing is written for a class, a function that uses <code>this</code>, a variable that can change, an object's member, a generic place, one with overloads, or a function that is already inside a value.",
+          checks: "A test for each row of the PEP's table.",
+        },
+        {
+          id: "error",
+          x: 640,
+          y: 320,
+          w: 210,
+          h: 54,
+          fill: "--w3",
+          title: "The build fails",
+          tag: "and says what to write",
+          wave: "New in Wave 2 (L)",
+          today: "It passes.",
+          prop: "The error names the export and why it needs typesugar: an instance that typesugar passes, a macro, or an <code>@opaque</code> type that can't be written plainly, or wouldn't be true.",
+          inputs: "An export that still needs typesugar.",
+          outputs: "An error for each such export.",
+          decisions: "None.",
+          checks:
+            "The help fits the case: an instance, an <code>@opaque</code> type that can't be written plainly or wouldn't be true, or a macro.",
+        },
+      ];
+      const E = [
+        ["file", "call"],
+        ["call", "lost"],
+        ["lost", "exports", "no"],
+        ["exports", "built", "no"],
+        ["built", "user"],
+      ];
+      const byId = Object.fromEntries(N.map((n) => [n.id, n]));
+      const ns = "http://www.w3.org/2000/svg";
+      const edges = document.getElementById("edges"),
+        nodes = document.getElementById("nodes");
+      function el(tag, attrs, parent) {
+        const e = document.createElementNS(ns, tag);
+        for (const k in attrs) e.setAttribute(k, attrs[k]);
+        parent.appendChild(e);
+        return e;
+      }
+      function bottomOf(n) {
+        return [n.x + n.w / 2, n.y + n.h];
+      }
+      function topOf(n) {
+        return [n.x + n.w / 2, n.y];
+      }
+      for (const [a, b, label, dashed] of E) {
+        const A = byId[a],
+          B = byId[b];
+        let d;
+        {
+          const s = bottomOf(A),
+            t = topOf(B);
+          const my = (s[1] + t[1]) / 2;
+          d = `M${s[0]},${s[1]} C${s[0]},${my} ${t[0]},${my} ${t[0]},${t[1] - 4}`;
+          if (label)
+            el(
+              "text",
+              { class: "elabel", x: (s[0] + t[0]) / 2 + (t[0] < s[0] ? -64 : 8), y: my - 2 },
+              edges
+            ).textContent = label;
+        }
+        el("path", { d, class: "edge" + (dashed ? " dashed" : "") }, edges);
+      }
+      const side = (d, dashed) =>
+        el("path", { d, class: "edge" + (dashed ? " dashed" : "") }, edges);
+      const label = (x, y, t) => (el("text", { class: "elabel", x, y }, edges).textContent = t);
+      side("M570,247 H636");
+      label(592, 239, "yes");
+      side("M570,347 H636");
+      label(592, 339, "yes");
+      const panel = document.getElementById("panel");
+      const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+      function show(id) {
+        const n = byId[id];
+        document
+          .querySelectorAll(".node")
+          .forEach((g) => g.classList.toggle("selected", g.dataset.id === id));
+        panel.innerHTML = `<h2>${esc(n.title)}</h2><div class="wave">${n.wave}</div>
+      <div class="cols"><div><h3>Today</h3>${n.today}</div><div><h3>This PEP</h3>${n.prop}</div></div>
+      <dl><dt>Inputs</dt><dd>${n.inputs}</dd><dt>Outputs</dt><dd>${n.outputs}</dd>
+      <dt>Decisions</dt><dd>${n.decisions}</dd><dt>Checks</dt><dd>${n.checks}</dd></dl>`;
+      }
+      for (const n of N) {
+        const g = el(
+          "g",
+          { class: "node", tabindex: "0", role: "button", "aria-label": n.title },
+          nodes
+        );
+        g.dataset.id = n.id;
+        el("rect", { x: n.x, y: n.y, width: n.w, height: n.h, fill: `var(${n.fill})` }, g);
+        el(
+          "text",
+          { x: n.x + n.w / 2, y: n.y + n.h / 2 - 3, "text-anchor": "middle", "font-weight": "600" },
+          g
+        ).textContent = n.title;
+        el(
+          "text",
+          { class: "tag", x: n.x + n.w / 2, y: n.y + n.h / 2 + 14, "text-anchor": "middle" },
+          g
+        ).textContent = n.tag;
+        g.addEventListener("click", () => show(n.id));
+        g.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            show(n.id);
+          }
+        });
+      }
+      show("lost");
+    </script>
+  </body>
+</html>
