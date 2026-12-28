@@ -466,6 +466,7 @@ function factors(n: number): number[] {
 /**
  * Numeric instance for polynomials over F.
  * Forms the polynomial ring F[x].
+ * @impl
  */
 export function numericPolynomial<F>(N: Numeric<F>): Numeric<Polynomial<F>> {
   return {

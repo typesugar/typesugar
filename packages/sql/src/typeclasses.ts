@@ -362,6 +362,7 @@ export namespace Get {
    * Get instance for arrays. Element positions are preserved: for arrays that
    * can contain NULLs use `Get.array(Get.nullable(x))` (→ `(X | null)[]`);
    * a NULL element with a non-nullable element Get throws rather than being dropped.
+   * @impl
    */
   export function array<A>(element: Get<A>): Get<A[]> {
     return makeGet((v: unknown) => decodeArray(v, element), ["ARRAY"]);
@@ -457,7 +458,10 @@ export namespace Put {
     return json as Put<A>;
   }
 
-  /** Put instance for arrays */
+  /**
+   * Put instance for arrays
+   * @impl
+   */
   export function array<A>(element: Put<A>): Put<A[]> {
     return makePut((v: A[]) => v.map((item: A) => element.put(item)), "ARRAY");
   }
@@ -530,7 +534,10 @@ export namespace Meta {
     return metaFromGetPut(Get.optional(ma), Put.optional(ma));
   }
 
-  /** Meta for arrays. */
+  /**
+   * Meta for arrays.
+   * @impl
+   */
   export function array<A>(element: Meta<A>): Meta<A[]> {
     return metaFromGetPut(Get.array(element), Put.array(element));
   }

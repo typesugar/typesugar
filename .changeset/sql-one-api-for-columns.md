@@ -26,7 +26,7 @@ What replaces them differs in these ways:
 - `Meta.nullable(m).put(undefined)` is `null` for every type. `nullable(m).put(undefined)` threw, or gave `NaN` or `undefined`.
 - `ConnectionIO.queryMany` leaves out a row that decodes to `null`. `SimpleConnectionIO.query` kept it.
 
-**`summon` and `= implicit()` find `Get`, `Put` and `Meta` for `string`, `number`, `bigint`, `boolean`, `Date` and `Buffer`**: `summon<Get<Date>>()` is `Get.date`. It was TS9001. `Read.unit` and `Write.unit` are found for `void`. In three cases you have to help:
+**`summon` and `= implicit()` find `Get`, `Put` and `Meta` for `string`, `number`, `bigint`, `boolean`, `Date` and `Buffer`, and for arrays of these**: `summon<Get<Date>>()` is `Get.date`, and `summon<Get<Date[]>>()` is `Get.array(Get.date)`. It was TS9001. `Read.unit` and `Write.unit` are found for `void`. In three cases you have to help:
 
 - `int`, `dateOnly`, `uuid` and `json` are never chosen for you. Pass the one you want: `Read.column("age", Get.int)`.
 - Your own instance for one of these six types is only used in the file that declares it. In another file that imports `Get`, `Put` or `Meta`, pass it by hand: after `import "./mine.js"` alone, sql's is used without a message.

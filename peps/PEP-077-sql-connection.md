@@ -239,7 +239,7 @@ const program = ConnectionIO.fromQueryable(adults.compile()) // today: (adults, 
 
 Before Wave 4, `summon<Get<string>>()` was TS9001. The documented instances (`Get.string`, `Meta.date`) had no `@impl` tag, and the ten tagged ones were for an older copy of the typeclasses.
 
-**The tags are on the documented instances**, one per type: `string`, `number`, `bigint`, `boolean`, `Date`, `Buffer`. `int`, `dateOnly` and `uuid` have none, because each is a second instance for its type, and nor has `json`, which is for `unknown`.
+**The tags are on the documented instances**, one per type: `string`, `number`, `bigint`, `boolean`, `Date`, `Buffer`. `int`, `dateOnly` and `uuid` have none, because each is a second instance for its type, and nor has `json`, which is for `unknown`. `Get.array`, `Put.array` and `Meta.array` have it too, so an array's instance is made from its element's.
 
 **They count as imported by name in a file that imports `Get`**, because they are members of its namespace. So one of the user's own, brought in by an import without names, loses to `Get.string` without a message. PEP-073 puts the declaring package's instances last; a typeclass's own namespace should be among those. That is for the engine, and the guide names the limit until then.
 
@@ -273,7 +273,7 @@ No guide or README named any of them. The two copies had already drifted: `Meta.
 
 **Wave 3 needs the engine to see which parameters of a published function calls fill in.** A `.d.ts` keeps only `instance?: Connection<C>`, so the call would compile and the parameter be missing when it runs. PEP-076's Wave 1 adds a type that says it, `instance?: Implicit<Connection<C>>`, which a package built without the transformer, as sql is, writes in its source. After Wave 3, an instance can still be passed by hand, which is how a project without the transformer uses sql.
 
-PGlite's instance also needs PEP-076's Wave 2, instances with a bound: `PGlite.create()` gives `PGlite & {…its extensions}`, and `pglite<C extends PGlite>(): Connection<C>` covers them all. Until then such a client takes the instance by hand.
+PGlite's instance also needs PEP-076's Wave 2, instances with a bound: `PGlite.create()` gives `PGlite & {…its extensions}`, and `pglite<C extends PGlite>(): Connection<C>` covers them all. Until sql's instance is written that way, such a client takes it by hand.
 
 Each wave updates the guide, the README and the examples, and has a changeset.
 
