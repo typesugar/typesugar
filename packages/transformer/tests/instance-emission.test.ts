@@ -294,8 +294,10 @@ console.log(cloneCat.clone({ n: 1 }).n);
         "values.ts": `import { implicit, type Eq } from "typesugar";
 export function same<A>(a: A, b: A, E: Eq<A> = implicit()): boolean { return E.equals(a, b); }
 export const some = new Set([1, 2]);
+export const globs = new Set<"src/**/*.ts" | "b">(["b"]);
 `,
-        "main.js": `import { same, some } from "./values.js";
+        "main.js": `import { globs, same, some } from "./values.js";
+export const isSameGlobs = same(globs, globs);
 export const isSame = same(some, new Set([2, 1]));
 /** @type {string} */ export const wrong = same(some, some);
 `,

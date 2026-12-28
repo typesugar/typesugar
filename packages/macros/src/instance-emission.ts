@@ -139,7 +139,9 @@ function withType<T extends ts.Statement>(
   declare: (type?: ts.TypeNode) => T
 ): T {
   if (!isJavaScript(sourceFile)) return declare(type);
-  const text = typePrinter.printNode(ts.EmitHint.Unspecified, type, sourceFile);
+  const printed = typePrinter.printNode(ts.EmitHint.Unspecified, type, sourceFile);
+  // Only a string in the type can have the end of the comment in it, and says the same this way.
+  const text = printed.replaceAll("*/", "*\\/");
   const { MultiLineCommentTrivia } = ts.SyntaxKind;
   return ts.addSyntheticLeadingComment(
     declare(),
