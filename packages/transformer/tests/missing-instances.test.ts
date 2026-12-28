@@ -373,7 +373,7 @@ use({ list: [{ g: (a) => a.length }, { g: make }], get: () => ({ g: (a: string) 
     };
     const [error, ...more] = transformAll(files, ["main.ts"]).located["main.ts"];
     expect(more).toEqual([]);
-    expect(error.message).toContain("[TS9018] `make` needs `N`");
+    expect(error.message).toContain("[TS9018] `make` loses its instance `N`");
   });
   it("an attribute in JSX", () => {
     const main = `${MAKE}declare global { namespace JSX { interface IntrinsicElements { row: { size(a: string): number } } } }
