@@ -86,5 +86,5 @@ _Implemented_ / _Complete_ / _Done_ (shipped) · _Superseded_ / _Withdrawn_
 | [076](PEP-076-finding-instances.md)                     | Finding Instances, and the Types They Decide                  | Implemented (Waves 1–4)                                                      |
 | [077](PEP-077-sql-connection.md)                        | sql Runs on the Driver's Own Client                           | Implemented (Waves 1–5)                                                      |
 | [078](PEP-078-schemas-of-other-libraries.md)            | One `Schema` Typeclass for Every Validation Library           | Implemented                                                                  |
-| [079](PEP-079-graph-and-collections.md)                 | One Graph API and Collections for Any Library                 | Accepted; Waves 1 and 2 built                                                |
+| [079](PEP-079-graph-and-collections.md)                 | One Graph API and Collections for Any Library                 | Implemented (Waves 1–4)                                                      |
 | [080](PEP-080-desugared-files.md)                       | Desugared Files                                               | Accepted (D1, D2); not built                                                 |

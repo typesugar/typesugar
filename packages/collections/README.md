@@ -140,30 +140,33 @@ const points = new HashSet<Point>(eqPointNaN, summon<Hash<Point>>()); // the der
 | `Map<K, V>`                                        | `immutableMapLike()`, `immutablePersistentMapLike()` | `@typesugar/collections/immutable` |
 | `MapOf<R>`, the type of `Map({ ann: 3 })`          | `immutableMapOfLike()`                               | `@typesugar/collections/immutable` |
 | `OrderedMap<K, V>`                                 | `orderedMapLike()`, `orderedPersistentMapLike()`     | `@typesugar/collections/immutable` |
+| [Effect](https://effect.website)'s `HashSet<K>`    | `effectSetLike()`, `effectPersistentSetLike()`       | `@typesugar/effect`                |
+| `HashMap<K, V>`                                    | `effectMapLike()`, `effectPersistentMapLike()`       | `@typesugar/effect`                |
+| `Chunk<A>`                                         | `chunkSeqOf()`                                       | `@typesugar/effect`                |
 
 `immutable` is an optional peer dependency: install version 5 to use that entry.
 
 The type `MapOf<R>` says which keys the map has and the type of each one's value. `filterEntries` and `mapValues` return that same type, even when a key is gone or its value has another type. Before calling them, give the map the type `Map<K, V>`: `const scores: Map<string, number> = Map({ ann: 3 })`.
 
-An instance for another library has the methods above, and an `@impl` tag on a line of its own. This one is for Effect's `HashSet`, whatever its elements are:
+An instance for another library has the methods above, and an `@impl` tag on a line of its own. This one is for Effect's `MutableHashSet`, whatever its elements are:
 
 ```typescript
-import { HashSet } from "effect";
+import { MutableHashSet } from "effect";
 import { union, type SetLike } from "@typesugar/collections";
 
 /** @impl */
-function effectSetLike<K>(): SetLike<HashSet.HashSet<K>, K> {
+function mutableHashSetLike<K>(): SetLike<MutableHashSet.MutableHashSet<K>, K> {
   return {
-    has: HashSet.has,
-    size: HashSet.size,
-    withItems: (_s, items) => HashSet.fromIterable(items),
+    has: MutableHashSet.has,
+    size: MutableHashSet.size,
+    withItems: (_s, items) => MutableHashSet.fromIterable(items),
   };
 }
 
-union(HashSet.make(1, 2), HashSet.make(2, 3)); // holds 1, 2 and 3
+union(MutableHashSet.make(1, 2), MutableHashSet.make(2, 3)); // holds 1, 2 and 3
 ```
 
-An instance is found only for the typeclass it is declared as, so code that adds and removes elements needs a second one, for `PersistentSetLike`.
+An instance is found only for the typeclass it is declared as, so code that adds and removes elements needs a second one, for `MutableSetLike`.
 
 ---
 
