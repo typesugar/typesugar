@@ -1,8 +1,8 @@
 /**
  * Function Extension Methods
  *
- * Call these as functions: `debounce(fn, 100)`, `memoize(fn)`. `Function` is
- * not augmented, so there is no `fn.debounce(100)`.
+ * Call these as functions: `debounce(fn, 100)`, `memoize(fn)`. `fn.debounce(100)` isn't found: a value
+ * isn't matched to a function type that has type parameters.
  *
  * Inspired by:
  * - Haskell (const, flip, on, fix, curry, uncurry)
