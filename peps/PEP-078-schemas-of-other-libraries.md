@@ -3,7 +3,7 @@
 **Status:** Accepted. Waves 1 and 2 are built
 **Date:** 2026-12-27
 **Author:** Claude (with Dean Povey)
-**Related:** PEP-076 (finding instances), PEP-077 (sql) and PEP-079 (graph and collections), each in its own pull request; [PEP-073](PEP-073-generic-instances.md) (generic instances), [PEP-070](PEP-070-one-form-per-feature.md) (one form per feature), [PEP-067](PEP-067-schema-providers.md) (schema providers), [PEP-040](PEP-040-tool-schemas.md) (tool schemas)
+**Related:** PEP-076 (finding instances, in its own pull request), [PEP-077](PEP-077-sql-connection.md) (sql), [PEP-079](PEP-079-graph-and-collections.md) (graph and collections), [PEP-073](PEP-073-generic-instances.md) (generic instances), [PEP-070](PEP-070-one-form-per-feature.md) (one form per feature), [PEP-067](PEP-067-schema-providers.md) (schema providers), [PEP-040](PEP-040-tool-schemas.md) (tool schemas)
 **Diagram:** [flow](PEP-078-schemas-of-other-libraries-flow.html) (open in a browser; click a step)
 **Evidence:** [programs and output](reviews/2026-12-validation-libraries/README.md)
 
@@ -110,7 +110,11 @@ function readBody<F, A>(S: Schema<F>, schema: Kind<F, A>, body: string): A {
 readBody(zodSchema, UserZ, body);
 
 // After
-function readBody<S>(schema: S, body: string, how: Schema<S> = implicit()): Output<S> {
+function readBody<S, A = Output<S>>(
+  schema: S,
+  body: string,
+  how: Schema<S, A> = implicit()
+): NoInfer<A> {
   return parse(schema, JSON.parse(body), how);
 }
 readBody(UserZ, body);

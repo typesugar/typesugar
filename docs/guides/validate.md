@@ -209,13 +209,17 @@ Zod, Valibot, ArkType, decoders and `validate<T>()` need nothing more. For other
 
 ### In Your Own Functions
 
-A function that takes any schema needs to know how to check with it. It asks for that with a [`Schema<S>` instance](./typeclasses.md#generic-functions-implicit), which each call fills in:
+A function that takes any schema needs to know how to check with it. It asks for that with a [`Schema<S, A>` instance](./typeclasses.md#generic-functions-implicit), which each call fills in:
 
 ```typescript
 import { parse, type Output, type Schema } from "@typesugar/validate";
 import { implicit } from "typesugar";
 
-function readBody<S>(schema: S, body: string, how: Schema<S> = implicit()): Output<S> {
+function readBody<S, A = Output<S>>(
+  schema: S,
+  body: string,
+  how: Schema<S, A> = implicit()
+): NoInfer<A> {
   return parse(schema, JSON.parse(body), how);
 }
 
@@ -223,7 +227,7 @@ readBody(z.object({ x: z.number() }), body); // { x: number }
 readBody(is<User>(), body); // User
 ```
 
-`Output<S>` is the type that a schema of type `S` gives. It is `unknown` if the schema's type doesn't say.
+`A` is what the instance gives. Its default, `Output<S>`, is read from the schema's own type. Pass `how` on to `parse`, which can't find an instance for an unknown `S`. With `NoInfer`, an editor without typesugar's plugin also reports `const n: number = readBody(z.string(), body)`.
 
 ### A Library Without Standard Schema
 
