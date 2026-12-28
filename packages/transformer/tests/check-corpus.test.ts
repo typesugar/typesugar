@@ -471,8 +471,8 @@ export declare function plus(a: Num, b: Num): Num;
     );
     const r = cli(d, "build", "--check=expanded");
     expect(errorsIn(r.reported, "src/main.ts"), r.output).toEqual(["TS9228@3:44"]);
-    // Its `value` needs no import, so it is erased all the same.
-    expect(cli(d, "expand", "src/main.ts").output).toContain("four = Num(4);");
+    // `Num(4).value` needs no import, so it is erased all the same.
+    expect(cli(d, "expand", "src/main.ts").output).toContain("four = 4;");
   }, 180_000);
 
   it("reports Option's methods where no subpath of @typesugar/fp resolves", () => {

@@ -170,6 +170,7 @@ export {
 // @adt) for @typesugar/core's per-Program index (PEP-060 D2: a type's rewrite
 // is found from its declaration, not its name).
 export { ensureTypeRewriteProviders } from "./type-rewrite-providers.js";
+export { packageOf } from "./module-specifier.js";
 
 // Calls of extensions written as calls of functions, before the program that is
 // expanded is made: `p.same(q)` as `same(p, q)`, so that TypeScript infers its types.
