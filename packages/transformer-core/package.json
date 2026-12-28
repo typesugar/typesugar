@@ -1,6 +1,6 @@
 {
   "name": "@typesugar/transformer-core",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Browser-compatible transformer core for typesugar macro expansion",
   "author": "Dean Povey <dean.povey@gmail.com>",
   "repository": {

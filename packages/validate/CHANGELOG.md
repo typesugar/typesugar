@@ -1,5 +1,142 @@
 # @typesugar/validate
 
+## 0.5.0
+
+### Minor Changes
+
+- ccc9efe: **`parse(schema, data)` takes a schema of Zod, Valibot, ArkType, yup, joi, decoders or another library that implements [Standard Schema](https://standardschema.dev)**, or a type guard such as `is<User>()`. The result has the schema's type. `safeParse` gives a `ValidatedNel`, and `parseAsync` and `safeParseAsync` are for schemas that check asynchronously, as all of yup's do. A function of your own that takes any schema asks for a `Schema<S, A>`:
+
+  ```typescript
+  function readBody<S, A = Output<S>>(
+    schema: S,
+    body: string,
+    how: Schema<S, A> = implicit()
+  ): NoInfer<A> {
+    return parse(schema, JSON.parse(body), how);
+  }
+  ```
+
+  **The typeclass `Schema` takes the schema's own type**, `Schema<S, A>`, in place of a type function, `Schema<F>`. With `Schema<F>`, TypeScript couldn't work out the type of a result. These are gone:
+
+  | Gone                                                          | Write                                                                         |
+  | ------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+  | `nativeSchema.parse(isUser, x)`                               | `parse(isUser, x)`, or `assert<User>(x)`, which says what is wrong            |
+  | `nativeSchema.safeParse(isUser, x)`                           | `safeParse(isUser, x)`, or `validate<User>(x)`                                |
+  | `parseOrElse(S)(s, x, d)`, `nativeParseOrElse`                | `Validated.getOrElseStrict(safeParse(s, x), d)`                               |
+  | `parseMap(S)(s, x, f)`, `nativeParseMap`                      | `f(parse(s, x))`                                                              |
+  | `parseChain(S)(s, t, x)`                                      | `parse(t, parse(s, x))`                                                       |
+  | `parseAll(S)(s, xs)`, `nativeParseAll`                        | `xs.map((x) => parse(s, x))`                                                  |
+  | `safeParseAll(S)(s, xs)`, `nativeSafeParseAll`                | `Validated.traverseNel(xs, (x) => safeParse(s, x))`                           |
+  | `makeSchema<F>(p, sp)`, `makeNativeSchema`                    | An instance: `/** @impl */ const mine: Schema<MySchema, A> = { validate: … }` |
+  | `NativeSchema`, `ValidatorF`, `AssertF`, the `Validator` type | Nothing. A type guard is written `(x: unknown) => x is A`                     |
+
+  `Validated` is in `@typesugar/fp`. For an invalid value, `parse` throws a `ValidationFailedError`, where `nativeSchema.parse` threw an `Error`.
+
+- b7f2279: `validate<T>()` is also a [Standard Schema](https://standardschema.dev), as Zod, Valibot and ArkType schemas are. So routers and form libraries that accept one of those accept `validate<User>()`: Hono's `sValidator`, TanStack Form and others.
+
+  **The `path` of a `ValidationError` is an array of keys.** It was a string:
+
+  | Before                                  | After                                      |
+  | --------------------------------------- | ------------------------------------------ |
+  | `{ path: "$.tags[1].n", message: "…" }` | `{ path: ["tags", 1, "n"], message: "…" }` |
+  | `{ path: "$", message: "…" }`           | `{ path: [], message: "…" }`               |
+
+  Where your code prints a path, write `formatPath(error.path)`. TypeScript reports a path used as a string, except in a template string: `` `${error.path}` `` compiles and gives `tags,1,n`, so search for those. The message of a `ValidationFailedError` still has the paths as text; a key of a record is now written `$.notes.door` instead of `$.notes["door"]`.
+
+  **`validate<T>()` needs `@typesugar/validate` when it runs**, as `assert<T>()` does: its output imports `asStandard`, which makes the function a Standard Schema. If the package is in your `devDependencies`, move it to `dependencies`. `is<T>()` and `validate<T>(value)` still import nothing.
+
+  New exports: `formatPath`, `asStandard` and the type `StandardValidator`.
+
+- d1fb12a: `parse`, `safeParse` and their asynchronous forms take a TypeBox type. Import the instance for your package: `@typesugar/validate/typebox` for `typebox` from 1.3.34, or `@typesugar/validate/sinclair-typebox` for `@sinclair/typebox` 0.34.
+
+  ```typescript
+  import "@typesugar/validate/typebox";
+  import { parse } from "@typesugar/validate";
+  import Type from "typebox";
+
+  const point = parse(Type.Object({ x: Type.Number() }), data); // { x: number }
+  ```
+
+### Patch Changes
+
+- 93ecfd1: A macro used where it isn't expanded is an error, TS9236: `const now = comptime`, `parse(is<User>, data)`, `{ is }`, `const { is } = T`, a call through two namespaces (`P.T.comptime(…)`) and a template's tag through one (`` T.regex`…` ``). These compiled, and threw or did nothing when the program ran. Write the call instead, `parse(is<User>(), data)`. For another name rename the import, and to offer a macro from a file of your own write `export { is } from "@typesugar/validate"`. Macros whose function does its job at run time too, such as `pipe`, can still be passed on.
+
+  New for macro authors: `mustExpand: true` says that a macro's function throws, does nothing, or does only a part of the job when it runs. Without it nothing changes for your macro.
+
+  A decorator through a namespace works where a constant holds the namespace (`const N = T`), and `@T.derive(Eq)` also where another file passes it on, with `export * as T from "typesugar"`. They did nothing.
+
+  A function that a file exports under a macro's name (`export { parse as is } from "@typesugar/validate"`) is no longer taken for that macro.
+
+  `extend(x).m()` where `x` may be missing and has an `m` itself says to write `x?.m()`, or `m(x)` for a function `m`. It said that no extension `m` takes the value, also where one does.
+
+  A method that a type only has by a pattern of names (``{ [k: `on${string}`]: () => void }``) counts as the value's own where an extension of that name is imported and typesugar can't be sure of the value's type.
+
+- 25c9044: A `wrap`, `unwrap`, `newtypeCtor`, `packExists`, `useExists` or `unsafeRefine` call has the type of the call as you wrote it, in the type check of the expanded code and in the `.d.ts` files. Until now both had the type of what the call compiles to:
+  - `export const id = wrap<UserId>(42)` was `export declare const id = 42;` in the `.d.ts`, and `newtypeCtor<UserId>()` was `(v: any) => any`, so a package's users could pass any number, or anything at all. Rebuild a package that exports such values.
+  - `wrap<UserId>(n)` in an `@impl` instance or in a `match` was "Type 'number' is not assignable to type 'UserId'" (TS2322), in `check` and `build`.
+
+  The same goes for `validate`, `is`, `assert` and `assertType` of `@typesugar/validate`: `export const checkUser = validate<User>()` was declared as a function that returns `{ value: User } | { error: any }`, and is now one that returns a `ValidatedNel`. The package exports that type now, so a `.d.ts` can name it in a project that doesn't have `@typesugar/fp` itself (TS2883).
+
+  `wrap`, `unwrap` and `unsafeRefine` still compile to their argument, now with the parentheses it needs. Without them, `return unwrap(` with a comment on the line below returned `undefined`, and `-unsafeRefine<Port>(-1)`, `unwrap("p" in o)` at the start of a `for`, and `unwrap(class {});` didn't parse.
+
+  In CommonJS output, an exported function that a macro's call gives has the name of its variable: `export const f = Some(() => 1)` left `f` without one.
+
+- Updated dependencies [abe0381]
+- Updated dependencies [24501d1]
+- Updated dependencies [09dfd19]
+- Updated dependencies [71fb846]
+- Updated dependencies [044ed5c]
+- Updated dependencies [643ed99]
+- Updated dependencies [34976a2]
+- Updated dependencies [660dbac]
+- Updated dependencies [296e9d4]
+- Updated dependencies [1709379]
+- Updated dependencies [716f13c]
+- Updated dependencies [b6373a1]
+- Updated dependencies [3d59791]
+- Updated dependencies [0d73ec4]
+- Updated dependencies [8663db1]
+- Updated dependencies [7a99794]
+- Updated dependencies [4ecb6ed]
+- Updated dependencies [5f68c3a]
+- Updated dependencies [7038d55]
+- Updated dependencies [6e4e51d]
+- Updated dependencies [5258306]
+- Updated dependencies [3a4aa4e]
+- Updated dependencies [5648e7a]
+- Updated dependencies [396ed76]
+- Updated dependencies [58290bb]
+- Updated dependencies [51a402e]
+- Updated dependencies [ed0eab2]
+- Updated dependencies [b560516]
+- Updated dependencies [93ecfd1]
+- Updated dependencies [f203f40]
+- Updated dependencies [a823361]
+- Updated dependencies [0ec06cf]
+- Updated dependencies [480a070]
+- Updated dependencies [916080b]
+- Updated dependencies [1efecb3]
+- Updated dependencies [e5761c2]
+- Updated dependencies [c4cedd3]
+- Updated dependencies [0adc945]
+- Updated dependencies [ab0188c]
+- Updated dependencies [df37fd6]
+- Updated dependencies [94b44fd]
+- Updated dependencies [077a996]
+- Updated dependencies [d6bb5ef]
+- Updated dependencies [db1e227]
+- Updated dependencies [38e448b]
+- Updated dependencies [be44101]
+- Updated dependencies [7c321b9]
+- Updated dependencies [210ad31]
+- Updated dependencies [ab9df75]
+- Updated dependencies [d936116]
+- Updated dependencies [4660256]
+- Updated dependencies [753858b]
+  - @typesugar/core@0.6.0
+  - @typesugar/fp@0.6.0
+  - @typesugar/typeclass@0.5.0
+
 ## 0.4.0
 
 ### Minor Changes

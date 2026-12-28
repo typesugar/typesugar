@@ -1,5 +1,303 @@
 # @typesugar/std
 
+## 0.6.0
+
+### Minor Changes
+
+- 5648e7a: **Before you upgrade: stop at each release that has the warning TS9054, clear its warnings, then go on.** Some code now uses another instance than it did, or none, and only TS9054 says where. It goes in a later release. In this one:
+  1. Run `npx typesugar fix`. It adds the `/** @impl */` tag that your constants now need, and they are used where they were.
+  2. Run `npx typesugar check`. What is left needs you: two values for one type, a value from a package, or a derived field that uses a constant for the first time.
+  3. In a library, tag the constants that you export for others and don't use yourself. No warning names those. A package built with an earlier version has no tags: declare its instance in your project until its author adds them.
+
+  [TS9054](https://typesugar.org/errors/TS9054) has the details.
+
+  **A type with a `Set`, a `Map` or a `Record` in it derives `Eq` and `Clone` with nothing to declare.** An instance can be written once for every `Set<A>`, as a function with the `@impl` tag. typesugar builds the one a type needs, at any depth: for `Eq<Map<string, Set<Money>>>` it is `eqMap(eqString, eqSet(Money.Eq))`. It also works for `summon` and `= implicit()`. `@typesugar/std` has the functions for its containers, and now for `ReadonlySet`, `ReadonlyMap`, readonly arrays and pairs too, with `cloneSet`, `cloneMap` and `cloneRecord`. Where an instance inside is missing, TS9001 and TS9106 show the way to it. A tag on a function that can't be an instance is TS9012, which says why.
+
+  **Nothing is used without a tag.** A constant with only an annotation, `const eqItem: Eq<Item> = …`, is no longer an instance for `summon`, `= implicit()`, a derive, an operator, do-notation or `match`. Pass it by hand and it needs none. `@derive` and `derived<…>()` need none either. Where nothing is found, the message names the constant that lacks a tag, and `typesugar fix` adds it. With two for one type it leaves the choice to you.
+
+  `===` on a type whose only `Eq` has no tag compares references again. In a generic function, a constant that is declared there, `const E: Eq<A> = make()`, needs the tag too. A parameter doesn't.
+
+  **Which instance is used is one rule for `summon`, `= implicit()`, an instance's method and the fields of a derive:** the best match for the type, then the nearest: the file's own, one imported by name (a default import too), one that came with another import, and last the typeclass's own package. Two that are equal in both are TS9052. 0.5 took the nearest first, so an instance with a tag can lose to a better match, and TS9054 says so. TS9053 warns where an import made for something else decides.
+  - `a.equals(b)` and `extend(a).equals(b)` run the instance that `summon` gives, also a generic one (`new Set(["a"])`), or give the same error. An imported instance with an `@impl` tag, long or bare, only says that `a` has the method. In 0.5 an import with a long tag was itself called, before the file's own: TS9054 says where that changes. If no instance fits and the value has the method itself, as a `Record<string, any>` can, that is called. `/** @extension */` on the import still names what is called. On a constant with a type like `Record<string, any>` or `Map<string, any>`, 0.5 called the constant's own method before an imported instance or function for that type. Now the imported one runs, as on any other value, with TS9054. If the file imports a function `equals` for the type as well, `a.equals(b)` is the error "Ambiguous extension method". It was that with a long tag only, and is now with a bare one, with `derived<…>()` and with std's `eqArray` too. Write `equals(a, b)`.
+  - An imported instance for a union, `Name<string | number>`, no longer has its methods on a value that is only a `string`: `"a".who()` and `extend("a").who()` are TS9001, as `summon<Name<string>>()` is. Give the value the type of the union, or declare the instance. A value that is narrowed from the union keeps them.
+  - If several typeclasses have a method of one name, the best match for the type is called, then the nearest. Two that are equal in both are an error that names the calls to choose from, for `extend(x).m()` too, which took the first. So `extend(7).div(2)` is an error, and so is `extend(5).combine(3)` in a file that imports from `@typesugar/std` (with only `typesugar` imported it is 8, where it threw before): write `semigroupNumber.combine(5, 3)` and `fractionalNumber.div(7, 2)`, or import that instance by name. A `Semigroup` and a `Monoid` for one type don't clash: `p.combine(q)` runs the `Semigroup`'s, and is no longer an error where the syntax of both is active.
+  - `a.show()` above the `/** @derive(Show) */` of its type is TS9001 where the call may run first, such as in a function that is handed to another. It built, and worked if the call ran later. Move the type up.
+  - `extend(a).equals(b)` that finds two equal instances, or one that isn't there yet, is that error. It no longer calls an imported function named `equals`.
+  - With the syntax module imported, `check` took a method of an instance that the file declares for its own type for an error. It doesn't now.
+  - The companion of an interface that its module exports with `export default`, or that another module exports with `export type { Money }`, is found where it can be imported. If the type's own module exports it only as a type, `interface Money {…} export type { Money }`, a method is an error that says so, also through `export { Money } from "./money.js"`, which built and failed when the program loaded.
+  - A typeclass with two types, `Conv<A, B>`, is compared for both: one instance is a better match if it is at least as good for each type and better for one.
+  - An instance that the typeclass's package exports in a namespace, `TC.eqMoney`, is compared with its other exports. It was used only if nothing else fitted. So `eqMoney` and `alt.eqMoney` of one package are TS9052 now: import `eqMoney` by name, or declare one that is `alt.eqMoney`.
+  - An instance for a wider type serves a narrower one everywhere: `Eq<number>` serves an enum of numbers, and `Clone<number>` now does too.
+  - A derived `Clone` no longer copies a field with the instance of a type that is only similar, which could lose fields. TS9054 names the field.
+  - One fix changes what is used without a warning, because the old answer was wrong: `summon<EqBox<number>>()`, with `type EqBox<T> = Eq<Box<T>>`, finds the `Eq<Box<number>>`, not the `Eq<number>`.
+  - Where 0.5 derived an instance in place, with the warning TS9009, and one in scope fits now, that one is used without a TS9054.
+  - With a type argument that is a literal or a template type, `copy<"s">(x)`, `= implicit()` no longer takes the instance for `string` if the typeclass returns its type, as `Clone` does. That is TS9001.
+  - A second type `null`, `undefined`, `never` or `[]` needs an instance that gives it: `= implicit()` for a `Codec<User, null>` no longer takes a `Codec<User, string>`. That is TS9001, also where the `null` comes from a default (`B = null`), from where the result goes (`const x: null = codec(user)`) or from what a callback takes. `codec(user, null)` still takes it, where the type is that of an empty argument.
+  - An optional field `a?: X` uses the `Eq<X>`, and no longer an `Eq<X | undefined>`. With only the second, the derive is an error that names the `Eq<X>`: TS9106, or TS9101 where `X` is a function.
+  - A constant with only a long tag, `/** @impl Eq<string[]> */ const words = { … }`, is now used by `summon` and a derive too, not only by `= implicit()`.
+  - A project that can import only `typesugar` finds std's instances through `typesugar/instances`. Any package that re-exports typeclasses can have such an entry.
+  - An import that typesugar adds from a package goes before the file's first import of a project file, so files that import each other can call each other while they load.
+  - `eqSet` and `eqMap` are faster: about five times on three equal elements.
+  - For macro authors: `ctx.declareOnce(container, key, label, declare)` puts one declaration at the start of a block or file, which several expansions share.
+
+- 480a070: A call to a function that returns a registered `Result` type is no longer rewritten where an `Option`, `Either` or `Promise` is expected.
+  No typesugar package registered a `Result`, so this changes nothing unless a macro package of yours called `registerResultSource`. Convert the
+  value where you use it instead.
+
+  These exports are gone:
+  - `@typesugar/macros`: `registerResultSource`, `getResultSources`, `resultSourceKey`, `registerResultAlgebra`, `getResultAlgebras`,
+    `resultAlgebraKey`, and the types `ResultSource`, `ResultAlgebra` and `DeclarationRef`.
+  - `@typesugar/fp/macros`: `optionResultAlgebra` and `eitherResultAlgebra`.
+  - `@typesugar/std/macros`: `promiseResultAlgebra`.
+  - `@typesugar/transformer-core`: `tryReturnTypeDrivenSpecialize`, `specializeForResultAlgebra`, `rewriteResultCalls` and
+    `getContextualTypeForCall`.
+  - `@typesugar/core`: the type `KeptImport`, and the `imports` option of `eraseTo`.
+
+- 1efecb3: The older forms that 0.5 warned about are removed (PEP-070). Using one is the error TS9232, which names what to write:
+  - `match(value, { … })`: `match(value).case(…).then(…)`
+  - `let:` and `all:` blocks: `seq:` and `par:`
+  - a macro's decorator where it has a JSDoc tag, such as `@derive(Eq)`: `/** @derive(Eq) */`
+  - `@instance` and `@deriving`: `/** @impl … */` and `/** @derive(…) */`
+  - `@layer`, `@mock`, `@testCases`, `@laws` and `@verifyLaws`: the functions `layer`, `mock`, `testCases` and `laws`
+  - `registerExtension`, `registerExtensions` and `"use extension"`: `/** @extension */`, or nothing for the last
+  - `includeText`: `includeStr`
+  - `@contract`: `import "@typesugar/contracts/syntax"`
+
+  **Before you upgrade**, run `npx typesugar@0.5 fix --code TS9232`. It rewrites most of these. Later versions only rename,
+  turn decorators into tags and delete `"use extension"`. The TS9232 page of the docs lists each form.
+
+  `/** @service */` now needs an import from `@typesugar/effect` in its own file, and `laws`, `layer` and `testCases` need all
+  their arguments. The options `mode`, `onUndecidable` and `strict` of `VerifyOptions`, and the types `VerificationMode` and
+  `UndecidableAction`, are gone: only `@verifyLaws` read them. An instance that a library publishes with an `@instance` tag is found only by its type annotation. The diagnostic suppression rule `MacroDecorator` and the errors TS9402 and TS9403 are gone.
+
+- 38e448b: `@typesugar/std` no longer declares its functions as methods of the built-in types. With an import of `isEven`, `(4).isEven()` works as before in `typesugar check`, `build`, `run`, the bundler plugins and the editor. Without the import, it is TypeScript's error TS2339. TypeScript accepted it until now, and it threw when it ran. In a program that uses std, the error names the import to add. The editor's quick fix adds it, and so does `typesugar fix` in a file that already imports from typesugar. The editor completes such a method once its function is imported.
+
+  **With a ts-patched `tsc`**, which checks the source before typesugar runs, add the declarations to the tsconfig: `"types": ["@typesugar/std/globals"]`. Where the import is missing, the call is then an error (TS9062) that says what to import.
+
+  A project that relied on std's declaration for a method that it adds to the prototype itself now declares that method itself.
+
+### Patch Changes
+
+- 34976a2: The check of the expanded code and the declarations give what a macro computed the type its call has. They read the value,
+  whose type can be narrower than the one you see, so `check` and `build` with TypeScript 7.1, and `check --strict`, reported
+  valid code: a string key into the `Record<string, number>` that a `comptime` made, `=== true` on a `comptime` flag, a
+  property that `includeJson<Config>()` declares and the file lacks. This covers `comptime`, `cfg`, `config.when`, and each
+  macro that turns plain data into plain data, such as `includeJson`, `typeInfo` and `fieldNames`.
+
+  So a `.d.ts` now says the type that your editor shows: `export const max = comptime(() => 42)` is a `number`, no longer
+  `42`, and `includeJson("./data.json")` without a type argument is `unknown`. Ask for the narrower type where you want
+  it: `comptime(() => 42 as const)`, `includeJson<Data>("./data.json")`.
+
+  The value that `cfg` or `config.when` leaves out is checked too, with the macros in it expanded: an error in it is
+  reported, and a name used only there counts as used. Its `comptime` calls don't run.
+
+  For macro authors: `checkAsWritten` takes the arguments that an expansion leaves out: `plain` TypeScript, and `unused`
+  code, whose macros are expanded for the check. While they are, `ctx.isOnlyChecked` is true.
+
+  With TypeScript 7.1, an error that it finds while it reads `tsconfig.json`, such as `target: "ES3"` or a removed option,
+  fails `check` and `build`. It was dropped. The cache of `typesugar run` tells the project's TypeScript 7.1 from TypeScript 6,
+  and from another version of 7.1.
+
+- b6373a1: - `seq:` and `par:` pass over an instance that has the name of the bind's type but is for another type. With two libraries' `Option` in one file, each gets its own instance, also in a parallel group inside `seq:`. An instance for a type function serves each member of the type it makes, so a bind typed `None<never>` gets the one for `Option`.
+  - `@impl Functor<LookupF>` takes a type function that isn't named after its data type, such as `interface LookupF { __kind__: unknown; _: Option<this["__kind__"]> }`. It was TS9305.
+  - The help of TS9225 names `@typesugar/effect/syntax/do` for Effect's `Option` and `Either`, where it named `@typesugar/fp`. It names a module only when that has an instance for the bind's type.
+  - `par:` reports TS9225 when nothing in scope combines the binds and their type has no `map` method. It wrote calls of `.map` and `.ap` that failed when the program ran.
+  - `@do-instance-module` reads a scoped package's name, such as `@typesugar/fp`. The tag did nothing with one. It counts for the instance that it is on, and no longer for others of the same type.
+  - `pow` no longer computes a square it doesn't use, the largest number it made.
+  - An instance that `seq:` or `par:` calls by name, and that its module doesn't export, is an error. The name was left undefined, or taken from `@typesugar/fp` when the type was called `Option`, `Either`, `List` or `IO`.
+- 3d59791: Do-notation compares the type of a bind with the built-in types by declaration, not by name. A class of your own, or of a library, that is called `Array`, `Promise`, `Iterable` or `AsyncIterable` no longer gets std's instance for the built-in one, also when it extends it:
+  - In `par:`, its own `.map` and `.ap` are called. The output was `Promise.all(…)`, or read the value as an iterable, also when the class had an instance.
+  - In `seq:`, it needs an instance, as every other class does: without one it is the error TS9225. It passed when the class happened to have the methods that std's instance calls, such as `then`.
+
+  A bind whose type is an alias:
+  - An alias of a union of promises, such as `type Loaded = Promise<number> | Promise<string>`, is served by std's instance for `Promise`, and an alias of an object type, such as `type Task<A> = { run(): A }`, by your instance for a tag `TaskF`. Both were errors.
+  - An instance for the alias itself comes before one that only covers it, also a nearer one, and however the bind is written. For `a << Task.load()`, which returns `type Loading = Task<number> | Task<string>`, that is your `FlatMap<Loading>`; it was `FlatMap<Task>`.
+  - `par:` over an alias with a static-style `FlatMap` of its own no longer combines through a `ParCombine` for the one class that all its members are. With your `FlatMap` for an alias of a union of Effects, it called `Effect.all`. It now chains through your instance, one bind after the other, unless there is a `ParCombine` for the alias or for a union that covers it.
+
+  Two new diagnostics for a `ParCombine` with an `all=`:
+  - TS9234 (warning): a `par:` block doesn't use a `ParCombine` in scope that may be meant for its binds. They are usually chained instead, which keeps only the first error. It happens with one for a tag, such as `ResultF`, when the binds go by the name of an alias, and with the last case above.
+  - TS9235 (error): a bind in `par:` can hold a value that the `ParCombine` isn't for, such as a bind typed `Task<number> | Failed` with a `ParCombine<Task>`. Its `all` crashed on that value, or went on with it as if it had succeeded. Declare the instance for the whole union, or turn the value into a `Task` in the bind. A type that has every member that `Task` requires counts as one, and nothing changes for `Promise`.
+
+- 0d73ec4: More of what do-notation left without a message:
+  - TS9235 (error) is for `seq:` too: a bind that can hold a value the `FlatMap` isn't for, such as one typed `Task<number> | Failed` with a `FlatMap<Task>`, when the instance's functions get the value (`style=static`). They crashed on that value, or went on with it. It is also reported where `par:` chains through such a `FlatMap`. This can stop a program that worked: if the functions handle the other type already, name the union (`type Loading = Task<number> | Failed`) and declare the instance for it, `@impl FlatMap<Loading>` in place of `@impl FlatMap<Task>`.
+  - TS9234 (warning) is also given for a `ParCombine` for a tag that is named through a namespace import (`ParCombine<Tags.ResultF>`), and for one of your own for `Array`, `Promise`, `Iterable` or `AsyncIterable` that has no `all=`: `par:` uses its own output for those types.
+  - TS9225 names the type as TypeScript shows it. It named only the first member of a union, the object that the bind calls a method of (`api` for `api.load()`), or `__object`. For a type without a name it says to give it one.
+  - A bind that is a union of a class of your own called `Promise` or `Array` is TS9225 when it has no instance. It got std's instance for the built-in type, and the program failed when it ran.
+
+  An `@impl` tag may name its type through a namespace, for every typeclass. An instance with `@impl Eq<Shapes.Point>` and no annotation is found for that type wherever one is looked for: by `summon`, `= implicit()`, a derived instance of a type with such a field, and an operator, so `===` on two `Shapes.Point`s now calls it where the file has imported the operators of `Eq`. It was passed over, mostly for a derived one. Do-notation compares such a type too:
+  - `FlatMap<Lib.Task>` is for that `Task`, and for no other type of the name. A tag that names no type still serves only the type that it is in the namespace of, as `Option.OptionTypeLambda` does `Option`.
+  - Every instance for the bind's own type counts alike, whatever its tag calls that type: `FlatMap<Lib.Task>`, `FlatMap<Task>`, or `FlatMap<T>` with an `import { Task as T }`. The nearest is used, and two as near are an error that says they are ambiguous. One that uses the type's own name was taken first, also from another file.
+  - A generic interface is a type of its own: with `@impl FlatMap<Task.Kind>` for an `interface Kind<A>`, a bind typed `Task` is now TS9225. Write `@impl FlatMap<Task>`.
+
+- 8663db1: Do-notation whose binds hold different types passes `typesugar check` and `typesugar build`, which reported errors in correct programs:
+  - `par:` with two or more binds over a type with its own `.map` and `.ap` was TS7006, "Parameter 'b' implicitly has an 'any' type". Without `strict`, `b` was `any`, and a wrong use of it was not reported.
+  - `par:` over arrays or iterables, such as `par: { n << [1, 2]; s << ["a"]; }`, was TS2769. The output is now `as.flatMap((n) => bs.map((s) => …))`, where it was a `reduce`. Like `seq:`, it reads the array of a later bind again for each item of the ones before it, so a `yield:` that adds to that array sees what it added.
+  - In a parallel group inside `seq:`, each name had the type of all of them together, such as `string | number`.
+  - `seq:` over an `Iterable` or `AsyncIterable` gave each name the type `unknown`.
+
+  A name that an enclosing block binds is no longer taken for an outer variable of that name. In `seq: { t << load(); u << (seq: { v << t.inner; } yield: v); }`, the inner block called the instance for the type of the outer `t.inner`, when there was one. It now goes by what `t` is bound with, so `v << t` works too. Where that can't be told, the output is as it was, with a warning. Where the inner value's own type has no instance, such as a subclass of `Promise`, the block is now the error TS9225, as it already was without the outer variable: declare the value as the type that has one.
+
+  The same goes for `= implicit()`: `show(t)` in `seq: { t << users; }` took the instance for the type of an outer `t`, and `check` passed when TypeScript accepts one type for the other. It now takes the one for the type of the bound `t`, or, where that can't be told, the same as before with a warning. Where the bound value's own type has no instance, the call is the error TS9001: an `Admin` with only a `Show<User>` in scope, as for any variable of that type. Such a call gets no specialized copy where the copy would have the outer variable's type.
+
+  A `readonly T[]` is an array in `seq:` and `par:`, and gets the instance that a mutable array gets. It was TS9225 in `seq:`, and TS2339 in `par:` with two or more binds. Where a `FlatMap` or `ParCombine` for `ReadonlyArray` is in scope, readonly arrays never use the ones for `Array`, so declare both if you use both blocks. Two results of `par:` change, both to what a mutable array gives:
+  - With one bind, it called `.map` on the readonly array. It now uses your own `ParCombine<Array>`, if you have one: declare its parameters `readonly`, or the call is a type error.
+  - If you added an `ap` method to `Array`, `par:` over readonly arrays called it. It now gives the cartesian product.
+
+  Of a type with two type arguments, such as `Result<A, E>`, a bound name now has the type that the value's own `map` passes. In a function with a `Show<A>` and a `Show<E>` parameter, `= implicit()` takes `Show<A>` for it, where it took neither.
+
+  `seq:` and `par:` also call an instance that its module exports under another name (`export { box as boxFlatMap }`), as the default, or in a namespace. The output used the name it is declared under, which the file didn't have.
+
+  A second bind of `par:` is still TS7006 where its type can't be told or written: when it calls a generic function with a name that an enclosing block binds (`c << Box.of(x)`), or is itself a comprehension, inline or stored in a variable. State its type: `c << (Box.of(x) as Box<number>)`, or `c << (<Box<number>>stored)` for a name, as TypeScript can't parse `<< (stored as Box<number>)`. The error for a bind whose type isn't known suggests a form that parses.
+
+- 6e4e51d: Macros ask the type checker fewer questions. The checks of refined types only look at a file that imports, directly or through others, a name that a refined value can come from, instead of at every file that imports a typesugar package. With `checker: "project"`, `typesugar watch` keeps the answers that an edit can't change. Typesugar also parses fewer declaration files then: TypeScript's own, and a package's that can't have an instance, are no longer read for every name and type that a macro looks at.
+
+  With `checker: "project"`, typesugar starts `tsc` with four threads on a machine with more than four cores, unless you set `GOMAXPROCS`.
+
+  An unchecked way into a refined type is reported again in a file that another transformer changed before typesugar, as with two ts-patch plugins.
+
+  For macro authors, `@typesugar/core` has `declaringFiles(symbol)`: the files that declare a symbol. Reading `symbol.declarations` makes `checker: "project"` parse those files, and this doesn't. `receiverMatchesFirstParam` no longer takes a location, its fourth argument until now, and a `MacroRegistry` has a method `hasKind(kind)`.
+
+- 396ed76: `x.f(y)` is always `f(x, y)`: TypeScript is given the function call to check, for every extension that is called as a method. The types, the errors and the code are the function call's.
+  - An extension with an `= implicit()` parameter gets its instance. `point.same(other)` became `same(point, other)` without the `Eq` instance and threw at run time, though `check` and `build` had reported nothing. That includes a call after a `?.` and a method of an `@opaque` type.
+  - An extension that is a type guard or an assertion narrows: after `if (pet.isCat())`, `pet` is a `Cat` in `check`, `build` and the editor too. Only `check --strict` knew that before.
+  - The type of an extension call is known wherever its result goes. `for (const u of users.sortBy(byId)) u.name.shout()`, `users.mapAll((u) => u.name.shout())` and a call on a value that another file exports now call `shout`. They were left as written with a warning, and failed at run time.
+
+  What can need a change in a project:
+  - `typesugar check` and `build` report a wrong argument of an extension call, and a wrong use of its result (`const n: string = p.size()`). Only `check --strict` did before.
+  - `money.pick(["clone"]).clone()` calls the value's own `clone`, because the type `Pick<Money, "clone">` has one. It called an extension `clone` before.
+  - A call on a value of type `never` calls the extension, also when the value has a method of that name when it runs. It called the value's own before.
+  - `check` and `build` report an extension that is called as a method on what a comprehension gives (`list.length.plus(1)`, after `const list = seq: { ... }`), which failed at run time. Give `list` a type annotation, or call the extension as a function.
+  - In `(user = find())?.label(user.name)`, `check` and `build` report that `user` is possibly `undefined`, as `check --strict` did. Set `user` on a line of its own.
+  - `named.show().shout()`, an extension called on what a typeclass's method returns, is an error where typesugar can't tell the type of the value. It was a warning, and the call failed at run time. Call the extension as a function, or give the value a variable with a type annotation.
+  - A call of an `@extension` object that runs above the object's declaration is TypeScript's error (TS2448), and not typesugar's.
+  - A macro of your own that shows its argument with `node.getText()` gets the function call, `same(point, other)`. The new `sourceTextOf(node)` from `@typesugar/core` gives the source as written. typesugar's own macros use it.
+
+  Where TypeScript can't be given the function call, a method call that needs an instance is an error that says what to write instead: under a ts-patched `tsc` and in the `@typesugar/playground` package, on a value whose type only typesugar knows, after `extend()`, and after a `?.` in a JavaScript file.
+
+  Also fixed:
+  - An extension can be called on what a macro returns, such as `comptime(() => "a").shown()`.
+  - `super.f(x)` for an extension `f` is TypeScript's error (TS2339). It compiled, and threw at run time.
+  - An import that typesugar adds no longer takes the name of a global that the file uses. With a method `isNaN` on an `@opaque` type, `isNaN(1)` in the same file ran that method's function.
+  - The source maps of `build` and `watch` lead to the source as written in a file with labels (`seq: { ... } yield: { ... }`) or `F<A>`. What came after one on its line had the wrong column.
+
+- 93ecfd1: A macro used where it isn't expanded is an error, TS9236: `const now = comptime`, `parse(is<User>, data)`, `{ is }`, `const { is } = T`, a call through two namespaces (`P.T.comptime(…)`) and a template's tag through one (`` T.regex`…` ``). These compiled, and threw or did nothing when the program ran. Write the call instead, `parse(is<User>(), data)`. For another name rename the import, and to offer a macro from a file of your own write `export { is } from "@typesugar/validate"`. Macros whose function does its job at run time too, such as `pipe`, can still be passed on.
+
+  New for macro authors: `mustExpand: true` says that a macro's function throws, does nothing, or does only a part of the job when it runs. Without it nothing changes for your macro.
+
+  A decorator through a namespace works where a constant holds the namespace (`const N = T`), and `@T.derive(Eq)` also where another file passes it on, with `export * as T from "typesugar"`. They did nothing.
+
+  A function that a file exports under a macro's name (`export { parse as is } from "@typesugar/validate"`) is no longer taken for that macro.
+
+  `extend(x).m()` where `x` may be missing and has an `m` itself says to write `x?.m()`, or `m(x)` for a function `m`. It said that no extension `m` takes the value, also where one does.
+
+  A method that a type only has by a pattern of names (``{ [k: `on${string}`]: () => void }``) counts as the value's own where an extension of that name is imported and typesugar can't be sure of the value's type.
+
+- f34af40: Without `strictNullChecks`, `match()` and `match: switch` no longer report a missing case (TS9226) when object patterns on a field cover every variant, as in `case { op: "is", value: { text } }:`. The patterns keep their tests: for a field that is `null` at run time, `match()` throws `MatchError` and a `match: switch` takes no case.
+- 0adc945: An operator on a name that a `seq:` or `par:` block binds uses the typeclass instance for its type:
+
+  ```ts
+  const same = seq: {
+    a << findPoint(1);
+    b << findPoint(1);
+  } yield: a === b; // now `Point.Eq.equals(a, b)`
+  ```
+
+  It was JavaScript's own, without a word: `===` compared references, `<` was false, and `a + b` made a string. An outer
+  variable with the name of a bind no longer decides which instance is used.
+
+  Where the left operand's type isn't known and
+  an instance may be meant, as for a comprehension's result (`points[0] === p`) or a name that a `match` arm binds, the
+  new warning TS9238 says that the operator is JavaScript's own, and how to state the type.
+
+- 8e7c413: `@typesugar/std/globals`, the declarations for a ts-patched `tsc`, now has the methods of `Range` too: `(1).to(3).toArray()` was an error there (TS2339). With these declarations, an object literal is no longer accepted as a `Range`: make one with `to`, `until` and `step`.
+- af4d59a: 75 constant instances have an `@impl` tag, in the source and in the published `.d.ts`: std's 71 (`eqNumber`, `ordDate`, `flatMapArray` and so on) and effect's `chunkFunctor`, `chunkFoldable`, `effectOptionFunctor` and `effectOptionMonad`. They are found as before.
+
+  For 20 of them, `typesugar expand` and the editor now say that a call that passes one isn't specialized (TS9602), as they do for `eqNumber` and std's others: effect's four, and in std `boundedNumber`, `boundedBigInt`, `boundedBoolean`, `boundedString`, `enumNumber`, `enumBoolean`, `enumString`, `floatingNumber`, and the `flatMap*` and `parCombine*` instances for `Array`, `Promise`, `Iterable` and `AsyncIterable`. The code is the same.
+
+  `flatMapEffect` and `parCombineEffect` are declared for `EffectF`: `/** @impl FlatMap<EffectF> */ … : FlatMap<EffectF>`. `seq:` and `par:` over an `Effect` give the same code. This only matters to a project with a do-notation instance of its own for `Effect`:
+  - One tagged `FlatMap<Effect>` in an imported module is now used, where it was reported as ambiguous with `flatMapEffect`.
+  - One tagged `FlatMap<EffectF>` is now used if it is in the file itself, and is ambiguous if it is imported. Tag yours `FlatMap<Effect>`: the exact name wins.
+  - The same goes for `ParCombine`: tag yours `ParCombine<Effect>`.
+
+  The exported type `_EffectTag` is deprecated: an imported `const mine: FlatMap<_EffectTag>`, which lost to `flatMapEffect`, is now ambiguous with it, and `summon<FlatMap<_EffectTag>>()` is now TS9001, so write `EffectF` instead.
+
+- Updated dependencies [abe0381]
+- Updated dependencies [24501d1]
+- Updated dependencies [09dfd19]
+- Updated dependencies [71fb846]
+- Updated dependencies [044ed5c]
+- Updated dependencies [643ed99]
+- Updated dependencies [34976a2]
+- Updated dependencies [832779e]
+- Updated dependencies [660dbac]
+- Updated dependencies [296e9d4]
+- Updated dependencies [1709379]
+- Updated dependencies [43bbf0d]
+- Updated dependencies [716f13c]
+- Updated dependencies [7a99794]
+- Updated dependencies [7a99794]
+- Updated dependencies [b6373a1]
+- Updated dependencies [3d59791]
+- Updated dependencies [0d73ec4]
+- Updated dependencies [8663db1]
+- Updated dependencies [7a99794]
+- Updated dependencies [4ecb6ed]
+- Updated dependencies [5f68c3a]
+- Updated dependencies [7038d55]
+- Updated dependencies [6e4e51d]
+- Updated dependencies [5258306]
+- Updated dependencies [5648e7a]
+- Updated dependencies [60f5ab2]
+- Updated dependencies [827cc28]
+- Updated dependencies [396ed76]
+- Updated dependencies [58290bb]
+- Updated dependencies [51a402e]
+- Updated dependencies [3ec1d3f]
+- Updated dependencies [ed0eab2]
+- Updated dependencies [8017aff]
+- Updated dependencies [8dd3279]
+- Updated dependencies [b560516]
+- Updated dependencies [93ecfd1]
+- Updated dependencies [8bc6964]
+- Updated dependencies [c5d59a0]
+- Updated dependencies [f203f40]
+- Updated dependencies [a823361]
+- Updated dependencies [ba35b8b]
+- Updated dependencies [25c9044]
+- Updated dependencies [0ec06cf]
+- Updated dependencies [480a070]
+- Updated dependencies [916080b]
+- Updated dependencies [1efecb3]
+- Updated dependencies [e5761c2]
+- Updated dependencies [c4cedd3]
+- Updated dependencies [8b0ab20]
+- Updated dependencies [7a99794]
+- Updated dependencies [0adc945]
+- Updated dependencies [ab0188c]
+- Updated dependencies [df37fd6]
+- Updated dependencies [94b44fd]
+- Updated dependencies [077a996]
+- Updated dependencies [ba35b8b]
+- Updated dependencies [d6bb5ef]
+- Updated dependencies [adb476f]
+- Updated dependencies [db1e227]
+- Updated dependencies [38e448b]
+- Updated dependencies [76c64d3]
+- Updated dependencies [7a99794]
+- Updated dependencies [be44101]
+- Updated dependencies [7c321b9]
+- Updated dependencies [210ad31]
+- Updated dependencies [768654d]
+- Updated dependencies [6de3d71]
+- Updated dependencies [ab9df75]
+- Updated dependencies [d936116]
+- Updated dependencies [4660256]
+- Updated dependencies [753858b]
+  - @typesugar/core@0.6.0
+  - @typesugar/macros@0.6.0
+  - @typesugar/type-system@0.4.0
+  - @typesugar/typeclass@0.5.0
+
 ## 0.5.0
 
 ### Minor Changes

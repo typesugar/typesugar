@@ -1,5 +1,90 @@
 # @typesugar/eslint-plugin
 
+## 0.4.0
+
+### Minor Changes
+
+- 1efecb3: The older forms that 0.5 warned about are removed (PEP-070). Using one is the error TS9232, which names what to write:
+  - `match(value, { … })`: `match(value).case(…).then(…)`
+  - `let:` and `all:` blocks: `seq:` and `par:`
+  - a macro's decorator where it has a JSDoc tag, such as `@derive(Eq)`: `/** @derive(Eq) */`
+  - `@instance` and `@deriving`: `/** @impl … */` and `/** @derive(…) */`
+  - `@layer`, `@mock`, `@testCases`, `@laws` and `@verifyLaws`: the functions `layer`, `mock`, `testCases` and `laws`
+  - `registerExtension`, `registerExtensions` and `"use extension"`: `/** @extension */`, or nothing for the last
+  - `includeText`: `includeStr`
+  - `@contract`: `import "@typesugar/contracts/syntax"`
+
+  **Before you upgrade**, run `npx typesugar@0.5 fix --code TS9232`. It rewrites most of these. Later versions only rename,
+  turn decorators into tags and delete `"use extension"`. The TS9232 page of the docs lists each form.
+
+  `/** @service */` now needs an import from `@typesugar/effect` in its own file, and `laws`, `layer` and `testCases` need all
+  their arguments. The options `mode`, `onUndecidable` and `strict` of `VerifyOptions`, and the types `VerificationMode` and
+  `UndecidableAction`, are gone: only `@verifyLaws` read them. An instance that a library publishes with an `@instance` tag is found only by its type annotation. The diagnostic suppression rule `MacroDecorator` and the errors TS9402 and TS9403 are gone.
+
+### Patch Changes
+
+- Updated dependencies [abe0381]
+- Updated dependencies [24501d1]
+- Updated dependencies [09dfd19]
+- Updated dependencies [71fb846]
+- Updated dependencies [33557f9]
+- Updated dependencies [044ed5c]
+- Updated dependencies [34976a2]
+- Updated dependencies [97431a6]
+- Updated dependencies [660dbac]
+- Updated dependencies [6c9cd59]
+- Updated dependencies [296e9d4]
+- Updated dependencies [1709379]
+- Updated dependencies [43bbf0d]
+- Updated dependencies [716f13c]
+- Updated dependencies [7a99794]
+- Updated dependencies [a213a95]
+- Updated dependencies [dd963aa]
+- Updated dependencies [7a99794]
+- Updated dependencies [7038d55]
+- Updated dependencies [6e4e51d]
+- Updated dependencies [5648e7a]
+- Updated dependencies [643ed99]
+- Updated dependencies [396ed76]
+- Updated dependencies [58290bb]
+- Updated dependencies [44d10ad]
+- Updated dependencies [51a402e]
+- Updated dependencies [21a5737]
+- Updated dependencies [93ecfd1]
+- Updated dependencies [8bc6964]
+- Updated dependencies [c5d59a0]
+- Updated dependencies [f203f40]
+- Updated dependencies [a823361]
+- Updated dependencies [25c9044]
+- Updated dependencies [0ec06cf]
+- Updated dependencies [916080b]
+- Updated dependencies [1efecb3]
+- Updated dependencies [e5761c2]
+- Updated dependencies [c4cedd3]
+- Updated dependencies [8b0ab20]
+- Updated dependencies [ab0188c]
+- Updated dependencies [3e9bd73]
+- Updated dependencies [df37fd6]
+- Updated dependencies [94b44fd]
+- Updated dependencies [ca30704]
+- Updated dependencies [077a996]
+- Updated dependencies [8e7c413]
+- Updated dependencies [ba35b8b]
+- Updated dependencies [9a41cfd]
+- Updated dependencies [a99f320]
+- Updated dependencies [d6bb5ef]
+- Updated dependencies [db1e227]
+- Updated dependencies [38e448b]
+- Updated dependencies [7c321b9]
+- Updated dependencies [210ad31]
+- Updated dependencies [2af964c]
+- Updated dependencies [ab9df75]
+- Updated dependencies [d936116]
+- Updated dependencies [4660256]
+- Updated dependencies [c629d19]
+- Updated dependencies [753858b]
+  - @typesugar/transformer@0.6.0
+
 ## 0.3.0
 
 ### Minor Changes

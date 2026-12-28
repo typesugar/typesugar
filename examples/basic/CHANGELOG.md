@@ -1,5 +1,20 @@
 # typesugar-example-basic
 
+## 0.0.6
+
+### Patch Changes
+
+- Updated dependencies [1709379]
+- Updated dependencies [716f13c]
+- Updated dependencies [5648e7a]
+- Updated dependencies [827cc28]
+- Updated dependencies [58290bb]
+- Updated dependencies [a823361]
+- Updated dependencies [1efecb3]
+- Updated dependencies [c4cedd3]
+- Updated dependencies [768654d]
+  - typesugar@0.6.0
+
 ## 0.0.5
 
 ### Patch Changes
