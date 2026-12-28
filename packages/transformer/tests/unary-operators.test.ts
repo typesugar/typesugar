@@ -51,6 +51,8 @@ const values: Sum[] = [];
 ${RIGHT.map(([e], i) => `const r${i}: Sum = ${e};\nvalues.push(r${i});`).join("\n")}
 const take = (x: Sum, y: Sum): Sum => x + y;
 values.push(take(-a, -b));
+const put = (x: Sum, r: { amount: Sum }): Sum => x + r.amount;
+values.push(put(-a, { amount: -b }));
 const pick = (yes: boolean): Sum => (yes ? -a : b);
 values.push(pick(true));
 console.log(JSON.stringify([...values.map((v) => v.n), ~a + 1, -(1 + 2)]));
@@ -99,7 +101,7 @@ describe.skipIf(!hasBuild).concurrent("the built CLI", () => {
         expect(output).not.toMatch(/error|TS9706/);
         expect(failed).toBe(false);
       }
-      expect(dir.run("main.js")).toEqual([...RIGHT.map(([, n]) => n), -3, -1, 2, -3]);
+      expect(dir.run("main.js")).toEqual([...RIGHT.map(([, n]) => n), -3, -3, -1, 2, -3]);
     },
     CLI_TIMEOUT
   );
@@ -113,12 +115,35 @@ export const wrong: Named = -a;
 const both = (x: Sum, n: { length: string }): void => void [x, n];
 both(-a, -b);
 export const size: Sum = ~a;
+export const native: Sum = -a; // @ts-no-typesugar operators
 `,
       };
       const { output, failed } = await project("wrong", files).cli("check");
       expect(failed).toBe(true);
       expect(output).toMatch(/TS2322.*'Named'/);
       expect(output).toMatch(/TS2345.*'Sum'.*'\{ length: string; \}'/);
+      expect(output.match(/TS2322: Type 'number' is not assignable to type 'Sum'/g)).toHaveLength(
+        2
+      );
+    },
+    CLI_TIMEOUT
+  );
+
+  it(
+    "one that two typeclasses have is JavaScript's, with TypeScript's error too",
+    async () => {
+      const files = {
+        "main.ts": `${GUARD}${NUM}/** @typeclass */
+interface Flip<A> {
+  /** @op - */
+  flip(a: A): A;
+}
+/** @impl */ const flip: Flip<Sum> = { flip: (x) => x };
+export const both: Sum = -a;
+`,
+      };
+      const { output } = await project("ambiguous", files).cli("check");
+      expect(output).toContain("Ambiguous unary operator '-'");
       expect(output).toMatch(/TS2322: Type 'number' is not assignable to type 'Sum'/);
     },
     CLI_TIMEOUT
@@ -159,6 +184,7 @@ console.log(JSON.stringify(p === q));
     async () => {
       const files = {
         "main.ts": `${GUARD}${NUM}/** @impl */ const spare: Num<Date> = {} as Num<Date>;
+const plain = 1;
 console.log(-a);
 `,
       };
@@ -166,6 +192,7 @@ console.log(-a);
       const { output } = await project("declared", files, settings).cli("check");
       expect(output).not.toMatch(/'num'/);
       expect(output).toMatch(/TS6133: 'spare'/);
+      expect(output).toMatch(/TS6133: 'plain'/);
     },
     CLI_TIMEOUT
   );

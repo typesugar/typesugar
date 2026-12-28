@@ -317,6 +317,8 @@ operator on a primitive (`-n` for a `number`) stays plain JavaScript.
 
 The operand can be another operator's result, and the result another's operand: `-(v + w)` is
 `vecOps.negate(vecOps.add(v, w))`, and `-v + w` is `vecOps.add(vecOps.negate(v), w)`.
+Where a unary operator's result is used as a number, `const n: number = -v`, only
+`typesugar check --strict` reports it.
 
 ## Comparison with @derive
 
