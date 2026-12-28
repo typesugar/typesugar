@@ -2157,7 +2157,7 @@ export function inlineMethod(
 const opaqueMemberReads = new WeakMap<ts.Program, WeakMap<ts.Node, boolean>>();
 
 /**
- * Does a method or function body read an accessor or call a method of an `@opaque`/`@adt`
+ * Does a method or function body read an accessor or call a method of an `@opaque`
  * type (`(a) => Box(a.value * 2)`)? Those don't exist on the erased value;
  * the transformer erases the read where the method is declared, by the type
  * its receiver has there. A copy at a call site has the argument as its

@@ -1517,12 +1517,11 @@ export const TS9228: DiagnosticDescriptor = {
   severity: "error",
   category: DiagnosticCategory.MacroSyntax,
   messageTemplate:
-    "'{member}' of {kind} type '{type}' was not erased, and the value it is read from has no '{member}' at run time",
+    "'{member}' of @opaque type '{type}' was not erased, and the value it is read from has no '{member}' at run time",
   explanation: `A value of an @opaque type is its underlying value at run time: the members
 its interface declares don't exist on it. typesugar rewrites each use of one
-(b.value becomes b, o.map(f) becomes a call of the companion function). The
-same goes for the methods of an @adt type's variants. This use was left in
-the generated code, where it reads undefined or throws.
+(b.value becomes b, o.map(f) becomes a call of the companion function). This
+use was left in the generated code, where it reads undefined or throws.
 
 Reported when the expanded code is checked (typesugar check --check=expanded,
 and the checks that use it). A method call is reported by every check and build
@@ -1590,10 +1589,9 @@ export const TS9230: DiagnosticDescriptor = {
   code: 9230,
   severity: "error",
   category: DiagnosticCategory.MacroSyntax,
-  messageTemplate: "A value of {kind} type '{type}' has no '{member}' at run time, {consequence}",
+  messageTemplate: "A value of @opaque type '{type}' has no '{member}' at run time, {consequence}",
   explanation: `A value of an @opaque type is its underlying value at run time: the members
-its interface declares don't exist on it. The same goes for the methods of an
-@adt type's variants. typesugar rewrites a member where the code reads it from
+its interface declares don't exist on it. typesugar rewrites a member where the code reads it from
 the type itself (box.value becomes box). It can't where the value was given to
 another type that asks for the member, so the code there reads undefined or
 throws. TypeScript accepts the value, because the interface has the member.
@@ -1710,7 +1708,7 @@ export const TS9233: DiagnosticDescriptor = {
   category: DiagnosticCategory.MacroSyntax,
   messageTemplate: "This ?. can't be kept: {why}",
   explanation: `A ?. before a call that typesugar rewrites (an extension, a typeclass method,
-a method of an @opaque or @adt type) means what it means in JavaScript: when the
+a method of an @opaque type) means what it means in JavaScript: when the
 value is missing, nothing after the ?. runs, the arguments included, and the
 whole chain is undefined. In two forms that can't be done, and the call would
 do something else without a word:
@@ -1969,7 +1967,7 @@ Reasons:
   relying on it being propagated; the specialized copy couldn't pass it on.
 - The body, or a parameter's default, uses syntax typesugar rewrites: a labeled
   block (requires:), a macro call or decorator, an extension method, a method
-  of an @opaque or @adt type, or an operator that has an instance (p === q with
+  of an @opaque type, or an operator that has an instance (p === q with
   Eq's operators imported). It is rewritten in the function itself, not in a
   copy of it.
 - The function, or an instance's method, uses a name that isn't in scope at the

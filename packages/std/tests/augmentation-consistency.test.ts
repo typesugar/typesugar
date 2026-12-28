@@ -18,6 +18,7 @@ import * as dates from "../src/extensions/date.js";
 import * as maps from "../src/extensions/map.js";
 import * as numbers from "../src/extensions/number.js";
 import * as promises from "../src/extensions/promise.js";
+import * as ranges from "../src/extensions/range.js";
 import * as strings from "../src/extensions/string.js";
 
 const GLOBALS = path.resolve(__dirname, "../src/globals.ts");
@@ -72,7 +73,7 @@ function parseAugmentedMethods(): Map<string, Set<string>> {
 
 type Functions = Record<string, unknown>;
 
-const EXTENSIONS: Record<string, { module: Functions; ext: Functions }> = {
+const EXTENSIONS: Record<string, { module: Functions; ext?: Functions }> = {
   Number: { module: numbers, ext: numbers.NumberExt },
   String: { module: strings, ext: strings.StringExt },
   ArrayExtensions: { module: arrays, ext: arrays.ArrayExt },
@@ -80,6 +81,7 @@ const EXTENSIONS: Record<string, { module: Functions; ext: Functions }> = {
   Date: { module: dates, ext: dates.DateExt },
   Map: { module: maps, ext: maps.MapExt },
   Promise: { module: promises, ext: promises.PromiseExt },
+  TypesugarRangeMethods: { module: ranges },
 };
 
 /** Two types declare these, so the package exports one function that takes either. */
@@ -87,6 +89,10 @@ const SHARED = new Set(["last", "toInt"]);
 
 describe("global augmentation consistency", () => {
   const augmented = parseAugmentedMethods();
+
+  it("Range has every function of its module as a method", () => {
+    expect([...augmented.get("TypesugarRangeMethods")!].sort()).toEqual(Object.keys(ranges).sort());
+  });
 
   it("should parse augmentation declarations for all expected interfaces", () => {
     for (const iface of Object.keys(EXTENSIONS)) {
@@ -98,9 +104,9 @@ describe("global augmentation consistency", () => {
   for (const [iface, { module, ext }] of Object.entries(EXTENSIONS)) {
     const methods = [...augmented.get(iface)!];
 
-    it(`every ${iface} method is a function of its module and of its *Ext object`, () => {
+    it(`every ${iface} method is a function of its module, and of its *Ext object if it has one`, () => {
       expect(methods.filter((m) => typeof module[m] !== "function")).toEqual([]);
-      expect(methods.filter((m) => ext[m] !== module[m])).toEqual([]);
+      expect(methods.filter((m) => ext && ext[m] !== module[m])).toEqual([]);
     });
 
     it(`every ${iface} method is exported by the package under its own name`, () => {

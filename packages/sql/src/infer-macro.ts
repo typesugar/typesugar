@@ -48,7 +48,7 @@
 
 import * as ts from "typescript";
 import { defineExpressionMacro, type MacroContext, isSyntheticNode } from "@typesugar/core";
-import { runtimeRef } from "./derive-common.js";
+import { runtimeRef } from "./runtime-ref.js";
 import { warnAboutSql } from "./macro.js";
 import { returnsRows } from "./sql-text.js";
 

@@ -57,11 +57,15 @@
  *   typeclassName: "Show",
  *   fieldTypeclass: { module: "my-package", name: "Show" },
  *   hasFieldInstance: makePrimitiveChecker(new Set(["number", "string", ...])),
- *   deriveProduct(ctx, typeName, meta) {
- *     return `({ show(a: ${typeName}) { ... } })`;
+ *   deriveProduct(ctx, typeName, meta, { type, typeNode }) {
+ *     // { show: (a: Point) => ... }
+ *     return ctx.factory.createObjectLiteralExpression([...]);
  *   },
  * });
  * ```
+ *
+ * `writeFieldInstance` gives the instance for each field (`packages/sql/src/derive.ts` uses it).
+ * The strategies in this file return text instead; a new one returns a syntax tree.
  *
  * The strategy applies to the typeclass that package declares under that name
  * (PEP-060 item 13): `@derive(Show)` and `derived<Show<Point>>()` resolve
@@ -133,7 +137,7 @@ import {
   type OwnLookup,
   type TakesApart,
 } from "./field-instances.js";
-import { buildFound, writtenType } from "./instance-emission.js";
+import { buildFound, typeForCode, writtenType, type TypeForCode } from "./instance-emission.js";
 import { foundText, isFound, isTakenApart } from "./instance-lookup.js";
 import type { Failure, Found, Part, TakenApart } from "./instance-lookup.js";
 import { isFunctionType, isSameReference } from "./one-type.js";
@@ -209,6 +213,8 @@ function parseDerivedExpression(ctx: MacroContext, code: string): ts.Expression 
 export interface DerivationResult {
   /** The derived instance expression, or null if derivation failed */
   expression: ts.Expression | null;
+  /** The strategy gave a syntax tree: each name in it is what the file calls that value. */
+  hasFileNames?: boolean;
   /** Resolution attempts made, regardless of success/failure */
   trace: ResolutionAttempt[];
   /** The fields that have no instance, when derivation failed because of those. */
@@ -280,9 +286,9 @@ export interface GenericDerivation {
 
   /**
    * The typeclass required for each element type (≈ MirroredElemTypes), as
-   * `(module, name)`: e.g. std's `Show` for Show derivation, `Get` for Read
-   * derivation. Field instances are looked up by that declaration, never by
-   * the name alone. null if no per-element typeclass is needed.
+   * `(module, name)`: e.g. std's `Show` for Show derivation. Field instances
+   * are looked up by that declaration, never by the name alone. null if none
+   * is needed, or if the strategy looks them up itself with `writeFieldInstance`.
    */
   readonly fieldTypeclass: TypeclassKey | null;
 
@@ -363,10 +369,19 @@ export interface GenericDerivation {
    *
    * @param ctx - The macro context
    * @param typeName - The type being derived for (e.g., "User")
-   * @param meta - The Generic metadata (field names, types, etc.)
-   * @returns TypeScript code string for the instance, or null if not possible
+   * @param meta - The Generic metadata (field names, types, etc.), without the fields that hold
+   *   functions: `functionProperties` gives those
+   * @param derived - The type itself
+   * @returns The instance, as a syntax tree or as TypeScript code, or null if not possible. A name
+   *   in a tree is what the file calls the value: one from another module comes from
+   *   `ctx.ensureImport`, and a field's instance from `writeFieldInstance`
    */
-  deriveProduct(ctx: MacroContext, typeName: string, meta: GenericMeta): string | null;
+  deriveProduct(
+    ctx: MacroContext,
+    typeName: string,
+    meta: GenericMeta,
+    derived: TypeForCode
+  ): ts.Expression | string | null;
 
   /**
    * Generate code for deriving an instance for a sum type.
@@ -375,9 +390,15 @@ export interface GenericDerivation {
    * @param ctx - The macro context
    * @param typeName - The type being derived for
    * @param meta - The Generic metadata (discriminant, variants, etc.)
-   * @returns TypeScript code string for the instance, or null if not possible
+   * @param derived - The type itself
+   * @returns As for {@link deriveProduct}
    */
-  deriveSum?(ctx: MacroContext, typeName: string, meta: GenericMeta): string | null;
+  deriveSum?(
+    ctx: MacroContext,
+    typeName: string,
+    meta: GenericMeta,
+    derived: TypeForCode
+  ): ts.Expression | string | null;
 }
 
 /**
@@ -1106,8 +1127,13 @@ function deriveViaGeneric(
   // Generate the derivation code
   const before = deriveState.scopeDependence;
   const instances = new Map<string, ResolvedInstance>();
+  const derived = typeForCode(
+    ctx,
+    concreteType ?? ctx.typeChecker.getDeclaredTypeOfSymbol(typeSymbol),
+    derivedWithin()
+  );
   const code = withState(deriveState, { instanceNames: instances }, () =>
-    generateDerivationCode(strategy, ctx, typeName, meta)
+    generateDerivationCode(strategy, ctx, typeName, meta, derived)
   );
   const dependsOnScope = deriveState.scopeDependence !== before;
   if (!code) {
@@ -1119,7 +1145,8 @@ function deriveViaGeneric(
     });
     return { expression: null, trace };
   }
-  const expression = parseDerivedExpression(ctx, code);
+  const isText = typeof code === "string";
+  const expression = isText ? parseDerivedExpression(ctx, code) : code;
   const hidden = strategy.handles && hiddenSymbolKey(expression);
   if (hidden) {
     trace.push({
@@ -1137,8 +1164,8 @@ function deriveViaGeneric(
   // Scope-dependent output (field instances resolved from this file's scope,
   // possibly with an import injected into THIS pass's context) is not cached
   // at all: a cache hit in a later transform of the same file would reuse the
-  // reference without re-registering its import.
-  if (!dependsOnScope) {
+  // reference without re-registering its import. A syntax tree may hold such references too.
+  if (isText && !dependsOnScope) {
     caches.derivation.set(memKey, code);
   }
 
@@ -1148,7 +1175,7 @@ function deriveViaGeneric(
     result: "found",
   });
 
-  return { expression, trace };
+  return { expression, hasFileNames: !isText, trace };
 }
 
 /**
@@ -1253,13 +1280,14 @@ function generateDerivationCode(
   strategy: GenericDerivation,
   ctx: MacroContext,
   typeName: string,
-  meta: GenericMeta
-): string | null {
+  meta: GenericMeta,
+  derived: TypeForCode
+): ts.Expression | string | null {
   if (meta.kind === "product") {
-    return strategy.deriveProduct(ctx, typeName, meta);
+    return strategy.deriveProduct(ctx, typeName, meta, derived);
   }
   if (meta.kind !== "sum" || !strategy.deriveSum) return null;
-  return strategy.deriveSum(ctx, typeName, meta);
+  return strategy.deriveSum(ctx, typeName, meta, derived);
 }
 
 // ============================================================================
@@ -1325,8 +1353,11 @@ function dataProperties(
   return out;
 }
 
-/** The fields {@link dataProperties} leaves out because their values are functions. */
-function functionProperties(ctx: MacroContext, type: ts.Type): DataProperty[] {
+/**
+ * The fields that {@link dataProperties}, and so a `GenericMeta`, leaves out because their values
+ * are functions. A strategy handles them, or refuses the type (`rejectsFunctionFields`).
+ */
+export function functionProperties(ctx: MacroContext, type: ts.Type): DataProperty[] {
   return type
     .getProperties()
     .filter(

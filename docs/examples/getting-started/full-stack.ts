@@ -1,9 +1,9 @@
 //! Full Stack — Everything Together
-//! comptime + @adt + match + @typeclass + @opaque + pipe
+//! comptime + @derive + match + @typeclass + @opaque + pipe
 
 import "typesugar/required";
 import { comptime, staticAssert, pipe } from "typesugar";
-import { match } from "@typesugar/std";
+import { type Destructure, match } from "@typesugar/std";
 import { Some, None } from "@typesugar/fp";
 import type { Option } from "@typesugar/fp";
 
@@ -37,18 +37,17 @@ const eqableMoney: Eqable<Money> = {
   equals: (a, b) => a.cents === b.cents && a.currency === b.currency,
 };
 
-// @adt generates constructors (Paid, Pending, Failed) and type guards (isPaid, etc.)
-interface Paid { amount: Money }
-interface Pending {}
-interface Failed { reason: string }
-
-/** @adt */
-type Status = Paid | Pending | Failed;
+// Destructure generates constructors (Paid, Pending, Failed), which are patterns too
+/** @derive(Destructure) */
+type Status =
+  | { kind: "paid"; amount: Money }
+  | { kind: "pending" }
+  | { kind: "failed"; reason: string };
 
 function describe(s: Status): string {
   return match(s)
-    .case({ amount: a }).then(`Paid ${a}`)
-    .case({ reason: r }).then(`Failed: ${r}`)
+    .case(Paid(a)).then(`Paid ${a}`)
+    .case(Failed(r)).then(`Failed: ${r}`)
     .else("Awaiting payment");
 }
 

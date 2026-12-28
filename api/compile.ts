@@ -407,7 +407,7 @@ strictHost.getSourceFile = (f, ...rest) => {
 let _strictOldProgram: ts.Program | undefined;
 
 /**
- * The accessors and methods of `@opaque`/`@adt` types the expansion left in the
+ * The accessors and methods of `@opaque` types the expansion left in the
  * code (TS9228), which the check of the output doesn't see: the declared type
  * has them, the value at run time doesn't. `output` is the program of the
  * expanded text; the same declarations have to be in both programs, so the
