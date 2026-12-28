@@ -13,9 +13,9 @@ import type { SqlRow } from "./row.js";
 /**
  * A database connection, written by hand for a driver.
  *
- * @deprecated Pass the driver's own client and its instance:
- * `Transactor.fromConnection(client, pgClient)`, with `pgClient` from `@typesugar/sql/pg`.
- * For a driver without an entry here, write a `Connection` instance.
+ * @deprecated Pass the driver's own client to `Transactor.fromConnection`, and import its
+ * entry, such as `@typesugar/sql/pg`. For a driver without an entry here, write a
+ * `Connection` instance.
  */
 export interface DbConnection {
   query(sql: string, params: readonly unknown[]): Promise<SqlRow[]>;
@@ -47,7 +47,8 @@ export interface TransactorOptions {
 /**
  * A pool of {@link DbConnection}s.
  *
- * @deprecated Pass the driver's own pool and its instance: `Transactor.fromPool(pool, pgPool)`.
+ * @deprecated Pass the driver's own pool to `Transactor.fromPool`, and import its entry, such
+ * as `@typesugar/sql/pg`.
  */
 export interface DbConnectionPool {
   connect(): Promise<DbConnection>;
