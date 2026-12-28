@@ -289,6 +289,7 @@ export {
   cloneNodeDeep,
   forEachDescendant,
   pathsTo,
+  isAssignment,
   valueReportedAt,
   jsValueToExpression,
   numberToExpression,

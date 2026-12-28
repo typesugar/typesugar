@@ -11,6 +11,7 @@ import * as ts from "typescript";
 import {
   createCodePrinter,
   type DiagnosticFix,
+  isAssignment,
   isJavaScript,
   isSyntheticNode,
   type MacroContext,
@@ -32,7 +33,8 @@ type Asking = Pick<MacroContext, "program" | "typeChecker">;
 
 /** What `value` loses in its place, if it has one and TypeScript lets it go there otherwise. */
 export function hiddenInstance(ctx: Asking, value: ts.Node): LostInstance | undefined {
-  if (!canHoldInstance(value) || isSyntheticNode(value) || !isPassedOn(value)) return undefined;
+  if (!canHoldInstance(value) || isSyntheticNode(value)) return undefined;
+  if (!isPassedOn(value) || !mayHavePlace(value)) return undefined;
   if (!programHasImplicits(ctx)) return undefined;
   const { typeChecker: checker } = ctx;
   // Its place is one more question, which most values don't need: they are no functions.
@@ -265,9 +267,7 @@ function isAlone(value: ts.Expression): boolean {
     ts.isArrayLiteralExpression(parent) ||
     ts.isParenthesizedExpression(parent) ||
     ts.isJsxExpression(parent) ||
-    (ts.isBinaryExpression(parent) &&
-      parent.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-      parent.right === value)
+    (isAssignment(parent) && parent.right === value)
   );
 }
 
@@ -415,6 +415,22 @@ function holderOf(node: ts.Node): ts.Node | undefined {
     (ts.isAsExpression(parent) && ts.isConstTypeReference(parent.type)) ||
     (ts.isArrowFunction(parent) && parent.body === node && !parent.type);
   return isPart ? parent : undefined;
+}
+
+/**
+ * Can the place of `value` say a type, as far as the syntax shows? Most can't, such as that of
+ * `const n = size(links)`, and the checker needn't be asked about those.
+ */
+function mayHavePlace(value: ts.Node): boolean {
+  const { parent } = value;
+  if (ts.isVariableDeclaration(parent) || ts.isPropertyDeclaration(parent)) {
+    return !!parent.type || !!ts.getJSDocType(parent);
+  }
+  if (ts.isExpressionStatement(parent) || ts.isTemplateSpan(parent)) return false;
+  if (isAssignment(parent)) return parent.right === value;
+  if (ts.isBinaryExpression(parent) && !canGive(parent, value)) return false;
+  const holder = holderOf(value);
+  return !holder || ts.isFunctionLike(holder) || mayHavePlace(holder);
 }
 
 /** Can `value` be for a place that has a type? Not the function of a call, a name of something, or a type. */

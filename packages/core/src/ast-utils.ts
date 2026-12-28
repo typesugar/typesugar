@@ -248,6 +248,13 @@ export function forEachDescendant(root: ts.Node, fn: (node: ts.Node) => boolean 
   }
 }
 
+/** `a = b`, also `a ??= b` and the others. */
+export function isAssignment(node: ts.Node): node is ts.BinaryExpression {
+  if (!ts.isBinaryExpression(node)) return false;
+  const { kind } = node.operatorToken;
+  return kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment;
+}
+
 /**
  * The value that TypeScript's error at `node` is about, when it says that a value doesn't fit where
  * it goes. For `const f: F = make` that error is at `f`.
@@ -255,10 +262,7 @@ export function forEachDescendant(root: ts.Node, fn: (node: ts.Node) => boolean 
 export function valueReportedAt(node: ts.Node): ts.Node {
   if (ts.isReturnStatement(node)) return node.expression ?? node;
   const { parent } = node;
-  if (parent && ts.isBinaryExpression(parent)) {
-    const isAssigned = parent.operatorToken.kind === ts.SyntaxKind.EqualsToken;
-    return isAssigned && parent.left === node ? parent.right : node;
-  }
+  if (parent && isAssignment(parent)) return parent.left === node ? parent.right : node;
   const { name, initializer } = (parent ?? {}) as Partial<ts.VariableDeclaration>;
   return (name === node && initializer) || node;
 }
