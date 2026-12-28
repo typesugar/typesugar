@@ -75,12 +75,11 @@
     "@typesugar/core": "workspace:*",
     "@typesugar/graph": "workspace:*",
     "@typesugar/std": "workspace:*",
-    "@typesugar/testing": "workspace:*",
     "@typesugar/type-system": "workspace:*",
     "typescript": "workspace:@typesugar/typescript@*"
   },
   "peerDependencies": {
-    "effect": ">=3.0.0 <4.0.0"
+    "effect": ">=3.11.0 <4.0.0"
   },
   "peerDependenciesMeta": {
     "effect": {
@@ -88,8 +87,10 @@
     }
   },
   "devDependencies": {
+    "@typesugar/fp": "workspace:*",
+    "@typesugar/testing": "workspace:*",
     "effect": "^3.14.0",
-    "effect-3.0": "npm:effect@3.0.0",
+    "effect-3.11": "npm:effect@3.11.0",
     "tsup": "^8.0.0",
     "vitest": "^3.0.0"
   },
