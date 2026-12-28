@@ -106,3 +106,20 @@ it("a constant beside the type still makes the companion of its name", () => {
   const { Point } = run(code, "main.ts", { "@typesugar/std": std });
   expect(Point.Show.show()).toBe("mine");
 });
+
+it("a constant in a function is used by no call, and the tag says so", () => {
+  const files = {
+    "main.ts": `${HEAD}/** @derive(Show) */ ${POINT}export const is = ((p: Point) => {
+  /** @impl */
+  const mine: Show<Point> = { show: () => "mine" };
+  return [summon<Show<Point>>().show(p), extend(p).show(), mine.show(p)];
+})({ x: 1 });`,
+  };
+  const { code, diagnostics } = transformAll(files);
+  const { is } = run(code, "main.ts", { "@typesugar/std": std });
+  expect(is).toEqual(["Point(x = 1)", "Point(x = 1)", "mine"]);
+  expect(diagnostics["main.ts"]).toEqual([
+    "warning: @impl Show<Point>: 'mine' is declared in a function or block, where no call finds it. " +
+      "Declare it at the top level of the file, or remove the tag and pass it yourself.",
+  ]);
+});

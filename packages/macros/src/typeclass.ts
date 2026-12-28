@@ -1844,6 +1844,13 @@ export const implAttribute = defineAttributeMacro({
     const statement = ts.isVariableDeclaration(target) ? target.parent?.parent : target;
     const block = statement && ts.getOriginalNode(statement).parent;
     const isBesideTypes = !block || ts.isSourceFile(block);
+    if (block && !isBesideTypes && !ts.isModuleBlock(block)) {
+      ctx.reportWarning(
+        target,
+        `@impl ${tcName}<${typeName}>: '${varName}' is declared in a function or block, where no call ` +
+          `finds it. Declare it at the top level of the file, or remove the tag and pass it yourself.`
+      );
+    }
     if (!primitives.includes(typeName) && !hasTopLevelComma(typeName) && isBesideTypes) {
       const host = findCompanionHost(ctx.sourceFile, typeName);
       const emitted = getOrCreateCompanionSet(ctx);
