@@ -31,34 +31,30 @@ import {
 import { Some, None, type Option } from "../data/option.js";
 import { fromArray, toArray } from "../data/list.js";
 import { IO, unsafeRunIO } from "../io/io.js";
-import { Left, Right, isRight } from "../data/either.js";
-import type { Either } from "../data/either.js";
+import { Left, Right } from "../data/either.js";
 import { Valid, Invalid } from "../data/validated.js";
 
 describe("MonadError / Alternative use the real Either (#10)", () => {
   const ME = eitherMonadError<string>();
 
   it("fromEither(Right(1)) is Right(1)", () => {
-    expect(fromEither(ME as never)(Right(1)) as unknown).toEqual(Right(1));
+    expect(fromEither(ME)(Right(1))).toEqual(Right(1));
   });
 
   it("fromEither(Left(e)) is Left(e)", () => {
-    expect(fromEither(ME as never)(Left("bad")) as unknown).toEqual(Left("bad"));
+    expect(fromEither(ME)(Left("bad"))).toEqual(Left("bad"));
   });
 
   it("attempt produces the package's Either shape", () => {
-    const r = attempt(ME as never)(Left("bad") as never) as unknown as Either<
-      string,
-      Either<string, number>
-    >;
-    expect(isRight(r)).toBe(true);
-    expect((r as { right: unknown }).right).toEqual(Left("bad"));
+    expect(attempt(ME)(Left("bad"))).toEqual(Right(Left("bad")));
   });
 
   it("separate splits real Eithers", () => {
-    const { left, right } = separate({ ...arrayAlternative, flatMap: arrayMonad.flatMap } as never)(
-      [Left(1), Right("a"), Left(2)] as never
-    ) as unknown as { left: number[]; right: string[] };
+    const { left, right } = separate({ ...arrayAlternative, flatMap: arrayMonad.flatMap })([
+      Left(1),
+      Right("a"),
+      Left(2),
+    ]);
     expect(left).toEqual([1, 2]);
     expect(right).toEqual(["a"]);
   });
@@ -70,24 +66,21 @@ describe("traverseFilter returns F<B>, not nested arrays (#14)", () => {
       ...arrayTraverse,
       filterMap: <A, B>(fa: A[], f: (a: A) => B | undefined) =>
         fa.map(f).filter((b): b is B => b !== undefined),
-    } as never)(optionMonad as never);
-    const r = (tf as unknown as (fa: number[], f: (a: number) => unknown) => unknown)(
-      [1, 2, 3],
-      (x) => (x === 2 ? undefined : x)
-    );
+    })(optionMonad);
+    const r = tf([1, 2, 3], (x) => Some(x === 2 ? undefined : x));
     expect(r).toEqual([1, 3]);
   });
 });
 
 describe("mfilter keeps each element once (#15)", () => {
   it("[1,2,3] filtered by >1 is [2,3]", () => {
-    const r = mfilter(arrayMonad as never, [] as never)([1, 2, 3] as never, (x: number) => x > 1);
+    const r = mfilter(arrayMonad, [])([1, 2, 3], (x: number) => x > 1);
     expect(r).toEqual([2, 3]);
   });
 });
 
 describe("product3/4/5 return flat tuples (#16)", () => {
-  const F = optionMonad as never;
+  const F = optionMonad;
   const P = {
     product: <A, B>(fa: A | null, fb: B | null): [A, B] | null =>
       fa === null || fb === null ? null : [fa, fb],

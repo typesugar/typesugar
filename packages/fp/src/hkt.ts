@@ -18,7 +18,7 @@
  * but one parameter and vary the rightmost:
  *
  * ```typescript
- * interface EitherF<E> { _: Either<E, this["__kind__"]> }
+ * interface EitherF<E> extends TypeFunction { _: Either<E, this["__kind__"]> }
  * // Kind<EitherF<string>, number> → Either<string, number>
  * ```
  */

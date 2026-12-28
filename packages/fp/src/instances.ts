@@ -543,7 +543,7 @@ export function validatedApplicative<E>(S: Semigroup<E>): Applicative<ValidatedF
 export function traverseArray<G>(
   G: Applicative<G>
 ): <A, B>(xs: A[], f: (a: A) => Kind<G, B>) => Kind<G, B[]> {
-  return (xs, f) => arrayTraverse.traverse(G)(xs, f);
+  return arrayTraverse.traverse(G);
 }
 
 /**
