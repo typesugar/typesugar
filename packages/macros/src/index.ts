@@ -190,7 +190,15 @@ export {
   isImplicitParameter,
   lacksImplicitType,
 } from "./implicit-names.js";
-export { type FillableCall, implicitLeft, valueParameters } from "./implicit-params.js";
+export {
+  calledFunctionName,
+  type FillableCall,
+  implicitLeft,
+  valueParameters,
+  writtenArguments,
+} from "./implicit-params.js";
+export { recordAddedInstances } from "./added-instances.js";
+export { mayDeclareImplicits } from "./implicit-files.js";
 export {
   mayRunImplicit,
   programHasImplicits,
@@ -207,6 +215,14 @@ export {
   type ImplicitScope,
   type ImplicitScopeEntry,
 } from "./implicits.js";
+export {
+  argumentTexts,
+  type Deciding,
+  decidingInstances,
+  madeTypes,
+  takesDecidingInstance,
+  unknownPlaces,
+} from "./deciding-instances.js";
 
 // --- Generic programming (Product/Sum) ---
 export {

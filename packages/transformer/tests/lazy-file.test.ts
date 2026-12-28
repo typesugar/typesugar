@@ -6,7 +6,8 @@ import { fileURLToPath } from "node:url";
 import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { scanModule } from "../src/project-checker/import-scan.js";
-import { createLazyFile, isAlsoGlobal, isParsed } from "../src/project-checker/lazy-file.js";
+import { isAlsoGlobal } from "@typesugar/core";
+import { createLazyFile, isParsed } from "../src/project-checker/lazy-file.js";
 import { placeOfSymbol } from "../src/project-checker/one-place.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");

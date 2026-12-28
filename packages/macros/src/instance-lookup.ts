@@ -771,6 +771,27 @@ export function findForArguments(
   return byAll.kind === "none" ? { ...byAll, failure: failure! } : byAll;
 }
 
+/**
+ * {@link findForArguments}, where the second and later types only choose between several instances.
+ * One that fits the first type is used also if it isn't for the others: TypeScript, which has it in
+ * the call, says what is wrong.
+ */
+export function findDeciding(
+  ctx: AskingContext,
+  tc: TypeclassRef,
+  wanted: readonly WantedArgument[],
+  types: readonly ts.Type[],
+  at: ts.Node,
+  how: ForArgumentsOptions
+): ForArguments {
+  const byAll = findForArguments(ctx, tc, wanted, types, at, how);
+  if (byAll.kind !== "none" || !isOnlyMissing(byAll.failure)) return byAll;
+  const [first, ...others] = wanted;
+  const open = others.map((other): WantedArgument => ({ ...other, type: undefined }));
+  const byFirst = findForArguments(ctx, tc, [first, ...open], types, at, how);
+  return byFirst.kind === "none" ? byAll : byFirst;
+}
+
 /** {@link findInstance}, for what a derive needs too. `steps` is the way that led to `sought`. */
 export function lookUp(
   ctx: AskingContext,

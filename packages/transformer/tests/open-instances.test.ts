@@ -65,6 +65,14 @@ function resultOf(main: string, others?: Files): { out: unknown; code: string } 
 }
 const errorsOf = (main: string): string =>
   (transformErrors(transformAll(files(main)))["main.ts"] ?? []).join("\n");
+/** No instance, one that an argument doesn't go with, or what TypeScript says of the types. */
+const NO_FIT = /TS9001|TS9014|^main\.ts: .*(is not assignable to| is missing )/;
+/** TypeScript's too: it has the instance in the call, and says what is wrong with its other types. */
+function allErrorsOf(main: string): string {
+  const transformed = transformAll(files(main));
+  const own = transformErrors(transformed)["main.ts"] ?? [];
+  return [...own, ...typecheck(transformed.code)].join("\n");
+}
 
 describe("an instance for several types", () => {
   it("is found by the first, and the others agree", () => {
@@ -75,7 +83,9 @@ export const out = [summon<MapLike<Map<string, number>, string, number>>().get(m
   it("isn't one for others", () => {
     expect(errorsOf("summon<MapLike<Map<string, number>, number, number>>();")).toContain("TS9001");
     expect(errorsOf("summon<Convert<Set<string>, number[]>>();")).toContain("TS9001");
-    expect(errorsOf("export const n: number = convert(new Set([1]));")).toContain("TS9001");
+    // The only instance is used, so this one is TypeScript's to report.
+    const { code } = transformAll(files("export const n: number = convert(new Set([1]));"));
+    expect(typecheck(code).join()).toContain("Type 'number[]' is not assignable to type 'number'");
   });
   it.each(["number[]", "readonly number[]", "number[] | null", "Iterable<number>"])(
     "gives what a wider place takes: %s",
@@ -198,7 +208,7 @@ export const out: ${place} = convert(${from});`;
       ["string", "new Name(1)"],
       ["Dog", "new Gift(new Cat())"],
     ])("%s from %s", (place, from) => {
-      expect(errorsOf(main(place, from))).toBe("");
+      expect(allErrorsOf(main(place, from))).toBe("");
     });
     it.each([
       ["number", "new Dog()"],
@@ -207,7 +217,36 @@ export const out: ${place} = convert(${from});`;
       ["Map<Dog, Dog>", "new Dog()"],
       ["() => number[]", "new Set([1])"],
     ])("not %s from %s", (place, from) => {
-      expect(errorsOf(main(place, from))).toContain("TS9001");
+      expect(allErrorsOf(main(place, from))).toMatch(NO_FIT);
+    });
+    const LISTED = `/** @impl */ function elements<A>(): Convert<Set<A>, A[]> { return { convert: (s) => [...s] }; }
+/** @impl */ function later<A>(): Convert<A[], Promise<A>> { return { convert: async (a) => a[0] }; }
+`;
+    it.each([
+      ["a callback that gives nothing", "[new Set([1])].forEach((s) => convert(s));"],
+      ["a parameter that takes an object", "new WeakSet<object>().add(convert(new Set([1])));"],
+      [
+        "an async function",
+        "async function f(): Promise<number | null> { return convert([1]); } f();",
+      ],
+    ])("in %s", (_, code) => {
+      expect(allErrorsOf(LISTED + code)).toBe("");
+    });
+    it.each([
+      [
+        "an async function that gives nothing",
+        "async function f(): Promise<void> { return convert(new Set([1])); } f();",
+      ],
+      [
+        "what an async function gives",
+        "async function f(): Promise<string> { return convert([1]); } f();",
+      ],
+      [
+        "what is awaited",
+        "async function f() { const s: string = await convert([1]); return s; } f();",
+      ],
+    ])("not for %s, if it is another type", (_, code) => {
+      expect(allErrorsOf(LISTED + code)).toMatch(NO_FIT);
     });
     const SEVERAL = `
 /** @impl */ function pairs<A>(): Convert<Set<A>, Map<A, A>> { return { convert: (s) => new Map(s.entries()) }; }
@@ -282,7 +321,11 @@ function put<C, V>(c: C, v: V, P: Implicit<Put<C, V>> = implicit()): number { re
 /** @impl */ function boxes<A>(): Put<Set<A>, Box<A>> { return { put: (s, b) => s.add(b.value).size }; }
 export const out = put(new Set([1]), ${from});`;
     expect(resultOf(main("new Marked(2)")).out).toBe(2);
-    expect(errorsOf(main("new Date()"))).toContain("TS9001");
+    // TypeScript would make it a set of strings and numbers for the call.
+    expect(allErrorsOf(main(`new Marked("a")`))).toContain(
+      "`Marked<string>` where `boxes()` has `Box<A>`"
+    );
+    expect(allErrorsOf(main("new Date()"))).toMatch(NO_FIT);
   });
   it.each(["Iterable", "ArrayLike"])("takes a string for its %s", (type) => {
     const { out } = resultOf(`/** @typeclass */ interface Put<C, V> { put(c: C, v: V): number }

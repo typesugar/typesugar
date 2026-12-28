@@ -47,8 +47,9 @@ import {
   type CrossFileReads,
   isLinkedSource,
   isProjectSource,
+  declaresForOthers,
 } from "@typesugar/core";
-import { declaresForOthers, filesForAll, moduleGraphOf } from "./module-graph.js";
+import { filesForAll, moduleGraphOf } from "./module-graph.js";
 
 type EmitFile = (target?: ts.SourceFile) => ts.EmitResult;
 

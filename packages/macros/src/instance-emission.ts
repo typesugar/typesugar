@@ -21,7 +21,11 @@ import {
 } from "@typesugar/core";
 import type { InstanceType } from "./generic-instance.js";
 import { isTakenApart, nameOf, otherTypesOf, type Found, type Part } from "./instance-lookup.js";
-import { buildInstanceReference, buildInstanceReferenceAt } from "./instance-resolver.js";
+import {
+  type AskingContext,
+  buildInstanceReference,
+  buildInstanceReferenceAt,
+} from "./instance-resolver.js";
 import {
   resolveTypeclassNameAt,
   sameTypeclassRef,
@@ -251,7 +255,7 @@ function declarationsIn(ctx: MacroContext, part: Part): Set<ts.Declaration> {
  * can't: an alias that holds itself has no other form.
  */
 export function writtenType(
-  ctx: MacroContext,
+  ctx: AskingContext,
   type: ts.Type,
   at: ts.Node
 ): ts.TypeNode | undefined {

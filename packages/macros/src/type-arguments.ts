@@ -5,8 +5,9 @@
  */
 
 import * as ts from "typescript";
+import { argumentType, declaringFiles, hasRestParameter } from "@typesugar/core";
 import { isSameType, isTypeReference } from "./same-type.js";
-import { COVERS, EXACT, NEAR, type Fit } from "./type-matching.js";
+import { COVERS, EXACT, type Fit, NEAR, typesToTry } from "./type-matching.js";
 import type { TypeclassRef } from "./typeclass-identity.js";
 
 /**
@@ -46,27 +47,83 @@ export function mentions(
 }
 
 /** Is a type with one of `flags` anywhere in `type`: in a type argument, a property or a signature? */
-export function holds(
+export function holds(checker: ts.TypeChecker, type: ts.Type, flags: ts.TypeFlags): boolean {
+  return !placesOf(checker, type, (part) => (part.flags & flags) !== 0).next().done;
+}
+
+/**
+ * Where in `type` one that `test` takes is, by the numbers of the parts: `.1.0` for the `unknown` in
+ * `{ v: number; w: Box<unknown> }`. They are the same in another program, but for the order of a union.
+ * Ends with `more` where `type` has more parts than are looked at.
+ */
+export function* placesOf(
   checker: ts.TypeChecker,
   type: ts.Type,
-  flags: ts.TypeFlags,
-  seen = new Set<ts.Type>()
-): boolean {
-  if (type.flags & flags || seen.size > 100) return true;
-  if (seen.has(type) || hasNoTypeParameters(type)) return false;
-  seen.add(type);
+  test: (part: ts.Type) => boolean
+): Generator<string, void> {
+  let count = 0;
+  /** A type can hold itself, so not into one of those that it is `inside`. */
+  function* walk(one: ts.Type, place: string, inside: readonly ts.Type[]): Generator<string, void> {
+    if (test(one)) return yield place;
+    if (inside.includes(one) || hasNoTypeParameters(one)) return;
+    if (++count > 100) return yield "more";
+    const within = [...inside, one];
+    for (const [i, part] of partsOf(checker, one).entries()) {
+      yield* walk(part, `${place}.${i}`, within);
+      if (count > 100) return;
+    }
+  }
+  yield* walk(type, "", []);
+}
+
+/** The types that `type` is made of: type arguments, or the types of its members and signatures. */
+function partsOf(checker: ts.TypeChecker, type: ts.Type): readonly ts.Type[] {
+  if (type.isUnionOrIntersection()) return type.types;
+  return isTypeReference(type) ? checker.getTypeArguments(type) : typesOfMembers(checker, type);
+}
+
+function typesOfMembers(checker: ts.TypeChecker, type: ts.Type): readonly ts.Type[] {
   const signatures = type.getCallSignatures();
-  const parts = type.isUnionOrIntersection()
-    ? [...type.types]
-    : isTypeReference(type)
-      ? [...checker.getTypeArguments(type)]
-      : [
-          ...type.getProperties().map((p) => checker.getTypeOfSymbol(p)),
-          ...checker.getIndexInfosOfType(type).map((index) => index.type),
-          ...signatures.map((s) => s.getReturnType()),
-          ...signatures.flatMap((s) => s.getParameters().map((p) => checker.getTypeOfSymbol(p))),
-        ];
-  return parts.some((part) => holds(checker, part, flags, seen));
+  return [
+    ...type.getProperties().map((p) => checker.getTypeOfSymbol(p)),
+    ...checker.getIndexInfosOfType(type).map((index) => index.type),
+    ...signatures.map((s) => s.getReturnType()),
+    ...signatures.flatMap((s) => s.getParameters().map((p) => checker.getTypeOfSymbol(p))),
+  ];
+}
+
+const fullTexts = new WeakMap<ts.Type, string>();
+
+/**
+ * `type` as text, to compare it with one of another program. The name of a class or interface
+ * doesn't say what its members are, so the types of those are in it too, where the source can
+ * change them: not for one of a `.d.ts`.
+ */
+export function fullTypeText(checker: ts.TypeChecker, type: ts.Type): string {
+  let text = fullTexts.get(type);
+  if (text !== undefined) return text;
+  const named = ts.SymbolFlags.Class | ts.SymbolFlags.Interface;
+  const textOf = (one: ts.Type): string =>
+    checker.typeToString(one, undefined, ts.TypeFormatFlags.NoTruncation);
+  const texts = [textOf(type)];
+  const seen = new Set([type]);
+  const add = (parts: readonly ts.Type[]): void => parts.forEach((part) => seen.add(part));
+  // A set also gives what is added while it is gone through.
+  for (const one of seen) {
+    if (seen.size > 100) break;
+    const files = one.symbol?.flags & named ? declaringFiles(one.symbol) : undefined;
+    if (one.isUnionOrIntersection() || isTypeReference(one)) add(partsOf(checker, one));
+    if (files?.some((file) => !file.isDeclarationFile)) {
+      const members = typesOfMembers(checker, one);
+      add(members);
+      texts.push(...members.map(textOf));
+    } else if (!files && one.flags & ts.TypeFlags.Object) {
+      add(partsOf(checker, one));
+    }
+  }
+  text = texts.join("; ");
+  fullTexts.set(type, text);
+  return text;
 }
 
 /** Does `type` depend on a type parameter? No instance is declared for such a type. */
@@ -178,11 +235,15 @@ function matchMembers(
   const missing = actual === undefined ? undefined : null;
   const signatures = declared.getCallSignatures();
   signatures.forEach((d, n) => {
-    const a = actual?.getCallSignatures()[n];
+    const a = actual ? signatureLike(d, actual.getCallSignatures(), n) : undefined;
     walk(d.getReturnType(), a?.getReturnType());
     d.getParameters().forEach((p, i) => {
-      const own = a?.getParameters()[i];
-      walk(checker.getTypeOfSymbol(p), own && checker.getTypeOfSymbol(own), !taken);
+      const list =
+        isRestParameter(d, i) && a && isRestParameter(a, i) ? a.getParameters()[i] : undefined;
+      // A `(...xs: number[]) => void` takes a `number` there. A `...args: Args` has no such part.
+      const part = list ? undefined : argumentType(checker, d, i);
+      if (part) walk(part, a && argumentType(checker, a, i), !taken);
+      else walk(checker.getTypeOfSymbol(p), list && checker.getTypeOfSymbol(list), !taken);
     });
   });
   if (signatures.length > 0) return;
@@ -192,10 +253,34 @@ function matchMembers(
   }
   for (const { keyType, type } of checker.getIndexInfosOfType(declared)) {
     const own = actual && checker.getIndexInfosOfType(actual).find((i) => i.keyType === keyType);
-    // An object literal's type has no index signature, only its properties.
-    const [first] = own || !actual ? [] : actual.getProperties();
+    // An object literal's type has no index signature, only its properties. Those of any other type aren't
+    // elements: the `length` of a `{ length: number }` says nothing of the `A` of an `A[]`.
+    const isKey = ({ name }: ts.Symbol) =>
+      !(keyType.flags & ts.TypeFlags.Number) || String(Number(name)) === name;
+    const first = own ? undefined : actual?.getProperties().find(isKey);
     walk(type, own?.type ?? (first ? checker.getTypeOfSymbol(first) : missing));
   }
+}
+
+/**
+ * The one of `given` that says what a function has where `declared`, number `n` of its type, has a type
+ * parameter. None where that depends on the call: it has several, or type parameters that `declared` hasn't.
+ */
+function signatureLike(
+  declared: ts.Signature,
+  given: readonly ts.Signature[],
+  n: number
+): ts.Signature | undefined {
+  // `Show<A>` and `Show<number>`: one method, however many signatures it has.
+  if (given[n]?.declaration && given[n].declaration === declared.declaration) return given[n];
+  const typeParameters = (s: ts.Signature): number => s.getTypeParameters()?.length ?? 0;
+  const isOne = given.length === 1 && typeParameters(given[0]) === typeParameters(declared);
+  return isOne ? given[0] : undefined;
+}
+
+/** Is parameter `i` of `signature` a `...xs`? */
+export function isRestParameter(signature: ts.Signature, i: number): boolean {
+  return hasRestParameter(signature) && i === signature.getParameters().length - 1;
 }
 
 /** One place where a typeclass's members use one of its type parameters. */
@@ -283,6 +368,17 @@ export function namesOne(
   const isParam = (n: ts.Identifier): boolean =>
     params.some((own) => own?.name === n.text && checker.getSymbolAtLocation(n) === own);
   return holdsNode(node, (n) => ts.isIdentifier(n) && isParam(n));
+}
+
+/**
+ * {@link typesToTry} for the first type that a call asks for: literal arguments infer a literal type
+ * (`max(3, 7)`: `A` is `3 | 7`), which no instance is declared for. One that is written is meant.
+ */
+export function typesWanted(
+  checker: ts.TypeChecker,
+  { by, type }: WantedArgument & { readonly type: ts.Type }
+): readonly ts.Type[] {
+  return by === "written" ? [type] : typesToTry(checker, type);
 }
 
 /** A typeclass argument that a call asks for. */
