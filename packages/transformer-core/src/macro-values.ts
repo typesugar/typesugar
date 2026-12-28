@@ -167,7 +167,8 @@ export function reportMacroValues(
       stack.push(node.template);
       continue;
     }
-    const used = macroIn(node);
+    // `pipe(x, is)` became `is(x)`, which nothing expands: `is` is written as an argument.
+    const used = macroIn(node, (at) => !isOwnNode(sourceFile, at) || isCalleeOrTag(at));
     const children: ts.Node[] = [];
     ts.forEachChild(node, (child) => {
       if (child !== used) children.push(child);
@@ -219,12 +220,21 @@ function holdsNoValue(node: ts.Node): boolean {
   );
 }
 
-/** What is expanded in `node` if it is a macro's name, or is only passed on there as the macro. */
-function macroIn(node: ts.Node): ts.Identifier | ts.PropertyAccessExpression | undefined {
+/**
+ * What is expanded in `node` if it is a macro's name, or is only passed on there as the macro.
+ * `isWritten` says whether the callee or the tag of `node` is one in the source too.
+ */
+function macroIn(
+  node: ts.Node,
+  isWritten: (at: ts.Node) => boolean
+): ts.Identifier | ts.PropertyAccessExpression | undefined {
   if (ts.isCallExpression(node) || ts.isDecorator(node)) {
-    return isMacroCallee(node.expression) ? node.expression : undefined;
+    const { expression: callee } = node;
+    return isMacroCallee(callee) && isWritten(callee) ? callee : undefined;
   }
-  if (ts.isTaggedTemplateExpression(node)) return ts.isIdentifier(node.tag) ? node.tag : undefined;
+  if (ts.isTaggedTemplateExpression(node)) {
+    return ts.isIdentifier(node.tag) && isWritten(node.tag) ? node.tag : undefined;
+  }
   // `export default is`; `typeof is`, which only asks; and `void is`, which keeps the import used.
   const isHarmless =
     ts.isExportAssignment(node) || ts.isTypeOfExpression(node) || ts.isVoidExpression(node);
@@ -232,6 +242,14 @@ function macroIn(node: ts.Node): ts.Identifier | ts.PropertyAccessExpression | u
   const { expression } = node;
   const isName = ts.isIdentifier(expression) || ts.isPropertyAccessExpression(expression);
   return isName ? expression : undefined;
+}
+
+/** Is `at` what a call or a decorator names in the source, or a template's tag? */
+function isCalleeOrTag(at: ts.Node): boolean {
+  const { parent } = at;
+  return ts.isTaggedTemplateExpression(parent)
+    ? parent.tag === at
+    : (ts.isCallExpression(parent) || ts.isDecorator(parent)) && parent.expression === at;
 }
 
 /** Where `macro` is expanded, as the end of "it only works …". */
@@ -246,11 +264,7 @@ function whereItWorks(macro: Macro): string {
 }
 
 function helpFor(at: ts.Node, name: string, { kind }: Macro): string {
-  const { parent } = at;
-  const isUsed =
-    ((ts.isCallExpression(parent) || ts.isDecorator(parent)) && parent.expression === at) ||
-    (ts.isTaggedTemplateExpression(parent) && parent.tag === at);
-  if (isUsed) return `Import \`${name}\` by name, and write that name here.`;
+  if (isCalleeOrTag(at)) return `Import \`${name}\` by name, and write that name here.`;
   const here = kind === "expression" ? "Call it here, or pass on what a call gives. " : "";
   return (
     `${here}To give it another name, rename its import; to pass it on to other files, write ` +

@@ -713,17 +713,21 @@ export function reportNothingExtends(
   const hasOwn = own
     ? !isGlobalAugmentationStub(own)
     : mayHaveMethodEntry(checker, present, method);
-  if (hasOwn) {
-    if (isMaybe) {
-      const on = ts.isLeftHandSideExpression(value) ? text : `(${text})`;
-      const [args, moreArgs] = node.arguments.length > 0 ? ["…", ", …"] : ["", ""];
-      ctx.reportError(
-        at,
-        `${call}: the value has a '${method}' itself, and may be null or undefined. extend() is for ` +
-          `what a typeclass or an extension gives: write \`${on}?.${method}(${args})\` for the ` +
-          `value's own, or \`${method}(${text}${moreArgs})\` for a function '${method}'.`
-      );
-    }
+  if (hasOwn && !isMaybe) return;
+  const ownType = own && checker.getTypeOfSymbolAtLocation(own, value);
+  const isFunction =
+    !ownType ||
+    (ownType.flags & ts.TypeFlags.Any) !== 0 ||
+    checker.getNonNullableType(ownType).getCallSignatures().length > 0;
+  if (hasOwn && isFunction) {
+    const on = ts.isLeftHandSideExpression(value) ? text : `(${text})`;
+    const [args, moreArgs] = node.arguments.length > 0 ? ["…", ", …"] : ["", ""];
+    ctx.reportError(
+      at,
+      `${call}: the value has a '${method}' itself, and may be null or undefined. extend() is for ` +
+        `what a typeclass or an extension gives: write \`${on}?.${method}(${args})\` for the ` +
+        `value's own, or \`${method}(${text}${moreArgs})\` for a function '${method}'.`
+    );
     return;
   }
   const typeText = checker.typeToString(type);

@@ -36,7 +36,6 @@ function runtimeOf(module: string): string {
 const WORK_AT_RUN_TIME = [
   "@typesugar/contracts ensures",
   "@typesugar/contracts laws",
-  "@typesugar/contracts old",
   "@typesugar/contracts requires",
   "@typesugar/core config.when",
   "@typesugar/core debugOnly",
@@ -49,7 +48,6 @@ const WORK_AT_RUN_TIME = [
   "@typesugar/sql sql$",
   "@typesugar/testing assert",
   "@typesugar/testing assertSnapshot",
-  "@typesugar/testing assertType",
   "@typesugar/testing forAll",
   "@typesugar/testing testCases",
   "@typesugar/testing typeAssert",

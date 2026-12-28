@@ -112,6 +112,7 @@ interface Note { text: string; own(): string; maybe?: () => string }
 const note: Note = { text: "note", own: () => "own" };
 const untyped: any = "untyped";
 const missing = undefined as string | undefined;
+const named = undefined as { name: string } | undefined;
 const noNumber = undefined as number | undefined;
 const byName: Record<string, () => string> = { first: () => "first" };
 const noNames = undefined as Record<string, () => string> | undefined;
@@ -134,6 +135,9 @@ export const call = () => ${call};`);
       ["extend(missing).trim()", "write `missing?.trim()` for the value's own"],
       ["extend(noNames).first()", "write `noNames?.first()` for the value's own"],
       ['extend(missing ?? undefined).padStart(3, " ")', "`(missing ?? undefined)?.padStart(…)`"],
+      ["extend(missing as string | null).trim()", "`(missing as string | null)?.trim()`"],
+      // A property that can't be called is no method.
+      ["extend(named).name()", "has no method 'name'"],
       ['extend(missing).padStart(3, " ")', "or `padStart(missing, …)` for a function"],
       // An entry of the type may be a method, and `undefined` has none.
       ["extend(nothing).first()", "or `first(nothing)` for a function 'first'"],

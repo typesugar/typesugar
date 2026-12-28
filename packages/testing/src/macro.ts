@@ -837,6 +837,7 @@ function typeSpecFor(checker: ts.TypeChecker, type: ts.Type, location: ts.Node):
 export const assertTypeMacro = defineExpressionMacro({
   name: "assertType",
   module: "@typesugar/testing",
+  mustExpand: true, // the function doesn't know the type, and only asks for an object
   description:
     "Assert that a value matches a type at runtime with detailed field-level diagnostics",
 

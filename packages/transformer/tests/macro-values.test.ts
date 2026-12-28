@@ -60,6 +60,10 @@ describe("a macro used as a value is an error", () => {
     [`const N = T;\nexport const { comptime: now } = N;`, "N.comptime"],
     [`export const f = () => { const N = V; return [N.is]; };`, "N.is"],
     [`use(typeof [is]);`, "is"],
+    [`use((T).comptime(() => 1));`, "(T).comptime"],
+    ["const N = S;\nuse(N.regex`a`);", "N.regex"],
+    [`use(pipe(() => 1, comptime));`, "comptime"],
+    [`use(pipe(() => 1, T.comptime));`, "T.comptime"],
   ])("%s", (code, name) => {
     expect(reportedIn(HEAD + code)).toEqual([name]);
   });
