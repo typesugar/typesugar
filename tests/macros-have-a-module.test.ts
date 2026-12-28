@@ -77,8 +77,10 @@ describe("the macros of typesugar's packages", () => {
 
   it("say so if their function has to be expanded", async () => {
     const usable: string[] = [];
-    for (const { kind, module, name, exportName, mustExpand } of globalRegistry.getAll()) {
+    for (const macro of globalRegistry.getAll()) {
+      const { kind, module, name, exportName, mustExpand } = macro;
       if (kind === "derive" || kind === "labeled-block" || kind === "type" || mustExpand) continue;
+      if (kind === "attribute" && macro.form === "retired") continue; // works nowhere
       let exported: any = await import(runtimeOf(module));
       for (const part of (exportName ?? name).split(".")) exported = exported?.[part];
       // One that is only a tag, as `@codec`, has no function.

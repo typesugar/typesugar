@@ -7,6 +7,7 @@ import * as ts from "typescript";
 import { isSyntheticNode } from "./ast-utils.js";
 import { filesOfImport, importSteps } from "./import-steps.js";
 import { packageNameOfFile, packageOfSpecifier } from "./package-identity.js";
+import { aliased } from "./portable-type-node.js";
 import { globalRegistry } from "./registry.js";
 import type { DeriveMacro, MacroDefinition, MacroKind } from "./types.js";
 
@@ -117,8 +118,7 @@ function namespaceOf(
   symbol: ts.Symbol,
   at: ts.Node
 ): ts.Symbol | undefined {
-  const isAlias = (symbol.flags & ts.SymbolFlags.Alias) !== 0;
-  const meant = isAlias ? checker.getAliasedSymbol(symbol) : symbol;
+  const meant = aliased(checker, symbol);
   const isVariable = (meant.flags & ts.SymbolFlags.Variable) !== 0;
   const module = isVariable ? checker.getTypeOfSymbolAtLocation(meant, at).symbol : meant;
   return module && module.flags & ts.SymbolFlags.ValueModule ? module : undefined;
@@ -200,8 +200,8 @@ export function deriveMacroAt(
   return macro;
 }
 
-/** Any export of typesugar's packages may be a macro, registered or not. */
-function isTypesugarModule(module: string): boolean {
+/** Is `module` one of typesugar's packages, or a subpath of one? */
+export function isTypesugarModule(module: string): boolean {
   const packageName = packageOfSpecifier(module);
   return packageName === "typesugar" || packageName.startsWith("@typesugar/");
 }

@@ -1553,7 +1553,11 @@ class MacroTransformer {
       reportLabelImportProblems(this.ctx);
       reportRetiredDirective(this.ctx);
       reportRetiredImports(this.ctx);
-      reportMacroValues(this.ctx, cleanedStatements);
+      reportMacroValues(
+        this.ctx,
+        (at, name, kind) => this.resolveMacroFromSymbol(at, name, kind),
+        cleanedStatements
+      );
       reportUnfilledLabelValues(this.ctx, cleanedStatements, this.failedLabelValues);
       this.reportUnresolvedSyntaxMarkers();
     }

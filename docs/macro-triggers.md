@@ -47,7 +47,7 @@ comptime(() => 1 + 2);
 
 The namespace form is for expression macros called as `M.name(...)`, and for decorators (`@M.invariant(...)`). A tagged template (`` M.regex`a+` ``) or a namespace inside a namespace (`P.M.comptime(...)`) isn't expanded, so import those by name. Nor is `C.config.when(...)` after `import * as C from "@typesugar/core"`: it then makes its choice at run time, so import `config` by name.
 
-A macro isn't a value: `const now = comptime` and `parse(is<User>, data)` hold a function that only throws, and are errors ([TS9236](./errors/TS9236.md)). To give a macro another name, or to offer it from a file of your own, rename its import or write `export { comptime } from "typesugar"`. A macro whose function does its job at run time too, such as `pipe`, can be passed on.
+Most macros can't be used as a value: `const now = comptime` and `parse(is<User>, data)` hold a function that only throws, and are errors ([TS9236](./errors/TS9236.md)). To give a macro another name, or to offer it from a file of your own, rename its import or write `export { comptime } from "typesugar"`. A macro whose function does its job at run time too, such as `pipe`, can be passed on.
 
 A file of your own that re-exports macros still runs: `import { comptime } from "./prelude"` becomes `import "./prelude"` once every use has expanded.
 

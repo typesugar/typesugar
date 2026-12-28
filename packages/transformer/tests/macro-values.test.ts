@@ -10,13 +10,13 @@ import "@typesugar/strings/macros";
 import "@typesugar/validate/macros";
 import { run, transformAll, transformErrors } from "./external-types-harness.js";
 
-/** The names that are reported in `main.ts`, each as it is written there. */
+/** The names that are reported in `main.ts`, as the messages give them. */
 function reportedIn(main: string, files: Record<string, string> = {}): string[] {
   const t = transformAll({ "main.ts": main, ...files });
-  return t.located["main.ts"].map(({ severity, message, text }) => {
+  return t.located["main.ts"].map(({ severity, message }) => {
     expect(severity).toBe("error");
-    expect(message).toMatch(/isn't expanded here: it only works/);
-    return text;
+    expect(message).toMatch(/'.*' isn't expanded here: it only works/);
+    return message.split("'")[1];
   });
 }
 
@@ -35,8 +35,8 @@ describe("a macro used as a value is an error", () => {
     [`let now; now = comptime;`, "comptime"],
     [`export const now = T.comptime;`, "T.comptime"],
     [`import now = T.comptime;\nuse(now);`, "now"],
-    [`export const { comptime: now } = T;`, "comptime"],
-    [`export const { is: isA } = V;`, "is"],
+    [`export const { comptime: now } = T;`, "T.comptime"],
+    [`export const { is: isA } = V;`, "V.is"],
     [`export const all = { is };`, "is"],
     [`export const all = { now: comptime };`, "comptime"],
     [`export const all = [is];`, "is"],
@@ -55,6 +55,11 @@ describe("a macro used as a value is an error", () => {
     [`class A { is = is }\nuse(A);`, "is"],
     [`export const s = (is)<string>()("a");`, "is"],
     ["export const s = S.raw`a`;", "S.raw"],
+    [`const N = T;\nuse(N.comptime);`, "N.comptime"],
+    [`const N = T;\nuse(N.derive);`, "N.derive"],
+    [`const N = T;\nexport const { comptime: now } = N;`, "N.comptime"],
+    [`export const f = () => { const N = V; return [N.is]; };`, "N.is"],
+    [`use(typeof [is]);`, "is"],
   ])("%s", (code, name) => {
     expect(reportedIn(HEAD + code)).toEqual([name]);
   });
@@ -70,14 +75,53 @@ export const all = [isA, T.comptime, isA<string>(), N.T.comptime(() => 1)];
     expect(reportedIn(main, files)).toEqual(["isA", "T.comptime", "N.T.comptime"]);
   });
 
-  it("says what to write instead", () => {
+  const onlyWorks = (where: string) => `it only works ${where}`;
+  const callIt =
+    "Call it here, or pass on what a call gives. To give it another name, rename its import";
+
+  it.each([
+    ["a call's macro", `use(comptime);`, onlyWorks("where it is called"), callIt],
+    [
+      "a tag's",
+      `import { regex } from "@typesugar/strings";\nuse(regex);`,
+      onlyWorks("as the tag of a template"),
+      "To give it another name, rename its import",
+    ],
+    ["a decorator's", `use(invariant);`, onlyWorks("as a decorator\n"), "rename its import"],
+    ["a JSDoc tag's", `use(tailrec);`, onlyWorks("as a JSDoc tag\n"), "rename its import"],
+    [
+      "one that is either",
+      `use(derive);`,
+      onlyWorks("as a decorator or a JSDoc tag\n"),
+      "`export { derive }`",
+    ],
+    [
+      "a call through two namespaces",
+      `import * as P from "./names";\nP.T.comptime(() => 1);`,
+      onlyWorks("where it is called, by its own name or as a member of one namespace"),
+      "Import `comptime` by name, and write that name here.",
+    ],
+    [
+      "a tag through a namespace",
+      "use(S.regex`a`);",
+      onlyWorks("as the tag of a template, by its own name"),
+      "Import `regex` by name, and write that name here.",
+    ],
+  ])("says where it works and what to write: %s", (_what, code, where, help) => {
     const t = transformAll({
-      "main.ts": `import { comptime, tailrec } from "typesugar";\nexport const all = [comptime, tailrec];\n`,
+      "main.ts": HEAD + code,
+      "names.ts": `export * as T from "typesugar";\n`,
     });
-    expect(t.diagnostics["main.ts"]).toEqual([
-      expect.stringContaining("'comptime' isn't expanded here: it only works where it is called"),
-      expect.stringContaining("it only works as a decorator or a JSDoc tag"),
-    ]);
+    const said = t.located["main.ts"];
+    expect(said).toHaveLength(1);
+    expect(`${said[0].message}\n`).toContain(where);
+    expect(said[0].help).toContain(help);
+  });
+
+  it("at the end of a long chain", () => {
+    const sum = Array.from({ length: 20_000 }, (_, i) => `n${i % 7}`).join(" + ");
+    const names = Array.from({ length: 7 }, (_, i) => `declare const n${i}: string;`).join("\n");
+    expect(reportedIn(`${HEAD}${names}\nuse(${sum} + is, comptime(() => 1));`)).toEqual(["is"]);
   });
 });
 
@@ -93,6 +137,7 @@ describe("is no use as a value", () => {
       "an export",
       `export { is, comptime as now };\nexport { tailrec } from "typesugar";\nexport * from "typesugar";`,
     ],
+    ["void", `void is;\nvoid T.comptime;`],
     ["the default export", `export default is;`],
     ["an import with another name", `import now = T.comptime;\nexport const n = now(() => 1);`],
     ["a namespace", `export const all = { T };\nexport const N = T;`],

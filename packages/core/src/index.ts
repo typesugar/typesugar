@@ -332,6 +332,7 @@ export {
   decoratorCallee,
   decoratorMacro,
   isDeriveName,
+  isTypesugarModule,
   isMacroCallee,
   macroCalleeName,
   typesugarDecoratorName,

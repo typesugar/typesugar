@@ -346,8 +346,11 @@ export interface MacroDefinitionBase {
    * Then only a use that expands is right, and one as a value (`const f = myMacro`, `run(myMacro)`)
    * is an error, TS9236. Leave it out for a function that does the macro's job at run time too.
    *
-   * Where one export is both an expression and an attribute macro, each has to say it. A member of
-   * an exported object (`config.when`) is not looked at.
+   * Only expression, tagged-template and attribute macros are looked at. Where one export is both an
+   * expression and an attribute macro, each has to say it.
+   *
+   * The macros that need it say so, and not the few that work when they run: a macro package that is
+   * published already must not start to give errors because it lacks a new flag.
    */
   mustExpand?: boolean;
 

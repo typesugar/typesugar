@@ -708,22 +708,25 @@ export function reportNothingExtends(
     );
     return;
   }
-  // That something else is no function is an error of TypeScript's. A `declare global` stub is only
-  // there for the types, and `null` and `undefined`, which `mayHaveMethodEntry` leaves out, have nothing.
+  // A property that is no function is an error of TypeScript's, and a `declare global` stub is only
+  // there for the types. `null` and `undefined` have no methods, so the rest of the type is asked.
   const present = checker.getNonNullableType(type);
   const isMaybe = present !== type;
-  const ownOf = (t: ts.Type): boolean => {
-    const own = t.getProperty(method);
-    return own ? !isGlobalAugmentationStub(own) : mayHaveMethodEntry(checker, t, method);
-  };
-  if (!isMaybe && ownOf(type)) return;
-  if (ownOf(present)) {
-    ctx.reportError(
-      at,
-      `${call}: the value has a '${method}' itself, and may be null or undefined. extend() is for what ` +
-        `a typeclass or an extension gives: write \`${text}?.${method}()\` for the value's own, or ` +
-        `\`${method}(${text})\` for a function '${method}'.`
-    );
+  const own = present.getProperty(method);
+  const hasOwn = own
+    ? !isGlobalAugmentationStub(own)
+    : mayHaveMethodEntry(checker, present, method);
+  if (hasOwn) {
+    if (isMaybe) {
+      const on = ts.isLeftHandSideExpression(value) ? text : `(${text})`;
+      const [args, moreArgs] = node.arguments.length > 0 ? ["…", ", …"] : ["", ""];
+      ctx.reportError(
+        at,
+        `${call}: the value has a '${method}' itself, and may be null or undefined. extend() is for ` +
+          `what a typeclass or an extension gives: write \`${on}?.${method}(${args})\` for the ` +
+          `value's own, or \`${method}(${text}${moreArgs})\` for a function '${method}'.`
+      );
+    }
     return;
   }
   const typeText = checker.typeToString(type);

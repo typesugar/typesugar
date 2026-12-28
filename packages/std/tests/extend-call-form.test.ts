@@ -133,6 +133,8 @@ export const call = () => ${call};`);
       ["extend(noNumber).label()", "check the value first"],
       ["extend(missing).trim()", "write `missing?.trim()` for the value's own"],
       ["extend(noNames).first()", "write `noNames?.first()` for the value's own"],
+      ['extend(missing ?? undefined).padStart(3, " ")', "`(missing ?? undefined)?.padStart(…)`"],
+      ['extend(missing).padStart(3, " ")', "or `padStart(missing, …)` for a function"],
       // An entry of the type may be a method, and `undefined` has none.
       ["extend(nothing).first()", "or `first(nothing)` for a function 'first'"],
       ["extend(new Date()).stub()", "'Date' has no method 'stub'"],
