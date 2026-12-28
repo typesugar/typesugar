@@ -19,7 +19,8 @@ import {
   topoSort,
   transitiveClosure,
   type Graph,
-} from "../index.js";
+} from "./on-graph.js";
+import type { GraphEdge } from "../types.js";
 
 const GRAPHS = 400;
 const NAMES = ["a", "b", "c", "d", "e", "f"];
@@ -169,8 +170,11 @@ function check(g: Graph): void {
     );
     const closure = transitiveClosure(g).edges.map((e) => [e.from, e.to].sort().join(""));
     expect(closure.sort()).toEqual(pairs.sort());
-    // A forest has exactly nodes - components edges.
-    expect(hasCycles(g)).toBe(g.edges.length > ids.length - components.length);
+    // An edge is on a cycle if its ends are still connected without it.
+    const onCycle = (e: GraphEdge, i: number) =>
+      distances(ids, stepsOf({ ...g, edges: g.edges.filter((_, j) => j !== i) }))(e.from, e.to) <
+      Infinity;
+    expect(hasCycles(g)).toBe(g.edges.some(onCycle));
     return;
   }
 

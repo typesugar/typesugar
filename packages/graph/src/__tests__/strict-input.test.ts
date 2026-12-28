@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { eqString, hashString, ordNumber } from "@typesugar/std";
 import {
+  generic,
   addEdge,
   createDigraph,
   createGraph,
@@ -8,12 +9,9 @@ import {
   detectCycles,
   digraph,
   dijkstra,
-  dijkstraWith,
-  dijkstraWithG,
   graph,
   hasCycles,
   neighbors,
-  numberMonoid,
   parseDigraph,
   parseStateMachine,
   removeEdge,
@@ -21,7 +19,7 @@ import {
   verify,
   weightedGraphLike,
   type Graph,
-} from "../index.js";
+} from "./on-graph.js";
 
 function weighted(edges: [string, string, number][]): Graph {
   return edges.reduce(
@@ -29,12 +27,6 @@ function weighted(edges: [string, string, number][]): Graph {
     createDigraph([], [])
   );
 }
-
-const sums = {
-  monoid: numberMonoid,
-  ord: ordNumber,
-  getWeight: (e: { weight?: number }) => e.weight ?? 1,
-};
 
 describe("weights Dijkstra's algorithm can't use", () => {
   it("throws on a negative cycle before the target", () => {
@@ -45,7 +37,6 @@ describe("weights Dijkstra's algorithm can't use", () => {
       ["b", "t", 10],
     ]);
     expect(() => dijkstra(g, "s", "t")).toThrow(/b -> a has weight -5/);
-    expect(() => dijkstraWith(g, "s", "t", sums)).toThrow(/never lower a path's cost/);
   });
 
   it("throws on a negative edge beyond the target", () => {
@@ -66,7 +57,6 @@ describe("weights Dijkstra's algorithm can't use", () => {
       ["c", "t", 1],
     ]);
     expect(() => dijkstra(g, "s", "t")).toThrow(/b -> a has weight -10/);
-    expect(() => dijkstraWith(g, "s", "t", sums)).toThrow(/never lower a path's cost/);
   });
 
   it("throws on NaN, naming the edge", () => {
@@ -82,9 +72,29 @@ describe("weights Dijkstra's algorithm can't use", () => {
     const product = { empty: () => 1, combine: (a: number, b: number) => a * b };
     const higherFirst = { ...ordNumber, lessThan: ordNumber.greaterThan };
     const best = (g: Graph) =>
-      dijkstraWithG(g, "s", "t", weightedGraphLike, eqString, hashString, product, higherFirst);
+      generic.dijkstra(
+        g,
+        "s",
+        "t",
+        weightedGraphLike(),
+        eqString,
+        hashString,
+        product,
+        higherFirst
+      );
     expect(best(reliability)?.path).toEqual(["s", "a", "t"]);
     expect(() => best(weighted([["s", "t", 1.5]]))).toThrow(RangeError);
+  });
+
+  it("throws on a cost that is lower only when it is added to another", () => {
+    const clock = { empty: () => 0, combine: (a: number, b: number) => (a + b) % 10 };
+    const g = weighted([
+      ["s", "a", 7],
+      ["a", "t", 5],
+    ]);
+    expect(() =>
+      generic.dijkstra(g, "s", "t", weightedGraphLike(), eqString, hashString, clock, ordNumber)
+    ).toThrow(RangeError);
   });
 });
 
