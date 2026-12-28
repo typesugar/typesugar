@@ -19,8 +19,13 @@ import {
   type FixEdit,
   type ImportName,
 } from "./diagnostic-data.js";
+import { rewrittenArgumentCount, takesExtensionCall } from "./extension-receiver.js";
 import { getSuggestionsForSymbol } from "./import-suggestions.js";
-import { packageNameOfSourceFile, resolveModuleFileName } from "./typeclass-ref.js";
+import {
+  packageNameOfSourceFile,
+  resolveModuleFileName,
+  resolveModuleInProgram,
+} from "./typeclass-ref.js";
 
 const UMBRELLA = "typesugar";
 
@@ -211,7 +216,7 @@ function namesSomethingElse(program: ts.Program, name: string): boolean {
  * uses, exports the name ({@link otherModulesExporting}), something else is
  * imported under it, several packages export it, or the index doesn't have it. Safe when, besides, the
  * file already uses typesugar. The other modules' fixes follow, for a person
- * to choose.
+ * to choose. A single name whose `module` is known has the one fix.
  */
 export function addImportFixes(
   program: ts.Program,
@@ -226,10 +231,10 @@ export function addImportFixes(
     others.some((o) => o.length > 0) || names.some((n) => namesSomethingElse(program, n.name));
   const byModule = new Map<string, ImportName[]>();
   for (const n of names) {
-    const [module, ...rest] = modulesExporting(program, from, n.name);
+    const [module, ...rest] = n.module ? [n.module] : modulesExporting(program, from, n.name);
     if (!module) return [];
     // A name the index doesn't know may be any word.
-    if (indexedModules(n.name).length === 0) ambiguous = true;
+    if (!n.module && indexedModules(n.name).length === 0) ambiguous = true;
     // Two packages with a name of their own, neither in use here yet.
     if (rest.length > 0 && module !== UMBRELLA && !imports(sourceFile, module)) ambiguous = true;
     const list = byModule.get(module);
@@ -252,8 +257,54 @@ export function addImportFixes(
     safe: !ambiguous && usesTypesugar(sourceFile),
     edits,
   };
-  return names.length === 1 ? [fix, ...importsFrom(sourceFile, names[0], others[0])] : [fix];
+  if (names.length > 1 || names[0].module) return [fix];
+  return [fix, ...importsFrom(sourceFile, names[0], others[0])];
 }
+
+/**
+ * The signature of `module`'s function that the call of `method` would have, if the file imported it.
+ * None if it would stay a method call, or if the program doesn't have the module to tell.
+ */
+export function extensionIfImported(
+  program: ts.Program,
+  method: ts.PropertyAccessExpression | ts.ElementAccessExpression,
+  module: string
+): ts.Signature | undefined {
+  // The rewrite takes `x.f()` only, not `x["f"]()`, `(x.f)()` or `super.f()`.
+  if (!ts.isPropertyAccessExpression(method)) return undefined;
+  const { parent: call, expression: receiver, name } = method;
+  if (!ts.isCallExpression(call) || call.expression !== method) return undefined;
+  if (receiver.kind === ts.SyntaxKind.SuperKeyword) return undefined;
+  const checker = program.getTypeChecker();
+  if (nameInFile(checker, name.text, method)) return undefined;
+
+  const value = checker.getNonNullableType(checker.getTypeAtLocation(receiver));
+  // As written, `any` has no type yet. Each of these would fit any function.
+  if (value.flags & (ts.TypeFlags.Any | ts.TypeFlags.Never | ts.TypeFlags.Void)) return undefined;
+  const from = resolveModuleInProgram(program, module, method.getSourceFile());
+  const exports = from && checker.getSymbolAtLocation(from);
+  const extension = exports && checker.tryGetMemberInModuleExports(name.text, exports);
+  if (!extension) return undefined;
+  const count = rewrittenArgumentCount(call);
+  return checker
+    .getTypeOfSymbolAtLocation(extension, method)
+    .getCallSignatures()
+    .find((sig) => takesExtensionCall(checker, sig, value, count));
+}
+
+/** What the file calls `name` at `at`: an import, a parameter, a type. Nothing global. */
+export function nameInFile(
+  checker: ts.TypeChecker,
+  name: string,
+  at: ts.Node
+): ts.Symbol | undefined {
+  const { Value, Type, Namespace, Alias } = ts.SymbolFlags;
+  return checker.resolveName(name, at, Value | Type | Namespace | Alias, /* excludeGlobals */ true);
+}
+
+/** The advice to import an extension, beside the fix that does it. */
+export const extensionImportHint = (name: string, module: string): string =>
+  `Add \`import { ${name} } from "${module}"\` to call its '${name}' as a method.`;
 
 /** A fix to review per module: import `name` from it. */
 function importsFrom(

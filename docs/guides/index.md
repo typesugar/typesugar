@@ -16,7 +16,7 @@ Everyday features from `@typesugar/std`:
 
 | Guide                                        | Description                                                 |
 | -------------------------------------------- | ----------------------------------------------------------- |
-| [Extension Methods](./extension-methods.md)  | UFCS, @opaque dot syntax, global augmentation               |
+| [Extension Methods](./extension-methods.md)  | UFCS, @opaque dot syntax, methods of built-in types         |
 | [Pattern Matching](./pattern-matching.md)    | Scala-style structural patterns, exhaustiveness, extractors |
 | [Do-Notation](./do-notation.md)              | Monadic `seq:`/`yield:` and applicative `par:`/`yield:`     |
 | [Standard Typeclasses](./std-typeclasses.md) | Eq, Ord, Hash, Show, Monoid, FlatMap                        |

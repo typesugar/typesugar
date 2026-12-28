@@ -3,9 +3,9 @@
  * a comprehension gives and so had no type yet when the macros ran. The value has no such method, so
  * the call throws. For most extensions TypeScript says it (TS2339) when it checks the expansion.
  *
- * It doesn't for an extension that is declared on a built-in type as well: `@typesugar/std` has
- * `declare global { interface Number { clamp(...): number } }`, so that `(150).clamp(0, 100)`
- * type-checks as written. Those are found here ({@link leftGlobalCalls}), and so are operators on a
+ * It doesn't for an extension that is declared on a built-in type as well, as `@typesugar/std/globals`
+ * and a program's own `declare global { interface Number { clamp(...): number } }` do. Those are found
+ * here ({@link leftGlobalCalls}), and so are operators on a
  * value that had no type yet ({@link leftOperators}).
  */
 

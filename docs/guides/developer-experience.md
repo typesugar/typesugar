@@ -55,9 +55,7 @@ For the full catalog of error codes and examples, see the [Error Messages Guide]
 
 Scala 3 taught us that missing implicits/imports are the #1 pain point in typeclass-heavy code. typesugar tackles this with hints on the errors that are usually caused by a missing import. For example, a comprehension with no instance in scope (TS9225), a label whose syntax isn't activated (TS9224), or an operator whose typeclass's operator syntax isn't activated (TS9804) names the import to add.
 
-::: info Planned — not available yet
-A general "Did you mean to import?" error for an unimported macro (TS9061) is catalogued but not emitted. Today, calling `comptime(...)` without importing it gives no typesugar diagnostic: the call is left as-is, and TypeScript reports the unknown name.
-:::
+A macro that is called without its import, `comptime(...)`, is TypeScript's own error (TS2304, "Cannot find name 'comptime'"), and `typesugar fix` adds the import.
 
 ### How It Works
 
@@ -170,7 +168,7 @@ const slow = add(numericPoint, p1, p2); // @ts-no-typesugar — left as-is
 "use no typesugar extensions";
 
 // Extension methods disabled — macros still work
-(42).clamp(0, 100); // Won't rewrite (runtime error)
+(42).clamp(0, 100); // Not rewritten: TypeScript's error TS2339
 const x = comptime(() => 1 + 1); // Still transformed → 2
 ```
 

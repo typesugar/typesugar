@@ -391,7 +391,7 @@ Look up any error code in the [error reference](/errors/) (`https://typesugar.or
 function debug() {
   "use no typesugar";
 } // one function
-(42).clamp(0, 100); // @ts-no-typesugar  // one line
+comptime(() => 1 + 1); // @ts-no-typesugar  // one line
 ("use no typesugar extensions"); // just extensions
 ```
 

@@ -63,6 +63,7 @@ import {
   isAboutWrittenInstance,
   withArgumentType,
 } from "./wrong-instance.js";
+import { NO_SUCH_PROPERTY } from "./extension-import-hint.js";
 
 /**
  * Type-check `rootNames` with `expanded` (absolute path → expanded text of
@@ -912,7 +913,7 @@ function filterExpandedDiagnostics(
 
 /** TypeScript's errors about a member that isn't there, and about a value that may have none. */
 const LEFT_CALL_CODES = {
-  name: new Set([2339, 2551]),
+  name: NO_SUCH_PROPERTY,
   expression: NO_SURE_VALUE,
 };
 

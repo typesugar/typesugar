@@ -69,7 +69,7 @@ You can also use `@ts-no-typesugar-all` to skip all typesugar transformations on
 Like every line marker, it applies only to the line it is written on, not to the next line:
 
 ```typescript
-const x = (42).clamp(0, 100); // @ts-no-typesugar-all — no transformation at all
+const x = comptime(() => 1 + 1); // @ts-no-typesugar-all — no transformation at all
 ```
 
 ## Feature-Specific Opt-Out
@@ -83,7 +83,7 @@ import { comptime } from "typesugar";
 import { clamp } from "@typesugar/std";
 
 // Extension methods won't be rewritten
-(42).clamp(0, 100); // Will error at runtime — clamp is not a native method
+(42).clamp(0, 100); // Not rewritten: TypeScript's error TS2339
 
 // But macros still work
 const x = comptime(() => 1 + 1); // → 2

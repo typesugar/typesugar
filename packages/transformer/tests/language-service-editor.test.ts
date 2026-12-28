@@ -494,6 +494,13 @@ describe("quick fixes from the data typesugar fix uses", () => {
       );
   }
 
+  it("imports the extension that a method call lacks (TS2339)", () => {
+    const src =
+      `import "typesugar/required";\nimport { clamp } from "@typesugar/std";\n` +
+      `export const f = (n: number) => n.clamp(0, 3) + Number(n.isEven());\n`;
+    expect(quickFix(src, 2339, "isEven")).toBe(src.replace("{ clamp }", "{ clamp, isEven }"));
+  });
+
   it("declares an instance instead of summoning it (TS9009), below HKT syntax", () => {
     const src =
       `import "typesugar/required";\nimport { summon, type Eq } from "typesugar";\n` +
