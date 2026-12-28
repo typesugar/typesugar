@@ -29,11 +29,8 @@ import {
 import { hasGenericDerivation } from "./auto-derive.js";
 import { reportCheckerFailure } from "./checker-failure.js";
 import { isDeriveExpanded } from "./derive-opt-out.js";
-import {
-  derivedTypeclassesOf,
-  isTypeDeclaration,
-  type TypeDeclaration,
-} from "./instance-scanner.js";
+import { derivedTypeclassesOf } from "./instance-scanner.js";
+import { isTypeDeclaration, type TypeDeclaration } from "./type-declarations.js";
 
 /**
  * The typeclasses a declaration's `@derive(...)` derives, by identity

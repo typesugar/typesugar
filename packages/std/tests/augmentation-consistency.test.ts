@@ -1,7 +1,7 @@
 /**
- * Global Augmentation ↔ Extension Implementation Consistency (PEP-012 Wave 8)
+ * The methods that `@typesugar/std/globals` declares are functions of std.
  *
- * Every method declared in global-augmentations.ts must be the function of that
+ * Every method declared in src/globals.ts must be the function of that
  * name in the type's extension module, a member of the type's `*Ext` object,
  * and an export of the package under the same name. tsc accepts a declared
  * method whatever is imported, so one that can't be imported by its name
@@ -20,13 +20,13 @@ import * as numbers from "../src/extensions/number.js";
 import * as promises from "../src/extensions/promise.js";
 import * as strings from "../src/extensions/string.js";
 
-const EXTENSIONS_DIR = path.resolve(__dirname, "../src/extensions");
+const GLOBALS = path.resolve(__dirname, "../src/globals.ts");
 
 /**
- * Parse global-augmentations.ts and extract method names per interface block.
+ * Parse globals.ts and extract method names per interface block.
  */
 function parseAugmentedMethods(): Map<string, Set<string>> {
-  const source = fs.readFileSync(path.join(EXTENSIONS_DIR, "global-augmentations.ts"), "utf-8");
+  const source = fs.readFileSync(GLOBALS, "utf-8");
   const result = new Map<string, Set<string>>();
 
   let currentInterface: string | null = null;

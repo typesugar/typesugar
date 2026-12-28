@@ -9,13 +9,11 @@
 
 import * as ts from "typescript";
 import {
-  declaringFileOf,
   declaringFiles,
   getOrCreateWeak,
   hasRestParameter,
   type MacroContext,
 } from "@typesugar/core";
-import { mayDeclareImplicits } from "./implicit-files.js";
 import { insideImplicitType, isImplicitParameter } from "./implicit-names.js";
 import { takesInstance, valueParameters } from "./implicit-params.js";
 import { isTypeReference } from "./same-type.js";
@@ -65,11 +63,12 @@ export type Asking = Pick<MacroContext, "program" | "typeChecker">;
  * `target`. `replaced` are the members that something else is written for.
  */
 export function findLostInstance(
-  { program, typeChecker: checker }: Asking,
+  ctx: Asking,
   source: ts.Type,
   target: ts.Type,
   replaced: ReadonlySet<string> = new Set()
 ): LostInstance | undefined {
+  const { program, typeChecker: checker } = ctx;
   const { asked, whole } = getOrCreateWeak(resultsOf, checker, () => ({
     asked: new Map(),
     whole: new Map(),
@@ -160,7 +159,7 @@ export function findLostInstance(
     const kind = isClass ? ts.SignatureKind.Construct : ts.SignatureKind.Call;
     const own = checker.getSignaturesOfType(from, kind);
     const calls = own.length > 0 ? checker.getSignaturesOfType(to, kind) : [];
-    const hasInstance = own.every(hasOne);
+    const hasInstance = own.every((signature) => takesInstance(ctx, signature));
     return first(calls, (place) => {
       const lost = hasInstance ? own.map((signature) => leftOut(signature, place)) : [];
       // One overload that loses nothing may be the one that the place calls.
@@ -170,12 +169,6 @@ export function findLostInstance(
       const one = lost.find((l) => !l!.passesOther) ?? lost[0]!;
       return { ...one, isClass, place, placeType: to, path: [] };
     });
-  };
-
-  /** The file is asked about first: most, such as that of `console.error`, needn't be parsed for this. */
-  const hasOne = (signature: ts.Signature): boolean => {
-    const file = declaringFileOf(signature);
-    return !!file && mayDeclareImplicits(program, file) && takesInstance(checker, signature);
   };
 
   /** In what the function gives, and in what it takes: there the place gives the value. */

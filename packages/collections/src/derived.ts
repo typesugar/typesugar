@@ -3,6 +3,7 @@
  */
 
 import type { Eq, Ord } from "@typesugar/std";
+import { implicit, type Implicit } from "@typesugar/typeclass";
 import type { MapLike, Seq, SetLike } from "./typeclasses.js";
 
 // ============================================================================
@@ -13,12 +14,12 @@ import type { MapLike, Seq, SetLike } from "./typeclasses.js";
  * The elements in `ord`'s order, as an array. Equal ones keep their order.
  * `undefined` comes last and `ord` isn't asked about it, as in JavaScript's `sort`.
  */
-export function sorted<A>(xs: Iterable<A>, ord: Ord<A>): A[] {
+export function sorted<A>(xs: Iterable<A>, ord: Implicit<Ord<A>> = implicit()): A[] {
   return [...xs].sort((a, b) => ord.compare(a, b));
 }
 
 /** Whether an element equals `a`, by `eq`. */
-export function contains<A>(xs: Iterable<A>, a: A, eq: Eq<A>): boolean {
+export function contains<A>(xs: Iterable<A>, a: A, eq: Implicit<Eq<A>> = implicit()): boolean {
   for (const x of xs) if (eq.equals(x, a)) return true;
   return false;
 }
@@ -27,21 +28,35 @@ export function contains<A>(xs: Iterable<A>, a: A, eq: Eq<A>): boolean {
 // Sequences
 // ============================================================================
 
-export function head<S, A>(s: S & Iterable<A>, SQ: Seq<S, A>): A | undefined {
+export function head<S, A>(
+  s: S & Iterable<A>,
+  SQ: Implicit<Seq<S, A>> = implicit()
+): A | undefined {
   return SQ.nth(s, 0);
 }
 
-export function last<S, A>(s: S & Iterable<A>, SQ: Seq<S, A>): A | undefined {
+export function last<S, A>(
+  s: S & Iterable<A>,
+  SQ: Implicit<Seq<S, A>> = implicit()
+): A | undefined {
   return SQ.nth(s, SQ.length(s) - 1);
 }
 
 /** The first `n` elements, or all if there are fewer. */
-export function take<S, A>(s: S & Iterable<A>, n: number, SQ: Seq<S, A>): A[] {
+export function take<S, A>(
+  s: S & Iterable<A>,
+  n: number,
+  SQ: Implicit<Seq<S, A>> = implicit()
+): A[] {
   return slice(s, 0, Math.min(n, SQ.length(s)), SQ);
 }
 
 /** All but the first `n` elements. */
-export function drop<S, A>(s: S & Iterable<A>, n: number, SQ: Seq<S, A>): A[] {
+export function drop<S, A>(
+  s: S & Iterable<A>,
+  n: number,
+  SQ: Implicit<Seq<S, A>> = implicit()
+): A[] {
   return slice(s, Math.max(n, 0), SQ.length(s), SQ);
 }
 
@@ -59,7 +74,11 @@ function slice<S, A>(s: S, from: number, to: number, SQ: Seq<S, A>): A[] {
 // element is in `b` is `b`'s answer, by its own.
 
 /** What is in `a`, in `b` or in both. */
-export function union<S, K>(a: S & Iterable<K>, b: NoInfer<S> & Iterable<K>, SL: SetLike<S, K>): S {
+export function union<S, K>(
+  a: S & Iterable<K>,
+  b: NoInfer<S> & Iterable<K>,
+  SL: Implicit<SetLike<S, K>> = implicit()
+): S {
   return SL.withItems(a, [...a, ...b]);
 }
 
@@ -67,7 +86,7 @@ export function union<S, K>(a: S & Iterable<K>, b: NoInfer<S> & Iterable<K>, SL:
 export function intersection<S, K>(
   a: S & Iterable<K>,
   b: NoInfer<S> & Iterable<K>,
-  SL: SetLike<S, K>
+  SL: Implicit<SetLike<S, K>> = implicit()
 ): S {
   return SL.withItems(
     a,
@@ -79,7 +98,7 @@ export function intersection<S, K>(
 export function difference<S, K>(
   a: S & Iterable<K>,
   b: NoInfer<S> & Iterable<K>,
-  SL: SetLike<S, K>
+  SL: Implicit<SetLike<S, K>> = implicit()
 ): S {
   return SL.withItems(
     a,
@@ -98,7 +117,7 @@ function filter<A>(xs: Iterable<A>, p: (a: A) => boolean): A[] {
 export function isSubsetOf<S, K>(
   a: S & Iterable<K>,
   b: NoInfer<S> & Iterable<K>,
-  SL: SetLike<S, K>
+  SL: Implicit<SetLike<S, K>> = implicit()
 ): boolean {
   for (const k of a) if (!SL.has(b, k)) return false;
   return true;
@@ -113,7 +132,7 @@ export function getOrElse<M, K, V>(
   m: M & Iterable<readonly [K, V]>,
   k: NoInfer<K>,
   fallback: NoInfer<V>,
-  ML: MapLike<M, K, V>
+  ML: Implicit<MapLike<M, K, V>> = implicit()
 ): V {
   const v = ML.get(m, k);
   return v !== undefined || ML.has(m, k) ? (v as V) : fallback;
@@ -123,7 +142,7 @@ export function getOrElse<M, K, V>(
 export function mapValues<M, K, V>(
   m: M & Iterable<readonly [K, V]>,
   f: (v: V, k: K) => NoInfer<V>,
-  ML: MapLike<M, K, V>
+  ML: Implicit<MapLike<M, K, V>> = implicit()
 ): M {
   const entries: [K, V][] = [];
   for (const [k, v] of m) entries.push([k, f(v, k)]);
@@ -134,7 +153,7 @@ export function mapValues<M, K, V>(
 export function filterEntries<M, K, V>(
   m: M & Iterable<readonly [K, V]>,
   p: (k: K, v: V) => boolean,
-  ML: MapLike<M, K, V>
+  ML: Implicit<MapLike<M, K, V>> = implicit()
 ): M {
   return ML.withEntries(
     m,

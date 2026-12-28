@@ -216,12 +216,12 @@ describe("PEP-052 in-memory fallback vs @do-methods tag consistency", () => {
       "map=then all=all receiver=Promise",
     ],
     [
-      `${root}../../effect/src/index.ts`,
+      `${root}../../effect/src/instances.ts`,
       "flatMapEffect",
       "bind=flatMap map=map orElse=catchAll style=static receiver=Effect",
     ],
     [
-      `${root}../../effect/src/index.ts`,
+      `${root}../../effect/src/instances.ts`,
       "parCombineEffect",
       "map=map all=all style=static receiver=Effect",
     ],
@@ -243,18 +243,18 @@ describe("PEP-052 in-memory fallback vs @do-methods tag consistency", () => {
 describe("a self-receiver instance is imported from the module it was resolved in", () => {
   // `@do-methods style=static receiver=<itself>` makes the comprehension call
   // the instance by name; when it comes from another module it must be
-  // imported from THAT module (the file's own import of it), not from a
-  // brand-keyed table (`Option` → "@typesugar/fp").
+  // imported from THAT module (the file's own import of it), not from fp for
+  // being called `Option`.
   const root = new URL(".", import.meta.url).pathname;
   const instancesFile = `${root}__do_receiver_instances.ts`;
-  const instances = (brand: string, name: string, exported = true) => `
+  const instances = (brand: string, name: string, exported = true, home?: string) => `
 import type { FlatMap } from "@typesugar/std";
 export interface ${brand}<A> { readonly value: A }
 export const mk = <A>(value: A): ${brand}<A> => ({ value });
 /**
  * @impl FlatMap<${brand}>
  * @do-methods style=static receiver=${name}
- */
+${home ? ` * @do-instance-module ${home}\n` : ""} */
 ${exported ? "export " : ""}const ${name} = {
   map: <A, B>(fa: ${brand}<A>, f: (a: A) => B): ${brand}<B> => mk(f(fa.value)),
   flatMap: <A, B>(fa: ${brand}<A>, f: (a: A) => ${brand}<B>): ${brand}<B> => f(fa.value),
@@ -270,10 +270,10 @@ seq: {
 }
 yield: { x + y }
 `;
-  const run = (brand: string, name: string, exported = true) =>
+  const run = (brand: string, name: string, exported = true, home?: string) =>
     transformShared(user, {
       fileName: `${root}__do_receiver_user.ts`,
-      files: { [instancesFile]: instances(brand, name, exported) },
+      files: { [instancesFile]: instances(brand, name, exported, home) },
     });
 
   it("a user Option instance is not imported from @typesugar/fp", () => {
@@ -288,13 +288,24 @@ yield: { x + y }
 
   it("an instance the imported module does not export is not imported from it", () => {
     // The resolver accepts a non-exported local of an imported module; that
-    // specifier can't supply it, so the brand's activation module is used.
-    const result = run("Option", "flatMapOption", false);
+    // specifier can't supply it, so the module its tag names is used.
+    const result = run("Option", "flatMapOption", false, "./__do_receiver_home");
+    expect(result.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
     expect(result.code).toContain("flatMapOption.flatMap(");
     expect(result.code).not.toMatch(
       /import \{[^}]*\bflatMapOption\b[^}]*\} from "\.\/__do_receiver_instances"/
     );
-    expect(result.code).toMatch(/import \{[^}]*\bflatMapOption\b[^}]*\} from "@typesugar\/fp"/);
+    expect(result.code).toMatch(
+      /import \{[^}]*\bflatMapOption\b[^}]*\} from "\.\/__do_receiver_home"/
+    );
+  });
+
+  it("an instance that no module is known to export is an error, not fp's of the same name", () => {
+    const result = run("Option", "flatMapOption", false);
+    expect(result.diagnostics.map((d) => d.message).join("\n")).toContain(
+      "The instance for 'Option', 'flatMapOption', isn't exported by its module"
+    );
+    expect(result.code).not.toContain("@typesugar/fp");
   });
 
   it("a user instance for a brand with no known module is imported, not left unbound", () => {

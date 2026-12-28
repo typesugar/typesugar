@@ -7,11 +7,11 @@
  * Uses as many TypeSugar libraries as possible:
  *   - typesugar: comptime, pipe, staticAssert, derive, Eq, Clone, Debug
  *   - @typesugar/fp: Option, Either, Some, None, Left, Right
- *   - @typesugar/std: match, pattern matching, makeEq, makeHash
+ *   - @typesugar/std: match, pattern matching
  *   - @typesugar/codec: SchemaBuilder for schema evolution
  *   - @typesugar/collections: HashSet, HashMap
  *   - @typesugar/fusion: lazy, range for iterator fusion
- *   - @typesugar/validate: nativeSchema, is<T>()
+ *   - @typesugar/validate: is<T>()
  */
 
 // ============================================================================
@@ -24,12 +24,10 @@ import "@typesugar/std/syntax/eq/ops";
 import { Some, None, Right, Left, isRight, isLeft, isSome } from "@typesugar/fp";
 import type { Option, Either } from "@typesugar/fp";
 import { match } from "@typesugar/std";
-import { makeEq, makeHash } from "@typesugar/std";
 import { SchemaBuilder } from "@typesugar/codec";
 import { HashSet, HashMap } from "@typesugar/collections";
 import { lazy, range } from "@typesugar/fusion";
-import { nativeSchema } from "@typesugar/validate";
-import type { ValidationError } from "@typesugar/validate";
+import { is } from "@typesugar/validate";
 
 // ============================================================================
 // Compile-time constants
@@ -100,30 +98,22 @@ const rawRecords: unknown[] = [
 
 type ParseError = { recordIndex: number; message: string };
 
+const isSale = is<SalesRecord>();
+
 function parseRecord(raw: unknown, index: number): Either<ParseError, SalesRecord> {
   if (typeof raw !== "object" || raw === null) {
     return Left({ recordIndex: index, message: "Not an object" });
   }
-  const r = raw as Record<string, unknown>;
-
-  if (typeof r.id !== "number" || typeof r.region !== "string" ||
-      typeof r.product !== "string" || typeof r.amount !== "number" ||
-      typeof r.quantity !== "number" || typeof r.date !== "string") {
+  if (!isSale(raw)) {
     return Left({ recordIndex: index, message: "Missing or invalid fields" });
   }
 
-  if (r.amount <= 0 || r.quantity <= 0 || (r.product as string).length === 0) {
-    return Left({ recordIndex: index, message: `Business rule violation: amount=${r.amount}, qty=${r.quantity}, product='${r.product}'` });
+  const { id, region, product, amount, quantity, date } = raw;
+  if (amount <= 0 || quantity <= 0 || product.length === 0) {
+    return Left({ recordIndex: index, message: `Business rule violation: amount=${amount}, qty=${quantity}, product='${product}'` });
   }
 
-  return Right(new SalesRecord(
-    r.id as number,
-    r.region as string,
-    r.product as string,
-    r.amount as number,
-    r.quantity as number,
-    r.date as string,
-  ));
+  return Right(new SalesRecord(id, region, product, amount, quantity, date));
 }
 
 console.log("--- Step 1: Parse & Validate ---");
@@ -201,14 +191,7 @@ console.log();
 
 console.log("--- Step 3: Unique Regions ---");
 
-const regionEq = makeEq((a: string, b: string) => a === b);
-const regionHash = makeHash((s: string) => {
-  let h = 0;
-  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
-  return h;
-});
-
-const regionSet = new HashSet<string>(regionEq, regionHash);
+const regionSet = new HashSet<string>();
 for (const r of enriched) {
   regionSet.add(r.region);
 }
@@ -221,7 +204,7 @@ console.log();
 
 console.log("--- Step 4: Aggregate by Region ---");
 
-const regionAgg = new HashMap<string, { total: number; count: number }>(regionEq, regionHash);
+const regionAgg = new HashMap<string, { total: number; count: number }>();
 
 for (const r of enriched) {
   const existing = regionAgg.get(r.region);

@@ -200,7 +200,7 @@ export {
 } from "./implicit-params.js";
 export { moveAddedInstances, recordAddedInstances } from "./added-instances.js";
 export { refusedArgument } from "./deciding-messages.js";
-export { mayDeclareImplicits, programHasImplicits } from "./implicit-files.js";
+export { mayDeclareImplicits, mayTakeImplicits } from "./implicit-files.js";
 export { reportHiddenInstances } from "./hidden-instances.js";
 export { reportUndefinedInstances, reportUnfillableDefaults } from "./unfilled-implicits.js";
 export { isTypeReference } from "./same-type.js";
@@ -310,8 +310,8 @@ export {
   type ScannedInstance,
   type DoNotationMeta,
   type ScannerCheckerFailure,
-  isTypeDeclaration,
 } from "./instance-scanner.js";
+export { isTypeDeclaration } from "./type-declarations.js";
 export { tagAgreement, type TagAgreement } from "./tag-agreement.js";
 export {
   resolveInstance,

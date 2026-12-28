@@ -8,7 +8,7 @@
  */
 
 import * as ts from "typescript";
-import { pathsTo } from "@typesugar/core";
+import { declarationsWithCode, pathsTo } from "@typesugar/core";
 import {
   implicitPackage,
   isImplicitParameter,
@@ -101,7 +101,10 @@ export function writesImplicit(
   const { symbol } = type;
   const { Class, Interface } = ts.SymbolFlags;
   if (!symbol) return false;
-  if (symbol.flags & (Class | Interface) && !symbol.declarations?.some(ts.isClassExpression)) {
+  if (
+    symbol.flags & (Class | Interface) &&
+    !declarationsWithCode(symbol).some(ts.isClassExpression)
+  ) {
     return false;
   }
   const signatures = [...type.getCallSignatures(), ...type.getConstructSignatures()];

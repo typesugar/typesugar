@@ -51,6 +51,7 @@ import {
 import { supposed } from "./supposed.js";
 import { isNamedInTag } from "./tag-agreement.js";
 import { typeclassArguments, typeParameterUses } from "./type-arguments.js";
+import { isTypeDeclaration, needsArguments, type TypeDeclaration } from "./type-declarations.js";
 import { isTypeclassDeclared } from "./typeclass-index.js";
 
 /** A variable that a file declares outside any block, by numbers: for another program's tree of the file. */
@@ -115,7 +116,8 @@ interface Applied {
  */
 function mayGiveInstances(symbol: ts.Symbol): boolean {
   const { Variable, ValueModule, Type, Namespace } = ts.SymbolFlags;
-  if (symbol.flags & (Variable | ValueModule) || mayMakeInstances(symbol)) return true;
+  if (symbol.flags & ValueModule || mayMakeInstances(symbol)) return true;
+  if (symbol.flags & Variable && mayBeInstance(symbol)) return true;
   return (symbol.flags & (Type | Namespace)) !== 0 && declaringFiles(symbol).some(mayDerive);
 }
 
@@ -124,20 +126,37 @@ export const mayMakeInstances = (symbol: ts.Symbol): boolean =>
   (symbol.flags & ts.SymbolFlags.Function) !== 0 &&
   declaringFiles(symbol).some((file) => mayHaveTag(file, "@impl"));
 
-/** What {@link mayDerive} found in a file. A changed file is another SourceFile. */
-const filesThatMayDerive = new WeakMap<ts.SourceFile, boolean>();
+/** Keeps what `read` finds in a file, asked for each of its exports. A changed file is another SourceFile. */
+function oncePerFile<T>(read: (file: ts.SourceFile) => T): (file: ts.SourceFile) => T {
+  const known = new WeakMap<ts.SourceFile, T>();
+  return (file) => getOrCreateWeak(known, file, () => read(file));
+}
 
-/** Can a declaration of `file` have a `@derive`? Asked for each type of a file, so found once. */
-const mayDerive = (file: ts.SourceFile): boolean =>
-  !file.isDeclarationFile ||
-  getOrCreateWeak(
-    filesThatMayDerive,
-    file,
-    () =>
-      mayHaveTag(file, "@derive") ||
-      mayHaveTag(file, "@deriving") ||
-      /(?:^|\*\/|\bexport)[ \t]*@/m.test(file.text) // A decorator, in one written by hand.
+/** Can a declaration of the file have a `@derive`? */
+const mayDerive = oncePerFile(
+  (file) =>
+    !file.isDeclarationFile ||
+    mayHaveTag(file, "@derive") ||
+    mayHaveTag(file, "@deriving") ||
+    /(?:^|\*\/|\bexport)[ \t]*@/m.test(file.text) // A decorator, in one written by hand.
+);
+
+/** Can the constant `symbol` be an instance: one with a tag, or of a type such as `Eq<Item>`? */
+const mayBeInstance = (symbol: ts.Symbol): boolean =>
+  declaringFiles(symbol).some(
+    (file) =>
+      !file.isDeclarationFile ||
+      mayHaveTag(file, "@impl") ||
+      namesOfAppliedTypes(file).has(symbol.name)
   );
+
+/** Each `eqItem` that the text has as `eqItem: Eq<`, the declarations {@link annotationOf} takes without a tag. */
+const namesOfAppliedTypes = oncePerFile(({ text }): ReadonlySet<string> => {
+  const gap = String.raw`(?://.*[\r\n\u2028\u2029]|\s|/\*(?:[^*]|\*(?!/))*\*/)*`;
+  // The name is looked up from the `:`: a search that starts with a name costs more than a parse.
+  const applied = `:(?<=([\\p{ID_Continue}$]+)${gap}:)${gap}[A-Z][a-zA-Z0-9]*${gap}<`;
+  return new Set(Array.from(text.matchAll(new RegExp(applied, "gu")), ([, name]) => name));
+});
 
 /** For the symbol of a variable and nothing else. */
 function placeOfVariable({ declarations = [] }: ts.Symbol): VariablePlace | undefined {
@@ -225,6 +244,8 @@ export interface ScannedInstance {
   detectedVia: "impl-tag" | "type-annotation" | "derived" | "derived-call";
   /** Do-notation emission metadata from a `@do-methods` JSDoc tag, if present */
   doMeta?: DoNotationMeta;
+  /** The module that a `@do-instance-module` tag says to import the instance from. */
+  homeModule?: string;
   /**
    * The declaration this instance comes from, after following re-exports:
    * the variable declaration of a value, or the type's declaration for a
@@ -260,11 +281,6 @@ export function wholeInstance(inst: ScannedInstance): ScannedInstance {
 /** `now`, with what 0.5 read as its type, if that is another. */
 function withOldReading(now: ScannedInstance, forType: ts.Type | undefined): ScannedInstance {
   return now.forType === forType ? now : { ...now, before: { ...now, forType } };
-}
-
-/** Does the type that `decl` declares need arguments? With a default for each parameter, its name is a type. */
-export function needsArguments(decl: ts.Declaration): boolean {
-  return isTypeDeclaration(decl) && !!decl.typeParameters?.some((p) => !p.default);
 }
 
 /** Is `type` a generic type without its arguments, which a tag's `Functor<Option>` names? */
@@ -449,6 +465,15 @@ export function parseDoMethodsTag(node: ts.Node): DoNotationMeta | undefined {
     return meta;
   }
   return undefined;
+}
+
+/**
+ * The specifier in a `@do-instance-module @typesugar/fp` tag, read from the file's text:
+ * TypeScript takes the `@` of a scoped package for the start of another tag.
+ */
+export function parseDoInstanceModuleTag(node: ts.Node): string | undefined {
+  const tag = ts.getJSDocTags(node).find((t) => t.tagName.text === "do-instance-module");
+  return (tag && textBesideTag(tag).split(/\s/)[0]) || undefined;
 }
 
 /**
@@ -958,8 +983,10 @@ export class InstanceScanner {
     const read = (): readonly ScannedInstance[] => {
       if (found) return found;
       const inst = reading.read();
-      const doMeta = inst && parseDoMethodsTag(taggedNode(decl));
-      return (found = inst ? [doMeta ? { ...inst, doMeta } : inst] : []);
+      if (!inst) return (found = []);
+      const doMeta = parseDoMethodsTag(taggedNode(decl));
+      const homeModule = parseDoInstanceModuleTag(taggedNode(decl));
+      return (found = [doMeta || homeModule ? { ...inst, doMeta, homeModule } : inst]);
     };
     return { decl, exportName, resolvedPath, typeclass: reading.typeclass, read };
   }
@@ -1463,20 +1490,6 @@ function derivedTypeOf(decl: ts.VariableDeclaration): ts.TypeNode | undefined {
     type.typeArguments?.length === 1
     ? type
     : undefined;
-}
-
-export type TypeDeclaration =
-  | ts.InterfaceDeclaration
-  | ts.ClassDeclaration
-  | ts.TypeAliasDeclaration;
-
-/** Is it a declaration that `@derive` can stand on? */
-export function isTypeDeclaration(node: ts.Node): node is TypeDeclaration {
-  return (
-    ts.isInterfaceDeclaration(node) ||
-    ts.isClassDeclaration(node) ||
-    ts.isTypeAliasDeclaration(node)
-  );
 }
 
 /**

@@ -10,7 +10,7 @@ import * as nodeEntry from "../src/drivers/node-sqlite.js";
 import * as pgliteEntry from "../src/drivers/pglite.js";
 import * as kyselyEntry from "../src/query-builders/kysely.js";
 import * as drizzleEntry from "../src/query-builders/drizzle.js";
-import { expand, expandAndRun } from "./expand-helper.js";
+import { expand, expandAndRun, typecheck } from "./expand-helper.js";
 
 const modules = {
   "node:sqlite": process.getBuiltinModule("node:sqlite"),
@@ -32,6 +32,13 @@ describe("the instance for a driver's own client", () => {
     ["better-sqlite3", `import Database from "better-sqlite3";`, `new Database(":memory:")`],
     ["node-sqlite", `import { DatabaseSync } from "node:sqlite";`, `new DatabaseSync(":memory:")`],
     ["pglite", `import { PGlite } from "@electric-sql/pglite";`, `new PGlite()`],
+    // Its type is `PGlite & {…}`, with the extensions.
+    ["pglite", `import { PGlite } from "@electric-sql/pglite";`, `await PGlite.create()`],
+    [
+      "better-sqlite3",
+      `import Database from "better-sqlite3";\nclass Db extends Database { mine = 1; }`,
+      `new Db(":memory:")`,
+    ],
   ])("comes from @typesugar/sql/%s, and the program runs", async (entry, driver, client) => {
     const { exports } = await run(`
       import { ConnectionIO, Transactor } from "@typesugar/sql";
@@ -46,14 +53,19 @@ describe("the instance for a driver's own client", () => {
   it.each([
     ["pg", "fromPool", "new pg.Pool()", "pgPool"],
     ["pg", "fromConnection", "new pg.Client()", "pgClient"],
-    ["pg", "fromConnection", "await new pg.Pool().connect()", "pgPoolClient"],
+    ["pg", "fromConnection", "await new pg.Pool().connect()", "pgClient"],
+    ["pg", "fromPool", "new MyPool()", "pgPool"],
+    ["pg", "fromConnection", "new MyClient()", "pgClient"],
+    ["pg", "fromConnection", "new pg.Client() as pg.ClientBase", "pgClient"],
+    ["pg", "fromConnection", "new pg.Client() as pg.Client | pg.PoolClient", "pgClient"],
     ["mysql2", "fromPool", "mysql.createPool({})", "mysqlPool"],
     ["mysql2", "fromConnection", "await mysql.createConnection({})", "mysqlConnection"],
+    ["mysql2", "fromConnection", "await mysql.createPool({}).getConnection()", "mysqlConnection"],
     [
       "mysql2",
       "fromConnection",
-      "await mysql.createPool({}).getConnection()",
-      "mysqlPoolConnection",
+      "(await mysql.createConnection({})) as mysql.Connection | mysql.PoolConnection",
+      "mysqlConnection",
     ],
   ])("comes from @typesugar/sql/%s: Transactor.%s(%s)", (entry, method, client, instance) => {
     const { code, errors } = expand(
@@ -61,12 +73,14 @@ describe("the instance for a driver's own client", () => {
        import mysql from "mysql2/promise";
        import { Transactor } from "@typesugar/sql";
        import "@typesugar/sql/${entry}";
+       class MyClient extends pg.Client { mine = 1; }
+       class MyPool extends pg.Pool { mine = 1; }
        const client = ${client};
        export const xa = Transactor.${method}(client);`,
       { strict: true }
     );
     expect(errors).toEqual([]);
-    expect(code).toContain(`Transactor.${method}(client, ${instance})`);
+    expect(code).toContain(`Transactor.${method}(client, (${instance}_2 ??= ${instance}()));`);
   });
 });
 
@@ -131,7 +145,85 @@ describe("where there is no instance", () => {
   });
 });
 
+describe("the instances for a column's type", () => {
+  it.each(["Get", "Put", "Meta"])("are found: %s", (typeclass) => {
+    const types = ["string", "number", "bigint", "boolean", "Date", "Buffer"];
+    const { code, errors } = expand(
+      `import { summon } from "typesugar";
+       import { ${typeclass} } from "@typesugar/sql";
+       export const all = [${types.map((type) => `summon<${typeclass}<${type}>>()`).join(", ")}];`,
+      { strict: true }
+    );
+    expect(errors).toEqual([]);
+    const instances = types.map((type) => `${typeclass}.${type.toLowerCase()}`);
+    expect(code).toContain(`[${instances.join(", ")}]`);
+  });
+
+  it("come after one of the file's own", () => {
+    const { code, errors } = expand(
+      `import { summon } from "typesugar";
+       import { Get } from "@typesugar/sql";
+       /** @impl */
+       const trimmed: Get<string> = Get.map(Get.string, (text) => text.trim());
+       export const found = summon<Get<string>>();`,
+      { strict: true }
+    );
+    expect(errors).toEqual([]);
+    expect(code).toContain("found = trimmed");
+  });
+
+  it("are found for no value: Read<void> and Write<void>", () => {
+    const { code, errors } = expand(
+      `import { summon } from "typesugar";
+       import { Read, Write } from "@typesugar/sql";
+       export const all = [summon<Read<void>>(), summon<Write<void>>()];`,
+      { strict: true }
+    );
+    expect(errors).toEqual([]);
+    expect(code).toContain("[Read.unit, Write.unit]");
+  });
+
+  it("are found for a Buffer value where the call says `Buffer`, not its type", () => {
+    const bound = (call: string) =>
+      expand(
+        `import { implicit } from "typesugar";
+         import { Put } from "@typesugar/sql";
+         const bind = <A,>(a: A, put: Put<A> = implicit()) => put.put(a);
+         export const bytes = ${call};`,
+        { strict: true }
+      );
+    const said = bound(`bind<Buffer>(Buffer.from("a"))`);
+    expect(said.errors).toEqual([]);
+    expect(said.code).toContain(`bind<Buffer>(Buffer.from("a"), Put.buffer)`);
+    // `Buffer.from` gives a `Buffer<ArrayBuffer>`.
+    expect(bound(`bind(Buffer.from("a"))`).errors.join()).toContain("Put<Buffer<ArrayBuffer>>");
+  });
+
+  it("a Meta is a Get and a Put, and a Codec a Read and a Write", () => {
+    expect(
+      typecheck(`
+        import type { Codec, Get, Meta, Put, Read, Write } from "../src/index.js";
+        export const column = (m: Meta<Date>): [Get<Date>, Put<Date>] => [m, m];
+        export const row = (c: Codec<Date>): [Read<Date>, Write<Date>] => [c, c];
+      `)
+    ).toEqual([]);
+  });
+});
+
 describe("what is passed by hand", () => {
+  it("doesn't compile for a mysql2 pool as a connection", () => {
+    const errors = (client: string) =>
+      typecheck(`
+        import type { Connection, Pool, PoolConnection } from "mysql2/promise";
+        import { Transactor } from "../src/index.js";
+        import { mysqlConnection } from "../src/drivers/mysql2.js";
+        export const xa = (it: ${client}) => Transactor.fromConnection(it, mysqlConnection());
+      `);
+    expect(errors("Connection")).toEqual([]);
+    expect(errors("PoolConnection")).toEqual([]);
+    expect(errors("Pool")).toEqual([expect.stringContaining("NotAPool")]);
+  });
+
   const unchanged = (body: string) => {
     const { code, errors } = expand(
       `import { ConnectionIO, QueryableCompanion, Transactor } from "@typesugar/sql";
@@ -147,8 +239,8 @@ describe("what is passed by hand", () => {
     const code = unchanged(`
       import type { Client } from "pg";
       import { pgClient } from "@typesugar/sql/pg";
-      export const xa = (it: Client) => Transactor.fromConnection(it, pgClient);`);
-    expect(code).toContain("Transactor.fromConnection(it, pgClient)");
+      export const xa = (it: Client) => Transactor.fromConnection(it, pgClient());`);
+    expect(code).toContain("Transactor.fromConnection(it, pgClient())");
   });
 
   // remove-in 0.7.0: with DbConnection and `make`

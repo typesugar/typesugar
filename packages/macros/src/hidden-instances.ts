@@ -25,7 +25,7 @@ import {
   TS9018,
 } from "@typesugar/core";
 import { canChange } from "./can-change.js";
-import { has, programHasImplicits } from "./implicit-files.js";
+import { mayDeclareImplicits } from "./implicit-files.js";
 import { isFillableCall, valueParameters } from "./implicit-params.js";
 import { writtenType } from "./instance-emission.js";
 import { lineOf } from "./instance-messages.js";
@@ -50,7 +50,9 @@ export function hiddenInstance(
   scopes: ResolutionScopeTracker
 ): LostInstance | undefined {
   if (!canHoldInstance(value) || isSyntheticNode(value)) return undefined;
-  if (!mayHavePlace(value) || !programHasImplicits(ctx)) return undefined;
+  if (!mayHavePlace(value)) return undefined;
+  // A function comes from the file of the value, or from one that this sees.
+  if (!mayDeclareImplicits(ctx.program, value.getSourceFile())) return undefined;
   const { typeChecker: checker } = ctx;
   const type = checker.getTypeAtLocation(value);
   const own = isWithoutNone(value) ? checker.getNonNullableType(type) : type;
@@ -104,7 +106,6 @@ function membersAfter(checker: ts.TypeChecker, value: ts.Expression): ReadonlySe
  * takes away: TypeScript's error about a value is left out wherever `hiddenInstance` finds a loss.
  */
 export function reportHiddenInstances(ctx: MacroContext): void {
-  if (!programHasImplicits(ctx)) return;
   forEachDescendant(ctx.sourceFile, (node) => {
     const lost = hiddenInstance(ctx, node, globalResolutionScope);
     if (lost && !acceptsError(ctx.sourceFile, node.getStart(ctx.sourceFile))) {
@@ -355,6 +356,10 @@ function isPlaceInferred(checker: ts.TypeChecker, value: ts.Expression): boolean
   const isWithout = !has(type, ts.isFunctionTypeNode);
   return (isWithout ? [type] : calledWith).some((t) => has(t, isOwn));
 }
+
+/** Is `node`, or something in it, `one`? */
+const has = (node: ts.Node, one: (n: ts.Node) => boolean): boolean =>
+  one(node) || ts.forEachChild(node, (child) => has(child, one)) === true;
 
 /**
  * The type by which others use `value`, where its place says one. A `satisfies` isn't such a place, as it

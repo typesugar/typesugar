@@ -365,6 +365,16 @@ use({ list: [{ g: (a) => a.length }, { g: make }], get: () => ({ g: (a: string) 
     expect(error.text).toBe(text);
     expect(error.message).toContain("[TS9018]");
   });
+  it("in a file that names neither `implicit` nor `Implicit`", () => {
+    const files = {
+      "graph.ts": GRAPH,
+      "make.ts": MAKE.replace("function make", "export function make"),
+      "main.ts": `import { make } from "./make.js";\nexport const f: (a: string) => number = make;\n`,
+    };
+    const [error, ...more] = transformAll(files, ["main.ts"]).located["main.ts"];
+    expect(more).toEqual([]);
+    expect(error.message).toContain("[TS9018] `make` needs `N`");
+  });
   it("an attribute in JSX", () => {
     const main = `${MAKE}declare global { namespace JSX { interface IntrinsicElements { row: { size(a: string): number } } } }
 export const row = <row size={make} />;`;

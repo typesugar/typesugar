@@ -54,6 +54,7 @@ const VALID_STRATEGIES: readonly ProofStrategy[] = ["constant", "type", "algebra
 export const decidableAttribute = defineAttributeMacro({
   name: "decidable",
   module: "@typesugar/contracts",
+  mustExpand: true,
   description:
     "Annotates a refinement type with its decidability level and preferred proof strategy.",
   validTargets: ["type"],

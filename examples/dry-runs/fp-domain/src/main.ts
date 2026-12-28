@@ -25,7 +25,6 @@ import "@typesugar/std/syntax/eq";
 import { Some, None, Left, Right, isLeft, isRight } from "@typesugar/fp";
 import { map as mapEither, fold as foldEither, getOrElse as getOrElseEither } from "@typesugar/fp/data/either";
 import type { Option, Either } from "@typesugar/fp";
-import { makeEq, makeHash } from "@typesugar/std";
 import { HashSet, HashMap } from "@typesugar/collections";
 // NOTE: @typesugar/type-system imports TypeScript compiler at runtime,
 // making it unusable from `typesugar run`. Defining Newtype inline instead.
@@ -208,14 +207,11 @@ class Order {
 // 10. Inventory Management — HashMap + HashSet
 // ============================================================================
 
-const productIdEq = makeEq((a: number, b: number) => a === b);
-const productIdHash = makeHash((a: number) => a);
-
 // Product catalog using HashMap
-const catalog = new HashMap<number, Product>(productIdEq, productIdHash);
+const catalog = new HashMap<number, Product>();
 
 // Featured product IDs using HashSet
-const featuredIds = new HashSet<number>(productIdEq, productIdHash);
+const featuredIds = new HashSet<number>();
 
 // ============================================================================
 // 11. Order Validation — Either for typed errors
