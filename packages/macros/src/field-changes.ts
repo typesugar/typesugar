@@ -39,7 +39,7 @@ export function reportFieldChanges(
   const replaced = replacedInstances(ctx, typeclass, report, groups.length);
   const [first, ...rest] = [
     ...groups.map((group) => {
-      const answer = `${by} ${nameOf(group[0].instance)}`;
+      const answer = `${by} ${nameOf(group[0].found.instance)}`;
       const text = `${fieldsAre(group)} now ${answer}, which it ignored too`;
       return { subject: fieldsAre(group), answer, before: "ignored it", text };
     }),
@@ -137,13 +137,13 @@ function isStillChanged(
 /**
  * What to do when the instance stands below the derive in its file: 0.5.0 did
  * without it, and now the derived code reads it, which throws until the file has
- * come to it. PEP-073's Wave 1 finds the uses that run too early.
+ * come to it.
  */
 function declareAbove(
   ctx: MacroContext,
   at: ts.Node,
   { name }: TypeclassRef,
-  { instance }: FieldUse
+  { found: { instance } }: FieldUse
 ): string | undefined {
   const { origin, source } = instance.resolved;
   const derive = ts.getOriginalNode(at);
@@ -168,7 +168,8 @@ function goBack(
   group: readonly FieldUse[],
   report: FieldReport
 ): string | undefined {
-  const [{ instance, type }] = group;
+  const [{ found, type }] = group;
+  const { instance } = found;
   const isElement = !isComparedWhole(ctx, instance.resolved.declaredFor ?? type);
   const to =
     typeclass.name === "Eq"

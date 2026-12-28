@@ -5,7 +5,9 @@
  */
 
 import * as ts from "typescript";
-import { isOneType } from "./one-type.js";
+import { aliased } from "@typesugar/core";
+import { isOneType, isSameTupleShape } from "./one-type.js";
+import { namesOne } from "./type-arguments.js";
 
 /** Is `type` an instantiation of a generic interface, class, array or tuple? */
 export function isTypeReference(type: ts.Type): type is ts.TypeReference {
@@ -53,27 +55,26 @@ export function aliasUsesOf(checker: ts.TypeChecker, t: ts.Type): AliasUses {
   let next: AliasUse | undefined = { symbol: t.aliasSymbol, args: t.aliasTypeArguments ?? [] };
   while (next && !uses.some((u) => u.symbol === next!.symbol)) {
     uses.push(next);
-    const step: AliasUse | ts.Symbol | undefined = aliasNamedBy(checker, next);
-    if (step && !("args" in step)) end = step;
-    next = step && "args" in step ? step : undefined;
+    const { symbol, args }: Partial<AliasUse> = aliasNamedBy(checker, next) ?? {};
+    if (!args) end = symbol;
+    next = symbol && args ? { symbol, args } : undefined;
   }
   const all = { uses, end };
   aliasUses.set(t, all);
   return all;
 }
 
-/** The alias that an alias names, with its arguments, or only its symbol when one of those has no type yet. */
+/** The alias that an alias names, with its arguments, or without when one of those has no type yet. */
 function aliasNamedBy(
   checker: ts.TypeChecker,
   { symbol, args }: AliasUse
-): AliasUse | ts.Symbol | undefined {
+): { readonly symbol: ts.Symbol; readonly args?: AliasUse["args"] } | undefined {
   const decl = symbol.declarations?.find(ts.isTypeAliasDeclaration);
   if (!decl) return undefined;
   let node = decl.type;
   while (ts.isParenthesizedTypeNode(node)) node = node.type;
   if (!ts.isTypeReferenceNode(node)) return undefined;
-  let named = checker.getSymbolAtLocation(node.typeName);
-  if (named && named.flags & ts.SymbolFlags.Alias) named = checker.getAliasedSymbol(named);
+  const named = aliased(checker, checker.getSymbolAtLocation(node.typeName));
   const target = named?.declarations?.find(ts.isTypeAliasDeclaration);
   if (!named || !target) return undefined;
   /** The type that `written` stands for, with `given` in place of `params`. */
@@ -86,10 +87,7 @@ function aliasNamedBy(
     const type = checker.getTypeFromTypeNode(written);
     const at = type.flags & ts.TypeFlags.TypeParameter ? own.indexOf(type.symbol) : -1;
     if (at >= 0) return given[at];
-    const uses = (n: ts.Node): boolean =>
-      (ts.isIdentifier(n) && own.includes(checker.getSymbolAtLocation(n))) ||
-      (ts.forEachChild(n, (child) => uses(child) || undefined) ?? false);
-    return uses(written) ? undefined : type;
+    return namesOne(checker, written, own) ? undefined : type;
   };
   const params = target.typeParameters ?? [];
   const given: (ts.Type | undefined)[] = [];
@@ -99,7 +97,7 @@ function aliasNamedBy(
     else given.push(param.default && typeOf(param.default, params, given));
   }
   const all = given.filter((t): t is ts.Type => t !== undefined);
-  return all.length === given.length ? { symbol: named, args: all } : named;
+  return { symbol: named, args: all.length === given.length ? all : undefined };
 }
 
 /**
@@ -192,13 +190,8 @@ export function isSameTuple(
   a: ts.TypeReference,
   b: ts.TypeReference
 ): boolean {
-  if (!checker.isTupleType(a) || !checker.isTupleType(b)) return false;
-  const [x, y] = [a.target as ts.TupleType, b.target as ts.TupleType];
-  return (
-    x.readonly === y.readonly &&
-    x.elementFlags.length === y.elementFlags.length &&
-    x.elementFlags.every((flag, i) => flag === y.elementFlags[i])
-  );
+  const isReadonly = ({ target }: ts.TypeReference): boolean => (target as ts.TupleType).readonly;
+  return isSameTupleShape(checker, a, b) && isReadonly(a) === isReadonly(b);
 }
 
 /** `string` and `V` of a type that is only `{ [key: string]: V }`. */

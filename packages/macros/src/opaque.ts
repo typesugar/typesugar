@@ -1,5 +1,5 @@
 /**
- * @opaque Attribute Macro (PEP-012 Wave 2)
+ * The `@opaque` attribute macro (PEP-012 Wave 2)
  *
  * Registers an interface as an opaque type whose methods are erased to
  * standalone function calls at compile time.

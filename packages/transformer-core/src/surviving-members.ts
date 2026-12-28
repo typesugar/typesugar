@@ -36,6 +36,7 @@ import {
   hasMember,
   valueAccessorOf,
   isProjectSource,
+  keepFor,
 } from "@typesugar/core";
 import { type ErrorsIfOptional, structuralUses } from "./structural-uses.js";
 import { ensureTypeRewriteProviders } from "./type-rewrite-providers.js";
@@ -80,6 +81,7 @@ export interface SurvivingMemberParams {
 /** The members of erased types that the expansion left in B's files, or that a value loses there. */
 export function survivingMemberDiagnostics(params: SurvivingMemberParams): ts.Diagnostic[] {
   const { A, B, inScope, reported, erasedReads, answered } = params;
+  const keep = keepFor(B);
   ensureTypeRewriteProviders();
   const erased = erasedTypesOf(A);
   if (erased.byDeclaration.size === 0) return [];
@@ -87,17 +89,19 @@ export function survivingMemberDiagnostics(params: SurvivingMemberParams): ts.Di
   const typeOfDeclaration = matchDeclarations(A, erased.byDeclaration);
   const out: ts.Diagnostic[] = [];
 
-  /** Does a directive in `file` cover the line of `pos`? One that does is used. */
-  const isSuppressed = (file: ts.SourceFile, pos: number): boolean => {
-    const directive = suppressedInPlace(file, pos);
-    if (directive === undefined) return false;
-    for (const d of reported) {
-      if (d.code === UNUSED_EXPECT_ERROR && d.file === file && d.start === directive) {
-        answered?.add(d);
+  /** Does a directive in `file` cover the line of `pos`? One that does is used: it is put in `used`. */
+  const suppressedBy =
+    (used: Set<ts.Diagnostic> | undefined) =>
+    (file: ts.SourceFile, pos: number): boolean => {
+      const directive = suppressedInPlace(file, pos);
+      if (directive === undefined) return false;
+      for (const d of reported) {
+        if (d.code === UNUSED_EXPECT_ERROR && d.file === file && d.start === directive) {
+          used?.add(d);
+        }
       }
-    }
-    return true;
-  };
+      return true;
+    };
 
   /** The erased type that `t`, a type of B's or of the program made from it, refers to. */
   const erasedTypeOf = (t: ts.Type): ErasedType | undefined =>
@@ -198,6 +202,17 @@ export function survivingMemberDiagnostics(params: SurvivingMemberParams): ts.Di
     if (!isProjectSource(B, sf) || !inScope(sf.fileName)) continue;
     if (isUnchecked(A.getSourceFile(sf.fileName) ?? sf)) continue;
     checked.push(sf);
+    const { found, used } = keep("erased members", sf.fileName, () => lookIn(sf));
+    out.push(...found);
+    used.forEach((d) => answered?.add(d));
+  }
+  out.push(...structuralUseDiagnostics());
+  return out;
+
+  function lookIn(sf: ts.SourceFile): { found: ts.Diagnostic[]; used: Set<ts.Diagnostic> } {
+    const out: ts.Diagnostic[] = [];
+    const used = new Set<ts.Diagnostic>();
+    const isSuppressed = suppressedBy(used);
     const errors = reported.filter(
       (d) => d.file === sf && d.start !== undefined && d.category === ts.DiagnosticCategory.Error
     );
@@ -374,11 +389,11 @@ export function survivingMemberDiagnostics(params: SurvivingMemberParams): ts.Di
       ts.forEachChild(n, visit);
     };
     visit(sf);
+    return { found: out, used };
   }
-  out.push(...structuralUseDiagnostics());
-  return out;
 
   function structuralUseDiagnostics(): ts.Diagnostic[] {
+    const isSuppressed = suppressedBy(answered);
     const uses = structuralUses({
       B,
       erased: interfacesIn(B, erased.byDeclaration, typeOfDeclaration),

@@ -11,6 +11,7 @@
 import * as ts from "typescript";
 import type { Api, Signature7, Sync, Symbol7, Type7 } from "./api.js";
 import type { Failures } from "./failure.js";
+import { isJSDocOverload } from "./jsdoc-nodes.js";
 import { sourceOfMapped, type MappedType } from "./mapped-source.js";
 import type { Nodes } from "./nodes.js";
 import type { Questions } from "./questions.js";
@@ -287,13 +288,26 @@ class ProjectSymbol {
     return this.seven.name;
   }
   get declarations(): ts.Declaration[] | undefined {
-    const nodes = this.seven.declarations.map((d) => this.owner.nodes.from(d) as ts.Declaration);
+    const nodes = this.seven.declarations
+      .map((d) => this.owner.nodes.from(d) as ts.Declaration | undefined)
+      // TypeScript 6 has only the function that an `@overload` is on.
+      .filter((node) => node !== undefined && !isJSDocOverload(node)) as ts.Declaration[];
     return keep(this, "declarations", nodes.length > 0 ? nodes : undefined);
+  }
+  /** See `declaringFiles` of `@typesugar/core`. */
+  get declaringFiles(): readonly ts.SourceFile[] {
+    const files = this.seven.declarations.map((d) => this.owner.nodes.fileOf(d));
+    return keep(this, "declaringFiles", files);
+  }
+  /** See `declaredOnceAt` there. */
+  get declarationPlaces(): readonly number[] {
+    return this.seven.declarations.map((d) => d.index);
   }
   get valueDeclaration(): ts.Declaration | undefined {
     const { valueDeclaration: handle } = this.seven;
-    const node = handle && (this.owner.nodes.from(handle) as ts.Declaration);
-    return keep(this, "valueDeclaration", node);
+    const node = handle && (this.owner.nodes.from(handle) as ts.Declaration | undefined);
+    const own = node && isJSDocOverload(node) ? this.declarations?.[0] : node;
+    return keep(this, "valueDeclaration", own);
   }
   get parent(): ts.Symbol | undefined {
     return keep(this, "parent", this.objects.symbol(this.fetch("getParent")));
@@ -343,6 +357,15 @@ class ProjectSignature {
     const { declaration: handle } = this.seven;
     const node = handle && (this.owner.nodes.from(handle) as ts.SignatureDeclaration);
     return keep(this, "declaration", node);
+  }
+  /** See `declaringFileOf` of `@typesugar/core`. */
+  get declaringFile(): ts.SourceFile | undefined {
+    const { declaration: handle } = this.seven;
+    return handle && this.owner.nodes.fileOf(handle);
+  }
+  /** See `hasRestParameter` there. */
+  get hasRestParameter(): boolean {
+    return this.seven.hasRestParameter;
   }
   get parameters(): ts.Symbol[] {
     return keep(this, "parameters", this.objects.symbols(this.fetch("getParameters")));

@@ -3,16 +3,9 @@
  * is taken apart, the elements after a rest element, and a function in a container.
  */
 import { describe, expect, it } from "vitest";
-import * as std from "@typesugar/std";
-import { run, transformAll, typecheck } from "./external-types-harness.js";
+import { mainOf, ran } from "./external-types-harness.js";
 
-/** What `main.ts` exports as `same`, once it is transformed without a message. */
-function same(source: string): unknown {
-  const t = transformAll({ "main.ts": source });
-  expect(t.diagnostics["main.ts"]).toEqual([]);
-  expect(typecheck(t.code)).toEqual([]);
-  return run(t.code, "main.ts", { "@typesugar/std": std }).same;
-}
+const same = (source: string): unknown => ran({ "main.ts": source }).same;
 
 describe("the parts of a derived type", () => {
   // The variable of `Eq<Set<string>>` is only used by the function for `Set<string> | null`.
@@ -39,7 +32,7 @@ export const same = [[p(1, 5, 6), p(1, 5, 6)], [p(1, 5, 6), p(2, 5, 6)], [p(1), 
   });
 
   it("have no Clone if they hold a function", () => {
-    const { diagnostics } = transformAll({
+    const { said } = mainOf({
       "main.ts": `import type { Clone } from "@typesugar/std";
 export class Box<A> { constructor(readonly v: A) {} }
 /** @impl */ export function cloneBox<A>(c: Clone<A>): Clone<Box<A>> { return { clone: (b) => new Box(c.clone(b.v)) }; }
@@ -47,8 +40,6 @@ export class Box<A> { constructor(readonly v: A) {} }
 export interface P { b: Box<(() => void) | null> }
 `,
     });
-    expect(diagnostics["main.ts"].join("\n")).toMatch(
-      /TS9106.*Clone.*'P'[^]*needs Clone<\(\(\) => void\) \| null>/
-    );
+    expect(said).toMatch(/TS9106.*Clone.*'P'[^]*needs Clone<\(\(\) => void\) \| null>/);
   });
 });

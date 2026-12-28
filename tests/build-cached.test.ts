@@ -4,8 +4,9 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { oldBuilds } from "../scripts/source-stamp.mjs";
 
-const script = path.resolve(__dirname, "../scripts/build-cached.mjs");
+const scripts = path.resolve(__dirname, "../scripts");
 let home: string;
 
 const write = (checkout: string, file: string, text: string) => {
@@ -34,7 +35,8 @@ function checkout(name: string) {
     build('"app of " + fs.readFileSync("../lib/dist/index.js", "utf-8")')
   );
   fs.mkdirSync(path.join(home, name, "scripts"));
-  fs.copyFileSync(script, path.join(home, name, "scripts/build-cached.mjs"));
+  for (const file of ["build-cached.mjs", "source-stamp.mjs"])
+    fs.copyFileSync(path.join(scripts, file), path.join(home, name, "scripts", file));
   spawnSync("git", ["init", "-q"], { cwd: path.join(home, name) });
 }
 
@@ -63,6 +65,22 @@ describe("the build cache that checkouts share", () => {
     checkout("b");
   });
   afterEach(() => fs.rmSync(home, { recursive: true, force: true }));
+
+  it("a build says which sources it had, also from the cache, but not in CI", () => {
+    const old = (name: string) =>
+      oldBuilds(path.join(home, name)).map((dir: string) => path.basename(dir));
+    for (const name of ["a", "b"]) {
+      write(name, "packages/lib/src/index.ts", "one");
+      expect(build(name, "lib").status).toBe(0);
+      expect(old(name)).toEqual([]);
+      write(name, "packages/lib/src/index.ts", "two");
+      expect(old(name)).toEqual(["lib"]);
+    }
+    expect(runs("b", "lib")).toBe(0);
+    expect(build("a", "lib", { CI: "true" }).status).toBe(0);
+    write("a", "packages/lib/src/index.ts", "three");
+    expect(old("a")).toEqual([]);
+  });
 
   it("a second checkout with the same files doesn't build", () => {
     for (const name of ["a", "b"])

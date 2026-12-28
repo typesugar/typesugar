@@ -27,35 +27,102 @@
 
 import * as ts from "typescript";
 import { isSyntheticNode } from "./ast-utils.js";
+import { declaringFiles } from "./checker-internals.js";
 
-/** Directory → the package name found from it (`null`: none). */
-const packageNameByDir = new Map<string, string | null>();
+/** A package, and the folder that it is in, with `/` between names. */
+interface PackageAt {
+  readonly name: string;
+  readonly folder: string;
+}
+
+/** Directory → the package found from it (`null`: none). */
+const packageByDir = new Map<string, PackageAt | null>();
 
 /** Forget cached `package.json` lookups (tests that write fixtures to disk). */
 export function clearPackageIdentityCache(): void {
-  packageNameByDir.clear();
+  packageByDir.clear();
+  realFolders.clear();
+  manifests.clear();
 }
 
 /** The package `fileName` belongs to, or `undefined`. See the module comment. */
 export function packageNameOfFile(fileName: string): string | undefined {
+  return packageOfFile(fileName)?.name;
+}
+
+/** Folder → its real path. */
+const realFolders = new Map<string, string>();
+
+/** The real path of the folder of the package that `fileName` belongs to. */
+export function packageFolderOfFile(fileName: string): string | undefined {
+  const folder = packageOfFile(fileName)?.folder;
+  if (folder === undefined) return undefined;
+  let real = realFolders.get(folder);
+  if (real === undefined) {
+    const sys = ts.sys as ts.System | undefined;
+    real = (sys?.realpath?.(folder) ?? folder).replace(/\\/g, "/");
+    realFolders.set(folder, real);
+  }
+  return real;
+}
+
+/** What the `package.json` in a folder says. */
+const manifests = new Map<string, { readonly name?: unknown; readonly version?: unknown }>();
+
+function manifestIn(folder: string): { readonly name?: unknown; readonly version?: unknown } {
+  let manifest = manifests.get(folder);
+  if (!manifest) {
+    const text = (ts.sys as ts.System | undefined)?.readFile(`${folder}/package.json`);
+    try {
+      manifest = (JSON.parse(text ?? "{}") ?? {}) as { name?: unknown };
+    } catch {
+      manifest = {}; // Unreadable: it says nothing.
+    }
+    manifests.set(folder, manifest);
+  }
+  return manifest;
+}
+
+/** The version of the package in `folder`. */
+export function packageVersionIn(folder: string): string | undefined {
+  const { version } = manifestIn(folder);
+  return typeof version === "string" ? version : undefined;
+}
+
+/**
+ * Is `fileName` in a copy of the package `pkg`? Its folder may have another name: npm installs
+ * `"old": "npm:pkg@1"` in `node_modules/old`.
+ */
+export function isFileOfPackage(fileName: string, pkg: string): boolean {
+  if (packageNameOfFile(fileName) === pkg) return true;
+  const folder = packageFolderOfFile(fileName);
+  return folder !== undefined && manifestIn(folder).name === pkg;
+}
+
+/** Is `file` inside a `node_modules` folder? */
+export function isInNodeModules(file: string): boolean {
+  return file.split(/[\\/]/).includes("node_modules");
+}
+
+function packageOfFile(fileName: string): PackageAt | undefined {
   const normalized = fileName.replace(/\\/g, "/");
 
   const nodeModules = [...normalized.matchAll(/\/node_modules\/((?:@[^/]+\/)?[^/]+)/g)].filter(
     (m) => !m[1].startsWith(".")
   );
   const last = nodeModules[nodeModules.length - 1];
-  if (last) return last[1];
+  if (last) return { name: last[1], folder: normalized.slice(0, last.index + last[0].length) };
 
   const slash = normalized.lastIndexOf("/");
   if (slash < 0) return undefined;
-  return packageNameOfDir(normalized.slice(0, slash)) ?? undefined;
+  return packageOfDir(normalized.slice(0, slash)) ?? undefined;
 }
 
-function packageNameOfDir(dir: string): string | null {
-  const cached = packageNameByDir.get(dir);
+function packageOfDir(dir: string): PackageAt | null {
+  const cached = packageByDir.get(dir);
   if (cached !== undefined) return cached;
 
-  let found: string | null = null;
+  let found: PackageAt | null = null;
   const sys = ts.sys as ts.System | undefined;
   if (sys && dir !== "") {
     const pkgJson = `${dir}/package.json`;
@@ -68,14 +135,14 @@ function packageNameOfDir(dir: string): string | null {
       }
     }
     if (typeof name === "string" && name !== "") {
-      found = name;
+      found = { name, folder: dir };
     } else {
       const slash = dir.lastIndexOf("/");
       const parent = slash > 0 ? dir.slice(0, slash) : slash === 0 && dir !== "/" ? "/" : "";
-      found = parent && parent !== dir ? packageNameOfDir(parent) : null;
+      found = parent && parent !== dir ? packageOfDir(parent) : null;
     }
   }
-  packageNameByDir.set(dir, found);
+  packageByDir.set(dir, found);
   return found;
 }
 
@@ -106,10 +173,14 @@ export function declaredExportOf(
   }
 }
 
-/** {@link declaredExportOf}, for a symbol the checker has already found. */
+/**
+ * {@link declaredExportOf}, for a symbol the checker has already found. Whoever looks for some
+ * exports says which with `isWanted`: what isn't one needn't be looked for in its file's exports.
+ */
 export function declaredExportOfSymbol(
   checker: ts.TypeChecker,
-  found: ts.Symbol
+  found: ts.Symbol,
+  isWanted?: (module: string, name: string) => boolean
 ): { module: string; name: string } | undefined {
   let symbol = found;
   while (symbol.flags & ts.SymbolFlags.Alias) {
@@ -117,14 +188,15 @@ export function declaredExportOfSymbol(
     if (next === symbol) break;
     symbol = next;
   }
-  const decl = symbol.getDeclarations()?.[0];
-  if (!decl) return undefined;
+  const file = declaringFiles(symbol).at(0);
+  // A script exports nothing.
+  if (!file || !ts.isExternalModule(file)) return undefined;
+  const module = packageNameOfFile(file.fileName);
+  if (!module || isWanted?.(module, symbol.name) === false) return undefined;
   // Only what its file exports is part of a package's identity: a local
   // function that happens to share an export's name (in the same package)
   // is not that export.
-  if (!isExportOfItsFile(checker, symbol, decl.getSourceFile())) return undefined;
-  const module = packageNameOfFile(decl.getSourceFile().fileName);
-  return module ? { module, name: symbol.name } : undefined;
+  return isExportOfItsFile(checker, symbol, file) ? { module, name: symbol.name } : undefined;
 }
 
 function isExportOfItsFile(

@@ -124,13 +124,13 @@ interface Found {
   /** `<file>#<name>`. */
   id: string;
   name: string;
+  /** The typeclass and its arguments: `Normed`, and `number[], number`. */
   typeclass: string;
-  /** The typeclass's arguments, the first as the scanner reads it. */
-  args: string[];
+  argument: string;
   /** The typeclass's declaration, as `<file>#<name>`. */
   declared: string;
   tagged: boolean;
-  /** The typeclass, and each argument that its package exports, as `import type { … }` lines. */
+  /** The typeclass, and the arguments that a package exports, as `import type { … }` lines. */
   imports: string[];
   /** The typeclass's name in those: sql exports its older `Meta` as `LegacyMeta`. */
   importedAs: string;
@@ -226,27 +226,27 @@ function instanceConstants({ program, files }: Sources): Found[] {
         }
         const [from, home] = [file, typeclassFile.fileName].map((f) => relative(f).split("/")[1]);
         const importedAs = exportedName(home, (symbol) => symbol === typeclass) ?? typeclassName;
-        const others = ts.isTypeReferenceNode(annotated)
-          ? (annotated.typeArguments ?? []).slice(1).map((type) => type.getText())
-          : [];
-        const named = [forTypeString.split("<")[0], ...others].flatMap((arg) => {
+        const written = ts.isTypeReferenceNode(annotated) ? (annotated.typeArguments ?? []) : [];
+        const args = [forTypeString, ...written.slice(1).map((node) => node.getText())];
+        const imported = args.flatMap((arg) => {
+          const [name] = arg.split("<");
           // fp has instances for type-system's `ArrayF`.
           const owner = [from, "type-system"].find((dir) =>
-            exportedName(dir, ({ name }) => name === arg)
+            exportedName(dir, (symbol) => symbol.name === name)
           );
-          return owner ? [`import type { ${arg} } from "@typesugar/${owner}";`] : [];
+          return owner ? [`import type { ${name} } from "@typesugar/${owner}";`] : [];
         });
         return {
           id: `${relative(file)}#${exportName}`,
           name: exportName,
           typeclass: typeclassName,
-          args: [forTypeString, ...others],
+          argument: args.join(", "),
           declared: `${relative(typeclassFile.fileName)}#${typeclassName}`,
           tagged: ts
             .getJSDocTags(origin)
             .some((tag) => tag.tagName.text === "impl" && isJSDocTagAtLineStart(tag)),
           importedAs,
-          imports: [`import type { ${importedAs} } from "@typesugar/${home}";`, ...named],
+          imports: [`import type { ${importedAs} } from "@typesugar/${home}";`, ...imported],
         };
       })
   );
@@ -255,10 +255,10 @@ function instanceConstants({ program, files }: Sources): Found[] {
 /** What `summon` gives for each constant's type in a project that has `pkg` installed as it is built. */
 function summoned(pkg: string, constants: readonly Found[]) {
   // The tag type of a do-notation instance isn't exported, so it is read off the constant.
-  const type = ({ name, importedAs, args }: Found) =>
-    args[0].startsWith("_")
+  const type = ({ name, importedAs, argument }: Found) =>
+    argument.startsWith("_")
       ? `${importedAs}<typeof import("${pkg}").${name} extends ${importedAs}<infer F> ? F : never>`
-      : `${importedAs}<${args.join(", ")}>`;
+      : `${importedAs}<${argument}>`;
   const text = [
     `import { summon } from "typesugar";`,
     `import "${pkg}";`,
@@ -381,7 +381,7 @@ describe("the instances that typesugar's packages declare", () => {
   it("have an @impl tag, or a reason to have none", () => {
     const missing = ours
       .filter(({ id, tagged }) => !tagged && !(id in PASSED_ONLY))
-      .map(({ id, typeclass, args }) => `${id}: ${typeclass}<${args.join(", ")}>`);
+      .map(({ id, typeclass, argument }) => `${id}: ${typeclass}<${argument}>`);
     expect(missing, HOW).toEqual([]);
   });
 
@@ -453,13 +453,13 @@ describe("the instances that typesugar's packages declare", () => {
 
   /** Each package that exports tagged constants, and how many there are at least. */
   const SUMMONED: [pkg: string, atLeast: number][] = [
-    ["collections", 1],
     ["std", 71],
     ["sql", 10],
     ["effect", 6],
     ["fp", 5],
     ["math", 6],
     ["validate", 1],
+    ["collections", 1],
   ];
 
   it("are checked against summon for each package that exports some", () => {

@@ -4,16 +4,14 @@
  * that decided, and the way out.
  */
 import { describe, it, expect } from "vitest";
-import { transformAll, type Files } from "./external-types-harness.js";
+import { ALWAYS_EQUAL as EQ, mainOf, saidIn, type Files } from "./external-types-harness.js";
 
 /** The diagnostics of `main.ts`, without the `[TS…]` of hints that aren't about this. */
 function said(code: string, others: Files = {}): string[] {
-  const files = { ...others, "main.ts": `import { derive } from "typesugar";\n${code}` };
-  return transformAll(files).diagnostics["main.ts"];
+  return saidIn({ ...others, "main.ts": `import { derive } from "typesugar";\n${code}` });
 }
 
 const STD = `import type { Clone, Eq, Hash, Json } from "@typesugar/std";`;
-const EQ = "{ equals: () => true, notEquals: () => false }";
 const CASELESS = `const caseless: Eq<string> = ${EQ};`;
 
 describe("TS9054: a field now uses an instance that 0.5 ignored", () => {
@@ -391,5 +389,34 @@ describe("TS9109: Eq uses an instance for a field, and Hash doesn't", () => {
 /** @derive(Eq, Hash) */ interface Key { name: string }
 /** @derive(Eq) */ interface Only { name: string }`);
     expect(codes.filter((d) => d.includes("TS9109"))).toEqual([]);
+  });
+});
+
+describe("TS9052: a tie in what an instance needs", () => {
+  it("names the typeclass of the two that fit", () => {
+    const [error] = said(`import type { Eq, Ord } from "@typesugar/std";
+interface Money { cents: number }
+interface Sorted<A> { items: A[] }
+/** @impl */ const byCents: Ord<Money> = { compare: (a, b) => a.cents - b.cents } as Ord<Money>;
+/** @impl */ const byName: Ord<Money> = { compare: () => 0 } as Ord<Money>;
+/** @impl */ function eqSorted<A>(O: Ord<A>): Eq<Sorted<A>> { return ${EQ}; }
+/** @derive(Eq) */ interface Order { lines: Sorted<Money> }`).filter((d) => d.startsWith("error"));
+    expect(error).toContain("[TS9052] Two instances fit Ord<Money> equally well");
+    expect(error).toContain("The field is `lines`");
+  });
+});
+
+describe("the help for a field that a derive refuses", () => {
+  it.each(["Ord", "Hash", "Show"])("%s doesn't ask for an instance that it wouldn't use", (tc) => {
+    const derive = (type: string): string =>
+      mainOf({
+        "main.ts": `import type { ${tc} } from "typesugar";
+class Money { constructor(readonly cents: number) {} }
+/** @derive(${tc}) */ export interface Order { at: ${type} }
+`,
+      }).said;
+    expect(derive("Money")).toContain("[TS9106]");
+    expect(derive("Money")).not.toContain("Declare one");
+    expect(derive("Money[]")).toContain(`: ${tc}<Money[]> = …`);
   });
 });

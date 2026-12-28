@@ -8,12 +8,15 @@
  */
 
 import * as ts from "typescript";
-import { isProjectSource } from "@typesugar/core";
+import { isProjectSource, keepFor } from "@typesugar/core";
 import type { Api, Node7, Signature7, Sync, Symbol7, Type7 } from "./api.js";
+import { AskingAhead, calledFor } from "./ahead.js";
 import { Failures } from "./failure.js";
 import { Nodes } from "./nodes.js";
 import { isLocalSymbol, Objects, refusingUnknown, sevenOf } from "./objects.js";
-import { prefetch } from "./prefetch.js";
+import { placeOfScope, whereToAsk } from "./one-place.js";
+import { editedFiles } from "./open.js";
+import { InTheSamePlace } from "./prefetch.js";
 import { meaningIn } from "./printed-names.js";
 import { Questions } from "./questions.js";
 import { Scope } from "./scope.js";
@@ -33,6 +36,8 @@ interface Internal {
     flags?: ts.TypeFormatFlags
   ): string;
   createArrayType(element: ts.Type): ts.Type;
+  /** For `@typesugar/core`'s `symbolsAtLocations`: asks about them all in one message. */
+  aboutToAskSymbolsAt(nodes: readonly ts.Node[]): void;
   /** 7.1 can't make a type. `@typesugar/core`'s `hasUnknownKeys` does without this one. */
   getIndexType: undefined;
   /** The same: `withoutShortCircuit` does without. */
@@ -41,12 +46,23 @@ interface Internal {
 
 type Shape = Partial<ts.TypeChecker> & Internal;
 
-/** The checker of `program`, whose counterpart in 7 is `program7`. */
+/** Macros look at a declaration here and there in a library, and at most of a small one. */
+const MOST_IN_A_LIBRARY = 256;
+
+const isNeverNullish = ({ flags }: ts.Type): boolean =>
+  (flags & (ts.TypeFlags.Object | ts.TypeFlags.String | ts.TypeFlags.Number)) !== 0;
+
+/**
+ * The checker of `program`, whose counterpart in 7 is `program7`. `asksAhead`: will it be asked
+ * about most of a file, as macros ask, once it is asked about one node? `before`: the program that
+ * an edit made this one of.
+ */
 export function createChecker(
   program: ts.Program,
   api: Api,
   program7: Sync.Program,
-  failures: Failures
+  failures: Failures,
+  { asksAhead = true, before }: { asksAhead?: boolean; before?: ts.Program } = {}
 ): ts.TypeChecker {
   const seven = program7.getProject().checker;
   const nodes = new Nodes(program, program7, api.ast, failures);
@@ -60,25 +76,30 @@ export function createChecker(
       (seven[method] as unknown as (...of: unknown[]) => T)(...about)
     );
 
-  const asked = new Set<ts.SourceFile>();
-  /** 7's node, after the usual questions about a file that macros see for the first time. */
-  const counterpart = (node: ts.Node | undefined): Node7 | undefined => {
-    const node7 = nodes.of(node);
-    if (!node7) return undefined;
-    const file = ts.getParseTreeNode(node)!.getSourceFile();
-    if (!asked.has(file)) {
-      asked.add(file);
-      if (isProjectSource(program, file)) {
-        prefetch(file, api, seven, nodes, questions);
-      }
-    }
-    return node7;
-  };
+  /** The most nodes in a place of a file that are asked about together. */
+  const mostIn = (file: ts.SourceFile): number =>
+    !asksAhead ? 0 : isProjectSource(program, file) ? Infinity : MOST_IN_A_LIBRARY;
+  const inTheSamePlace = new InTheSamePlace(
+    api,
+    seven,
+    nodes,
+    questions,
+    mostIn,
+    (symbols, types) => {
+      ahead.names(symbols);
+      ahead.types(types);
+    },
+    before ? editedFiles(before, program) : []
+  );
+  const counterpart = (node: ts.Node | undefined): Node7 | undefined => nodes.of(node);
 
   /** A question about a node; undefined for a node that 7 can't know. */
   const at = <T>(method: Method, node: ts.Node): T | undefined => {
-    const node7 = counterpart(node);
-    return node7 && ask<T>(method, node7);
+    const written = ts.getParseTreeNode(node);
+    const node7 = written && counterpart(whereToAsk(method, written));
+    if (!node7) return undefined;
+    inTheSamePlace.beforeAsking(method, written, node7);
+    return ask<T>(method, node7);
   };
   const typeAt = (method: Method, node: ts.Node) => objects.type(at<Type7>(method, node));
   const symbolAt = (method: Method, node: ts.Node) => objects.symbol(at<Symbol7>(method, node));
@@ -103,17 +124,21 @@ export function createChecker(
       keyType: objects.type(info.keyType),
       type: objects.type(info.valueType),
       isReadonly: info.isReadonly,
-      declaration:
-        info.declaration && (nodes.from(info.declaration) as ts.IndexSignatureDeclaration),
+      get declaration() {
+        const { declaration } = info;
+        return declaration && (nodes.from(declaration) as ts.IndexSignatureDeclaration);
+      },
     };
 
   const predicates = new Map<Sync.TypePredicate, ts.TypePredicate>();
   const predicates7 = new Map<ts.TypePredicate, Sync.TypePredicate>();
 
   const properties = new Properties(
+    program,
     ask,
     () => objects,
-    () => scope.scriptFile()
+    () => scope.scriptFile(),
+    (type) => questions.has("getPropertiesOfType", [sevenOf(type)])
   );
 
   /** `SymbolFlags.All` is every bit in TypeScript 6, and every flag there is in 7. */
@@ -125,7 +150,24 @@ export function createChecker(
 
   const checker: Shape = {
     // Of a node
-    getSymbolAtLocation: (node) => symbolAt("getSymbolAtLocation", node),
+    getSymbolAtLocation(node) {
+      const written = ts.getParseTreeNode(node);
+      if (!written || !ts.isSourceFile(written)) return symbolAt("getSymbolAtLocation", node);
+      // Not by its node, for which 7 would send the whole file's syntax.
+      const isKnown = program.getSourceFile(written.fileName) === written;
+      return isKnown ? objects.symbol(ask("getSymbolOfSourceFile", written.fileName)) : undefined;
+    },
+    aboutToAskSymbolsAt(asked) {
+      const method = "getSymbolAtLocation";
+      const written = asked.flatMap((node) => ts.getParseTreeNode(node) ?? []);
+      const unknown = inTheSamePlace.unknownAmong(
+        method,
+        written.filter((node) => !ts.isSourceFile(node))
+      );
+      if (unknown.length === 0) return;
+      const symbols = questions.send(method, () => seven.getSymbolAtLocation(unknown));
+      unknown.forEach((node7, i) => questions.give(method, [node7], symbols[i]));
+    },
     getTypeAtLocation: (node) => typeAt("getTypeAtLocation", node) ?? errorType(),
     getTypeFromTypeNode: (node) => typeAt("getTypeFromTypeNode", node) ?? errorType(),
     getResolvedSignature(node, candidates, argumentCount) {
@@ -148,7 +190,7 @@ export function createChecker(
     isOptionalParameter: (node) => at("isOptionalParameter", node) ?? false,
     getSymbolsInScope: (node, meaning) => scope.at(node, known(meaning)),
     resolveName(name, location, meaning, excludeGlobals) {
-      const node7 = counterpart(location);
+      const node7 = counterpart(location && placeOfScope(name, location));
       return objects.symbol(ask("resolveName", name, known(meaning), node7, !!excludeGlobals));
     },
 
@@ -157,17 +199,27 @@ export function createChecker(
       const node7 = counterpart(node);
       return node7 ? objects.type(of("getTypeOfSymbolAtLocation", symbol, node7))! : errorType();
     },
-    getTypeOfSymbol: (symbol) =>
-      isLocalSymbol(symbol) ? errorType() : objects.type(of("getTypeOfSymbol", symbol))!,
+    getTypeOfSymbol(symbol) {
+      if (isLocalSymbol(symbol)) return errorType();
+      return objects.type(of("getTypeOfSymbol", symbol))!;
+    },
     getDeclaredTypeOfSymbol: (symbol) =>
       isLocalSymbol(symbol) ? errorType() : objects.type(of("getDeclaredTypeOfSymbol", symbol))!,
-    getAliasedSymbol: symbolOf("getAliasedSymbol") as ts.TypeChecker["getAliasedSymbol"],
-    getImmediateAliasedSymbol: symbolOf("getImmediateAliasedSymbol"),
+    getAliasedSymbol(symbol) {
+      return objects.symbol(of("getAliasedSymbol", symbol));
+    },
+    getImmediateAliasedSymbol(symbol) {
+      return objects.symbol(of("getImmediateAliasedSymbol", symbol));
+    },
     getExportSymbolOfSymbol: symbolOf(
       "getExportSymbolOfSymbol"
     ) as ts.TypeChecker["getExportSymbolOfSymbol"],
     getMergedSymbol: symbolOf("getMergedSymbol") as ts.TypeChecker["getMergedSymbol"],
-    getExportsOfModule: (symbol) => objects.symbols(of("getExportsOfModule", symbol)),
+    getExportsOfModule(symbol) {
+      const symbols = of<readonly Symbol7[]>("getExportsOfModule", symbol);
+      ahead.exports(symbols);
+      return objects.symbols(symbols);
+    },
     tryGetMemberInModuleExports: (name, symbol) =>
       objects.symbol(of("getMemberInModuleExports", symbol, name)),
     getFullyQualifiedName: (symbol) => of("getFullyQualifiedName", symbol),
@@ -178,7 +230,11 @@ export function createChecker(
     getAmbientModules: () => objects.symbols(ask("getAmbientModules")),
 
     // Of a type
-    getPropertiesOfType: (type) => properties.of(type),
+    getPropertiesOfType(type) {
+      const symbols = of<readonly Symbol7[]>("getPropertiesOfType", type);
+      ahead.propertiesOfType(symbols);
+      return objects.symbols(symbols);
+    },
     getPropertyOfType: (type, name) => properties.named(type, name),
     getPrivateIdentifierPropertyOfType(type, name, node) {
       const node7 = counterpart(node);
@@ -187,12 +243,19 @@ export function createChecker(
     getTypeOfPropertyOfType: (type, name) =>
       objects.type(of("getTypeOfPropertyOfType", type, name)),
     getAugmentedPropertiesOfType: (type) => type.getApparentProperties(),
-    getSignaturesOfType: (type, kind) =>
-      of<readonly Signature7[]>("getSignaturesOfType", type, kind).map(
+    getSignaturesOfType(type, kind) {
+      const target = calledFor(type);
+      if (target !== type && checker.getSignaturesOfType!(target, kind).length === 0) {
+        return [];
+      }
+      return of<readonly Signature7[]>("getSignaturesOfType", type, kind).map(
         (signature) => objects.signature(signature)!
-      ),
-    getIndexInfosOfType: (type) =>
-      of<readonly Sync.IndexInfo[]>("getIndexInfosOfType", type).map((info) => indexInfo(info)!),
+      );
+    },
+    getIndexInfosOfType(type) {
+      const infos = of<readonly Sync.IndexInfo[]>("getIndexInfosOfType", type);
+      return infos.map((info) => indexInfo(info)!);
+    },
     getIndexInfoOfType: (type, kind) => indexInfo(of("getIndexInfoOfType", type, kind)),
     getIndexTypeOfType: (type, kind) => objects.type(of("getIndexTypeOfType", type, kind)),
     getBaseTypes: (type) => objects.types(of("getBaseTypes", type)) as ts.BaseType[],
@@ -201,13 +264,18 @@ export function createChecker(
     ) as ts.TypeChecker["getBaseTypeOfLiteralType"],
     getWidenedType: typeOf("getWidenedType") as ts.TypeChecker["getWidenedType"],
     getAwaitedType: typeOf("getAwaitedType"),
-    getNonNullableType: typeOf("getNonNullableType") as ts.TypeChecker["getNonNullableType"],
+    getNonNullableType: (type) =>
+      isNeverNullish(type) ? type : typeOf("getNonNullableType")(type)!,
     getNullableType: (type, flags) => objects.type(of<Type7>("getNullableType", type, flags)),
     getApparentType: typeOf("getApparentType") as ts.TypeChecker["getApparentType"],
     getBaseConstraintOfType: typeOf("getBaseConstraintOfType"),
     getDefaultFromTypeParameter: typeOf("getDefaultFromTypeParameter"),
     getTypeArguments: (type) => objects.types(of("getTypeArguments", type)),
-    isArrayType: (type) => of("isArrayType", type),
+    isArrayType(type) {
+      // `T[]` is a reference to `Array`: one question for all of them.
+      const { target } = type as ts.TypeReference;
+      return target !== undefined && of("isArrayType", target);
+    },
     isTupleType: (type) => of("isTupleType", type),
     isArrayLikeType: (type) => of("isArrayLikeType", type),
     isTypeAssignableTo: (source, target) =>
@@ -314,6 +382,7 @@ export function createChecker(
     { checker: checker as ts.TypeChecker, nodes, questions, failures },
     api.sync
   );
+  const ahead = new AskingAhead(api, seven, questions, objects);
   const scope = new Scope(program, api, seven, nodes, objects, questions, failures);
   return checker as ts.TypeChecker;
 }
@@ -324,9 +393,10 @@ const FOR_ALL = ["Object", "Function", "CallableFunction", "NewableFunction"];
 /** A type's properties. */
 class Properties {
   private readonly lists = new Map<ts.Type, { first?: string; all?: Map<string, ts.Symbol> }>();
-  private forAll: Set<string> | undefined;
+  private forAll: ReadonlySet<string> | undefined;
 
   constructor(
+    private readonly program: ts.Program,
     private readonly ask: <T>(
       method:
         | "getPropertiesOfType"
@@ -336,7 +406,8 @@ class Properties {
       ...about: unknown[]
     ) => T,
     private readonly objects: () => Objects,
-    private readonly script: () => ts.SourceFile | undefined
+    private readonly script: () => ts.SourceFile | undefined,
+    private readonly isKnown: (type: ts.Type) => boolean
   ) {}
 
   of(type: ts.Type): ts.Symbol[] {
@@ -353,23 +424,32 @@ class Properties {
       this.objects().symbol(this.ask<Symbol7>("getPropertyOfType", sevenOf(type), name));
     let list = this.lists.get(type);
     if (!list) this.lists.set(type, (list = { first: name }));
-    if (list.first === name) return askFor();
+    if (list.first === name && !this.isKnown(type)) return askFor();
     list.all ??= new Map(this.of(type).map((p) => [p.escapedName as string, p]));
     const escaped = ts.escapeLeadingUnderscores(name) as string;
     return list.all.get(escaped) ?? (this.namesForAll().has(escaped) ? askFor() : undefined);
   }
 
+  /** After an edit they are the same, unless it changed something global. */
   private namesForAll(): ReadonlySet<string> {
-    if (this.forAll) return this.forAll;
+    const script = this.script();
+    return (this.forAll ??= keepFor(this.program)(
+      "the names that every object has",
+      script?.fileName ?? "",
+      () => this.findNamesForAll(script)
+    ));
+  }
+
+  private findNamesForAll(script: ts.SourceFile | undefined): Set<string> {
     const names = new Set<string>();
     const { checker, nodes } = this.objects().owner;
-    const script = nodes.of(this.script());
+    const script7 = nodes.of(script);
     for (const name of FOR_ALL) {
-      const symbol = this.ask<Symbol7>("resolveName", name, SymbolFlags.Interface, script, false);
+      const symbol = this.ask<Symbol7>("resolveName", name, SymbolFlags.Interface, script7, false);
       if (!symbol) continue;
       const type = checker.getDeclaredTypeOfSymbol(this.objects().symbol(symbol));
       for (const property of this.of(type)) names.add(property.escapedName as string);
     }
-    return (this.forAll = names);
+    return names;
   }
 }

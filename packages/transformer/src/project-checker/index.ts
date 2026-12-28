@@ -10,16 +10,19 @@ import * as ts from "typescript";
 import { config } from "@typesugar/core";
 import type { ExpandedProgramRequest } from "@typesugar/transformer-core";
 import { hasNewerTypeScript, runnableTypeScript } from "../project-typescript.js";
-import { type Api, messageOf, startApi, stopApi, stopIfEnded } from "./api.js";
+import { type Api, startApi } from "./api.js";
 export type { OutputOf7, ProgramOf7 } from "./expanded-program.js";
-export { ProjectCheckerError } from "./failure.js";
-import { createChecker } from "./checker.js";
+export { ProjectCheckerError, unansweredByProject } from "./failure.js";
 import { type OptionsOf7, ProgramOf7 } from "./expanded-program.js";
-import { CHECK, Failures, ProjectCheckerError } from "./failure.js";
-import { openProgram } from "./open.js";
+import { CHECK, Failures, registerFailures, unansweredByProject } from "./failure.js";
+import { createLazyFile } from "./lazy-file.js";
+import { type Asked, type Kept, open } from "./opened-program.js";
 
-/** Programs that have asked for the project's checker, and got it. */
-const failuresOf = new WeakMap<ts.Program, Failures>();
+interface UseOptions {
+  /** The project's program before an edit, which can't be asked anything once this one is. */
+  readonly last?: ts.Program;
+  readonly warn?: (message: string) => void;
+}
 
 /**
  * Has `program` give out the checker of its project's TypeScript, when the
@@ -29,7 +32,7 @@ const failuresOf = new WeakMap<ts.Program, Failures>();
  */
 export function useProjectChecker(
   program: ts.Program,
-  warn: (message: string) => void = warnOnce
+  { last, warn = warnOnce }: UseOptions = {}
 ): void {
   const wanted: unknown = config.get("checker");
   if (wanted === undefined || wanted === "built-in") return;
@@ -40,17 +43,45 @@ export function useProjectChecker(
     return;
   }
   keys.set(program, checkerKey(program.getCompilerOptions(), wanted));
-  const ownChecker = program.getTypeChecker;
-  let checker: ts.TypeChecker | undefined;
-  program.getTypeChecker = () => {
-    if (checker) return checker;
-    const opened = open(program);
-    if (typeof opened !== "string") return (checker = opened);
+  const { getTypeChecker, getSemanticDiagnostics } = program;
+  let asked: Asked | undefined;
+  const kept: Kept = { before: last && keptOf.get(last) };
+  keptOf.set(program, kept);
+  const ask = (): Asked => {
+    if (asked) return asked;
+    const opened = open(program, kept);
+    if (typeof opened !== "string") return (asked = opened);
     keys.delete(program);
     warn(`\`checker: "project"\` can't be used: ${opened}. Macros ask TypeScript 6's checker.`);
-    program.getTypeChecker = ownChecker;
-    return ownChecker();
+    Object.assign(program, { getTypeChecker, getSemanticDiagnostics });
+    return program;
   };
+  program.getTypeChecker = () => ask().getTypeChecker();
+  // Of what macros are given, and leave out: the expanded code is checked by another program.
+  program.getSemanticDiagnostics = (file, token) => ask().getSemanticDiagnostics(file, token);
+}
+
+/**
+ * `host`, for programs that `useProjectChecker` is for: if the project's checker is asked,
+ * a declaration file is parsed only when something reads its syntax.
+ */
+export function withLazyFiles(host: ts.CompilerHost, options: ts.CompilerOptions): ts.CompilerHost {
+  if (checkerKey(options, config.get("checker")) === undefined) return host;
+  // A host can be an instance of a class.
+  const lazy: ts.CompilerHost = Object.create(host);
+  lazy.getSourceFile = (fileName, versionOrOptions, ...rest) => {
+    if (!/\.d\.[cm]?ts$/.test(fileName)) {
+      return host.getSourceFile(fileName, versionOrOptions, ...rest);
+    }
+    const text = host.readFile(fileName);
+    if (text === undefined) return undefined;
+    const parsing =
+      typeof versionOrOptions === "number"
+        ? { languageVersion: versionOrOptions }
+        : versionOrOptions;
+    return createLazyFile(fileName, text, parsing, options);
+  };
+  return lazy;
 }
 
 /** The options of a command that only writes declarations. */
@@ -60,8 +91,8 @@ export const onlyDeclarations = { declaration: true, emitDeclarationOnly: true, 
  * What makes the program that the expanded code is checked with, for a project that has
  * TypeScript 7.1 or later: the project's own. Undefined for a project with an older one, and for
  * one whose TypeScript can't be asked, which `warn` is told. `options` are for those that the
- * command changes: what it writes decides which of 7's errors about the options hold. Each program is made by changing the last one, which can't be asked
- * anything after that.
+ * command changes: what it writes decides which of 7's errors about the options hold. Each program
+ * is made by changing the last one, which can't be asked anything after that.
  */
 export function projectProgramMaker(
   configPath: string,
@@ -86,15 +117,17 @@ export function projectProgramMaker(
   }
   let last: { readonly made: ProgramOf7; readonly api: Api } | undefined;
   const make = (request: ExpandedProgramRequest, api: Api): ProgramOf7 => {
-    const before =
-      last?.api === api && !unansweredByProject(last.made.program) ? last.made : undefined;
+    const made = last?.api === api ? last.made : undefined;
+    const canGoOn = made && !unansweredByProject(made.program);
+    if (made && !canGoOn) made.dispose();
     last = undefined; // unless this one can be made
     const failures = new Failures(api, CHECK);
     const given = options as OptionsOf7;
-    const made = new ProgramOf7(request, configFile, api, failures, given, before);
-    failuresOf.set(made.program, failures);
-    last = { made, api };
-    return made;
+    const next = [request, configFile, api, failures, given] as const;
+    const now = new ProgramOf7(...next, canGoOn ? made : undefined);
+    registerFailures(now.program, failures);
+    last = { made: now, api };
+    return now;
   };
   return (request) => {
     const now = start();
@@ -110,14 +143,7 @@ export function projectProgramMaker(
   };
 }
 
-/**
- * The error (TS9706) for what the project's checker couldn't answer about `program`.
- * The command has to report it, as the macro that asked may have caught the exception,
- * and no cache may keep what was made.
- */
-export const unansweredByProject = (
-  program: ts.Program | null | undefined
-): ProjectCheckerError | undefined => (program ? failuresOf.get(program)?.first : undefined);
+const keptOf = new WeakMap<ts.Program, Kept>();
 
 /** By program: {@link checkerKey}. */
 const keys = new WeakMap<ts.Program, string | undefined>();
@@ -133,34 +159,6 @@ export function checkerKey(options: ts.CompilerOptions, wanted: unknown): string
   if (wanted !== "project" || typeof options.configFilePath !== "string") return undefined;
   const typescript = runnableTypeScript(options.configFilePath);
   return typeof typescript === "string" ? undefined : `TypeScript ${typescript.version}`;
-}
-
-function open(program: ts.Program): ts.TypeChecker | string {
-  const { configFilePath } = program.getCompilerOptions();
-  if (typeof configFilePath !== "string") return "there is no tsconfig.json";
-  const configFile = path.resolve(configFilePath);
-  const typescript = runnableTypeScript(configFile);
-  if (typeof typescript === "string") {
-    return `it needs TypeScript 7.1 or later, and the project has ${typescript}`;
-  }
-  for (let isAgain = false; ; isAgain = true) {
-    const api = startApi(typescript, path.dirname(configFile));
-    if (typeof api === "string") return `the project has ${api}`;
-    try {
-      const program7 = openProgram(program, configFile, api);
-      if (typeof program7 === "string") return `with TypeScript ${api.version}, ${program7}`;
-      const failures = new Failures(api);
-      const checker = createChecker(program, api, program7, failures);
-      failuresOf.set(program, failures);
-      return checker;
-    } catch (error) {
-      // With no stack left an answer can be unread: it can't be asked whether it has ended.
-      if (error instanceof RangeError) stopApi(api);
-      // One that has ended since the last program is replaced.
-      else if (stopIfEnded(api) && !isAgain) continue;
-      return `TypeScript ${api.version} can't open the project (${messageOf(error)})`;
-    }
-  }
 }
 
 const warned = new Set<string>();

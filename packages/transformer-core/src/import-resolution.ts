@@ -13,6 +13,8 @@ import {
   globalRegistry,
   type MacroDefinition,
   type MacroRegistry,
+  isDeclaredHere,
+  isLocalVariable,
   isSyntheticNode,
   type StandaloneExtensionInfo,
   receiverMatchesFirstParam,
@@ -20,6 +22,8 @@ import {
   packageNameOfFile,
   packageOfSpecifier,
   cloneNodeDeep,
+  declaringFiles,
+  filesOfImport,
   isProjectSource,
   eraseStatement,
 } from "@typesugar/core";
@@ -29,6 +33,7 @@ import {
   inactiveExtensionImportTags,
   type ExtensionImportEnv,
 } from "@typesugar/macros";
+import { safeGetNodeText } from "./transformer-utils.js";
 
 // ---------------------------------------------------------------------------
 // Import tracking
@@ -714,6 +719,9 @@ export function moduleMatchesMacro(importedModule: string, macroModule: string):
 // that starts from a name picks among `candidatesFor(name, kind)` using the
 // file's imports, never registration order.
 //
+// Where two versions of a macro's package are installed, a name gives the one that the loader
+// finds from the file (`filesFoundFor`), and a symbol the one that its import leads to.
+//
 // The registry and the imports these read are populated before the visitor
 // pass (macro packages register at load time; a file's import declarations
 // are never synthesized mid-pass), so there is no same-pass-visibility concern
@@ -754,6 +762,74 @@ function bareNameLookup(name: string, kind: MacroDefinition["kind"]): MacroDefin
       // A label is never looked up by name: each file's imports decide what
       // it means (PEP-066 §6, `globalResolutionScope.getLabelBinding`).
       return undefined;
+  }
+}
+
+/**
+ * The version of `macro` that `sourceFile` sees, by what the loader finds for its imports: for a name
+ * that no import binds.
+ */
+function copySeenBy(
+  sourceFile: ts.SourceFile | undefined,
+  macro: MacroDefinition | undefined
+): MacroDefinition | undefined {
+  return macro && globalRegistry.copyFor(macro, sourceFile ? filesFoundForImports(sourceFile) : []);
+}
+
+/**
+ * What {@link filesFoundForImports} gave, as every tag asks for it. It holds for one transform of the
+ * file ({@link forgetFoundFor}), and until another macro is loaded.
+ */
+const foundForImports = new WeakMap<
+  ts.SourceFile,
+  { readonly version: number | undefined; readonly files: readonly string[] }
+>();
+
+/** Another package may be installed since the last transform of `sourceFile`. */
+export function forgetFoundFor(sourceFile: ts.SourceFile): void {
+  foundForImports.delete(sourceFile);
+}
+
+function filesFoundForImports(sourceFile: ts.SourceFile): readonly string[] {
+  const { version } = globalRegistry as { version?: number };
+  const known = foundForImports.get(sourceFile);
+  if (known && known.version === version) return known.files;
+  const files = sourceFile.statements.flatMap((stmt) => {
+    if (!ts.isImportDeclaration(stmt) && !ts.isExportDeclaration(stmt)) return [];
+    const { moduleSpecifier } = stmt;
+    if (!moduleSpecifier || !ts.isStringLiteral(moduleSpecifier)) return [];
+    return globalRegistry.filesFoundFor(moduleSpecifier.text, sourceFile.fileName);
+  });
+  foundForImports.set(sourceFile, { version, files });
+  return files;
+}
+
+/**
+ * The files that say which version of a macro `symbol` is. `on` is what it is written on, as in
+ * `ns.which`: the imports are those of `ns`.
+ */
+function filesSaying(
+  typeChecker: ts.TypeChecker,
+  sourceFile: ts.SourceFile,
+  symbol: ts.Symbol,
+  on?: ts.Expression
+): Iterable<string> {
+  return filesOfImport(typeChecker, sourceFile, symbol, namespacesIn(typeChecker, symbol, on));
+}
+
+/** What `symbol` is read from in `on`, the nearest first, each with the name that is read from it. */
+function* namespacesIn(
+  typeChecker: ts.TypeChecker,
+  symbol: ts.Symbol,
+  on: ts.Expression | undefined
+): Generator<{ symbol: ts.Symbol; member: string }> {
+  let member = symbol.name;
+  for (let at = on; at; ) {
+    const namespace = typeChecker.getSymbolAtLocation(at);
+    if (namespace) yield { symbol: namespace, member };
+    if (!ts.isPropertyAccessExpression(at)) return;
+    member = at.name.text;
+    at = at.expression;
   }
 }
 
@@ -809,16 +885,11 @@ export function fallbackNameLookupWithImports(
     ...candidatesFor(importedName, kind),
     ...(importedName === "default" ? candidatesFor(name, kind) : []),
   ];
-  return (
-    macroImportedFrom(
-      sourceFile,
-      name,
-      kind,
-      { module: imp.module, name: importedName },
-      candidates,
-      declaringModules
-    ) ?? undefined
-  );
+  const from = { module: imp.module, name: importedName };
+  const macro = macroImportedFrom(sourceFile, name, kind, from, candidates, declaringModules);
+  if (!macro) return undefined;
+  const files = globalRegistry.filesFoundFor(imp.module, sourceFile.fileName);
+  return globalRegistry.copyFor(macro, files);
 }
 
 /**
@@ -877,35 +948,120 @@ interface ModuleExport {
  * Exports only: a method is not one, whatever its name and wherever it is
  * declared. And only other packages': a package's own function that shares a
  * macro's name, reached by a relative import, is that function.
+ *
+ * Of those that `isWanted`. A declaration is only read to see if it is one (PEP-072).
  */
 function packageExportsOf(
   typeChecker: ts.TypeChecker,
   sourceFile: ts.SourceFile,
-  symbol: ts.Symbol
+  symbol: ts.Symbol,
+  isWanted: (from: ModuleExport) => boolean
 ): ModuleExport[] {
   const own = resolveModuleSpecifier(sourceFile.fileName);
+  return exportsOf(typeChecker, symbol, (from) => from.module !== own && isWanted(from));
+}
+
+/** What `symbol` is exported as by each module it comes through, nearest first: those that `isWanted`. */
+function exportsOf(
+  typeChecker: ts.TypeChecker,
+  symbol: ts.Symbol,
+  isWanted: (from: ModuleExport) => boolean
+): ModuleExport[] {
   const out: ModuleExport[] = [];
   const seen = new Set<ts.Symbol>();
   for (let s: ts.Symbol | undefined = symbol; s && !seen.has(s); ) {
     seen.add(s);
-    for (const decl of s.getDeclarations() ?? []) {
-      if (!isModuleExport(decl)) continue;
-      const module = resolveModuleSpecifier(decl.getSourceFile().fileName);
-      if (module && module !== own) out.push({ module, name: s.name });
+    const { name } = s;
+    const wantedFrom = (file: ts.SourceFile): ModuleExport | undefined => {
+      if (!ts.isExternalModule(file)) return undefined;
+      const module = resolveModuleSpecifier(file.fileName);
+      const from = module ? { module, name } : undefined;
+      return from && isWanted(from) ? from : undefined;
+    };
+    const { Alias, Function, Variable } = ts.SymbolFlags;
+    const isExport = (s.flags & (Alias | Function | Variable)) !== 0;
+    if (isExport && declaringFiles(s).some(wantedFrom)) {
+      for (const decl of s.getDeclarations() ?? []) {
+        const from = isModuleExport(decl) && wantedFrom(decl.getSourceFile());
+        if (from) out.push(from);
+      }
     }
     s = s.flags & ts.SymbolFlags.Alias ? typeChecker.getImmediateAliasedSymbol(s) : undefined;
   }
   return out;
 }
 
-/** `export { x }`, `export { x } from "…"`, or a function or variable at a file's top level. */
+/**
+ * `export { x }`, `export { x } from "…"`, or a declaration at the top level of
+ * a file or of a `declare module "…"`: no member, parameter or function of a
+ * namespace.
+ */
 function isModuleExport(decl: ts.Declaration): boolean {
   if (ts.isExportSpecifier(decl)) return true;
-  const statement = ts.isVariableDeclaration(decl) ? decl.parent.parent : decl;
+  const variable = ts.isBindingElement(decl) ? ts.walkUpBindingElementsAndPatterns(decl) : decl;
+  const statement = ts.isVariableDeclaration(variable) ? variable.parent.parent : variable;
+  const isKindExported =
+    ts.isFunctionDeclaration(statement) ||
+    ts.isVariableStatement(statement) ||
+    ts.isClassDeclaration(statement) ||
+    ts.isInterfaceDeclaration(statement) ||
+    ts.isTypeAliasDeclaration(statement);
+  if (!isKindExported) return false;
+  const { parent } = statement;
   return (
-    (ts.isFunctionDeclaration(statement) || ts.isVariableStatement(statement)) &&
-    ts.isSourceFile(statement.parent)
+    ts.isSourceFile(parent) || (ts.isModuleBlock(parent) && ts.isStringLiteral(parent.parent.name))
   );
+}
+
+/**
+ * The macro that a module offers as a member of an object it exports, and
+ * registers by both names: `config.when` of `@typesugar/core`. It is found by
+ * the object's name, or, for a value that has another (`const c = config`), by
+ * the object that `member` is written in. A member of a named type says nothing
+ * of the object: other values of that type have it too.
+ */
+function macroOfExportedObject(
+  typeChecker: ts.TypeChecker,
+  sourceFile: ts.SourceFile,
+  access: ts.PropertyAccessExpression,
+  member: ts.Symbol,
+  kind: MacroDefinition["kind"]
+): MacroDefinition | undefined {
+  const { text } = access.name;
+  if (!macroIndex().objectMembers.has(text)) return undefined;
+  const macroOf = ({ module, name }: ModuleExport) =>
+    globalRegistry.getByModuleExport(module, `${name}.${text}`, kind);
+  const named = typeChecker.getSymbolAtLocation(access.expression);
+  for (const object of [named, objectWritingMember(typeChecker, member)]) {
+    if (!object) continue;
+    const [found] = exportsOf(typeChecker, object, (from) => !!macroOf(from));
+    if (found) {
+      const files = filesSaying(typeChecker, sourceFile, object, access.expression);
+      return globalRegistry.copyFor(macroOf(found)!, files);
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The variable that `member` is written at: in its value, or in its type in a
+ * `.d.ts`. None when it is also written elsewhere, as for `flag ? config : own`.
+ */
+function objectWritingMember(
+  typeChecker: ts.TypeChecker,
+  member: ts.Symbol
+): ts.Symbol | undefined {
+  const [variable, ...others] = new Set((member.getDeclarations() ?? []).map(variableWriting));
+  return variable && others.length === 0
+    ? typeChecker.getSymbolAtLocation(variable.name)
+    : undefined;
+}
+
+function variableWriting({ parent: owner }: ts.Declaration): ts.VariableDeclaration | undefined {
+  if (!ts.isObjectLiteralExpression(owner) && !ts.isTypeLiteralNode(owner)) return undefined;
+  let { parent } = owner;
+  while (ts.isAsExpression(parent) || ts.isSatisfiesExpression(parent)) parent = parent.parent;
+  return ts.isVariableDeclaration(parent) ? parent : undefined;
 }
 
 /** Does `sourceFile` import `mod` (or a subpath of it)? `wildcard` also accepts {@link moduleMatchesMacro}. */
@@ -934,12 +1090,12 @@ export function lookupMacroByName(
   kind: MacroDefinition["kind"]
 ): MacroDefinition | undefined {
   const candidates = candidatesFor(name, kind);
-  if (candidates.length <= 1) return candidates[0];
+  if (candidates.length <= 1) return copySeenBy(sourceFile, candidates[0]);
   const scoped = candidates.filter((m) => m.module !== undefined);
   if (sourceFile) {
     for (const wildcard of [false, true]) {
       const imported = scoped.filter((m) => fileImports(sourceFile, m.module!, wildcard));
-      if (imported.length === 1) return imported[0];
+      if (imported.length === 1) return copySeenBy(sourceFile, imported[0]);
       if (imported.length > 1) {
         warnAmbiguous(sourceFile, name, kind, imported, "this file imports more than one of them");
         return undefined;
@@ -954,17 +1110,57 @@ export function lookupMacroByName(
 // Symbol-to-macro resolution
 // ---------------------------------------------------------------------------
 
+interface MacroIndex {
+  /** The modules that offer macros. */
+  readonly modules: ReadonlySet<string>;
+  /** The names of macros that are members of an exported object: `when`, of `config.when`. */
+  readonly objectMembers: ReadonlySet<string>;
+}
+
 /**
- * `isMacroModuleSpecifier`'s index of registered macro modules, and what it
- * was built from: the registry's `version` (bumped by every register/clear),
- * or -- for a `globalRegistry` from an older @typesugar/core copy sharing the
- * `globalThis` slot, which has no `version` -- the registry's length and its
- * last macro, so a `clear()` followed by re-registering the same NUMBER of
- * different macros is still seen.
+ * {@link macroIndex}'s answer, and what it was built from: the registry's
+ * `version` (bumped by every register/clear), or -- for a `globalRegistry`
+ * from an older @typesugar/core copy sharing the `globalThis` slot, which has
+ * no `version` -- the registry's length and its last macro, so a `clear()`
+ * followed by re-registering the same NUMBER of different macros is still seen.
  */
-let macroModulesCache:
-  | { version: number | undefined; size: number; last: unknown; modules: Set<string> }
+let macroIndexCache:
+  | { version: number | undefined; size: number; last: unknown; index: MacroIndex }
   | undefined;
+
+/** Of the registered macros. Memoised, so the hot path does not copy the registry per call. */
+function macroIndex(): MacroIndex {
+  const version = (globalRegistry as { version?: unknown }).version;
+  if (typeof version === "number") {
+    if (macroIndexCache?.version !== version) {
+      const index = indexOf(globalRegistry.getAll());
+      macroIndexCache = { version, size: -1, last: undefined, index };
+    }
+    return macroIndexCache.index;
+  }
+  const all = globalRegistry.getAll();
+  const last = all[all.length - 1];
+  if (
+    !macroIndexCache ||
+    macroIndexCache.version !== undefined ||
+    macroIndexCache.size !== all.length ||
+    macroIndexCache.last !== last
+  ) {
+    macroIndexCache = { version: undefined, size: all.length, last, index: indexOf(all) };
+  }
+  return macroIndexCache.index;
+}
+
+function indexOf(all: readonly MacroDefinition[]): MacroIndex {
+  const modules = new Set<string>();
+  const objectMembers = new Set<string>();
+  for (const { module, name } of all) {
+    if (module) modules.add(module);
+    const dot = name.lastIndexOf(".");
+    if (dot >= 0) objectMembers.add(name.slice(dot + 1));
+  }
+  return { modules, objectMembers };
+}
 
 /**
  * Whether a module specifier (as returned by `resolveModuleSpecifier`) is a
@@ -973,29 +1169,10 @@ let macroModulesCache:
  * packages). An arbitrary `node_modules` package (rxjs, lodash, ...) is not,
  * so a declaration living there must not enable the name-based fallback
  * (deep-review core #2: `obs.pipe(...)` on an rxjs Observable was expanded as
- * the `pipe` macro whenever the file imported `pipe`). Memoised on the
- * registry's version, so the hot path does not copy the registry per call.
+ * the `pipe` macro whenever the file imported `pipe`).
  */
 export function isMacroModuleSpecifier(spec: string): boolean {
-  if (spec === "typesugar" || spec.startsWith("@typesugar/")) return true;
-  const version = (globalRegistry as { version?: unknown }).version;
-  if (typeof version === "number") {
-    if (macroModulesCache?.version !== version) {
-      macroModulesCache = { version, size: -1, last: undefined, modules: modulesOf() };
-    }
-    return macroModulesCache.modules.has(spec);
-  }
-  const all = globalRegistry.getAll();
-  const last = all[all.length - 1];
-  if (
-    !macroModulesCache ||
-    macroModulesCache.version !== undefined ||
-    macroModulesCache.size !== all.length ||
-    macroModulesCache.last !== last
-  ) {
-    macroModulesCache = { version: undefined, size: all.length, last, modules: modulesOf(all) };
-  }
-  return macroModulesCache.modules.has(spec);
+  return spec === "typesugar" || spec.startsWith("@typesugar/") || macroIndex().modules.has(spec);
 }
 
 /** Does this declaration import typesugar, or a module that provides macros? */
@@ -1005,17 +1182,25 @@ export function isMacroModuleImport(decl: ts.ImportDeclaration): boolean {
   return spec.startsWith("typesugar/") || isMacroModuleSpecifier(spec);
 }
 
-function modulesOf(all: readonly MacroDefinition[] = globalRegistry.getAll()): Set<string> {
-  const modules = new Set<string>();
-  for (const m of all) if (m.module) modules.add(m.module);
-  return modules;
-}
-
 /**
  * Core symbol resolution: follow aliases to find the original declaration,
- * then check if it comes from a known macro module.
+ * then check if it comes from a known macro module, and which version of it.
+ * `on` is what the name is written on, as in `ns.which`.
  */
 export function resolveSymbolToMacro(
+  typeChecker: ts.TypeChecker,
+  sourceFile: ts.SourceFile,
+  symbol: ts.Symbol,
+  macroName: string,
+  kind: MacroDefinition["kind"],
+  on?: ts.Expression
+): MacroDefinition | undefined {
+  const macro = macroOfSymbol(typeChecker, sourceFile, symbol, macroName, kind);
+  return macro && globalRegistry.copyFor(macro, filesSaying(typeChecker, sourceFile, symbol, on));
+}
+
+/** {@link resolveSymbolToMacro}, whichever version of the macro. */
+function macroOfSymbol(
   typeChecker: ts.TypeChecker,
   sourceFile: ts.SourceFile,
   symbol: ts.Symbol,
@@ -1040,8 +1225,16 @@ export function resolveSymbolToMacro(
     }
   }
 
-  const declarations = resolved.getDeclarations();
-  if (!declarations || declarations.length === 0) {
+  // A method or a property is nothing that a module exports, whatever its name.
+  const { Function, Variable, Class, Interface, TypeAlias } = ts.SymbolFlags;
+  const isExportable =
+    (resolved.flags & (Function | Variable | Class | Interface | TypeAlias)) !== 0;
+  if (!wasImported && !isExportable) return undefined;
+  // Asked only where a macro is found: it reads the declarations (PEP-072).
+  const isExported = () => wasImported || !!resolved.getDeclarations()?.some(isModuleExport);
+
+  const files = declaringFiles(resolved);
+  if (files.length === 0) {
     // Under `moduleResolution: node10` typesugar's own re-exports lead nowhere.
     return (
       fallbackNameLookupWithImports(sourceFile, macroName, kind) ??
@@ -1057,10 +1250,7 @@ export function resolveSymbolToMacro(
   // a tie between several modules' same-named macros in the fallback.
   const declaringModules: string[] = [];
 
-  for (const decl of declarations) {
-    const declSourceFile = decl.getSourceFile();
-    const fileName = declSourceFile.fileName;
-
+  for (const { fileName } of files) {
     const moduleSpecifier = resolveModuleSpecifier(fileName);
     if (moduleSpecifier) {
       declaringModules.push(moduleSpecifier);
@@ -1069,12 +1259,12 @@ export function resolveSymbolToMacro(
       }
       const exportName = resolved.name;
       const macro = globalRegistry.getByModuleExport(moduleSpecifier, exportName, kind);
-      if (macro && macro.kind === kind) {
+      if (macro && macro.kind === kind && isExported()) {
         return macro;
       }
       if (exportName !== macroName && !isRenamedImport(symbol)) {
         const macroByName = globalRegistry.getByModuleExport(moduleSpecifier, macroName, kind);
-        if (macroByName && macroByName.kind === kind) {
+        if (macroByName && macroByName.kind === kind && isExported()) {
           return macroByName;
         }
       }
@@ -1092,7 +1282,7 @@ export function resolveSymbolToMacro(
   // `summon` macro when `Show` is a local companion object, and also
   // covers declarations merged/split across multiple files with no import
   // connecting them to the reference site at all.
-  if (!foundModuleDecl && !wasImported) {
+  if ((!foundModuleDecl && !wasImported) || !isExported()) {
     return undefined;
   }
 
@@ -1133,8 +1323,12 @@ function macroReexportedAs(
   const declaredFor = (m: MacroDefinition): boolean =>
     declaringModules.length === 0 ||
     declaringModules.some((d) => d === m.module || STUB_PACKAGES.has(d));
-  for (const from of packageExportsOf(typeChecker, sourceFile, symbol)) {
-    const candidates = candidatesFor(from.name, kind).filter(declaredFor);
+  const candidatesOf = (from: ModuleExport) => candidatesFor(from.name, kind).filter(declaredFor);
+  const mayBeMacro = (from: ModuleExport) =>
+    candidatesOf(from).length > 0 ||
+    globalRegistry.getByModuleExport(from.module, from.name, kind) !== undefined;
+  for (const from of packageExportsOf(typeChecker, sourceFile, symbol, mayBeMacro)) {
+    const candidates = candidatesOf(from);
     const found = macroImportedFrom(
       sourceFile,
       macroName,
@@ -1236,13 +1430,24 @@ export function resolveMacroFromSymbol(
   onMacroImport?: (symbol: ts.Symbol) => void,
   program?: ts.Program
 ): MacroDefinition | undefined {
+  // An import brings in a name, never a member: `x.assert` is not the `assert` a file imports.
+  // (`extend(x).assert()` asks with the `x.assert` it becomes, which the checker doesn't know.)
+  const byImport = () =>
+    ts.isPropertyAccessExpression(node)
+      ? undefined
+      : fallbackNameLookupWithImports(sourceFile, macroName, kind);
   // A macro-generated node is outside the checker's contract (CLAUDE.md):
   // resolve it by name + the file's imports without asking the checker.
   // So is a node of a SourceFile that is not the program's own (bound) copy
   // -- e.g. the detached copy packages/transformer's pipeline makes when the
   // preprocessed text differs: the checker throws on it ("reading 'members'").
   if (isSyntheticNode(node) || (program && !isNodeInProgram(program, node))) {
-    return fallbackNameLookupWithImports(sourceFile, macroName, kind);
+    return byImport();
+  }
+  if (!globalRegistry.hasKind(kind)) return undefined;
+  // What the file declares itself can only be the macro that this file defines, by its own name.
+  if (isDeclaredHere(node) && (isLocalVariable(node) || !isMacroNameRegistered(macroName, kind))) {
+    return undefined;
   }
   let symbol: ts.Symbol | undefined;
   try {
@@ -1253,10 +1458,18 @@ export function resolveMacroFromSymbol(
       `[typesugar] symbol lookup for '${macroName}' in ${sourceFile.fileName} failed ` +
         `(${e instanceof Error ? e.message : String(e)}); resolving by name and imports instead`
     );
-    return fallbackNameLookupWithImports(sourceFile, macroName, kind);
+    return byImport();
   }
   if (!symbol) {
-    return fallbackNameLookupWithImports(sourceFile, macroName, kind);
+    return byImport();
+  }
+
+  if (ts.isPropertyAccessExpression(node)) {
+    const macro = macroOfExportedObject(typeChecker, sourceFile, node, symbol, kind);
+    if (macro) {
+      if (onMacroImport) recordNamespaceQualifier(typeChecker, node, onMacroImport);
+      return macro;
+    }
   }
 
   // Key by symbol AND kind: callers probe the same symbol under several kinds
@@ -1268,14 +1481,21 @@ export function resolveMacroFromSymbol(
   // shares the checker's single `unknownSymbol` — so `Nullable<string>` and
   // `Readonly<{a:1}>` used to share one cache slot, and the second was
   // expanded by the first's macro (docs review W#23).
-  const cacheKey = `${symbolCacheId(symbol)}:${kind}:${macroName}`;
+  //
+  // And by what the name is written on, if a module exports it: two namespaces may lead to two
+  // versions of one macro.
+  const { Property, Method, Accessor } = ts.SymbolFlags;
+  const isMember = (symbol.flags & (Property | Method | Accessor)) !== 0;
+  const on = ts.isPropertyAccessExpression(node) && !isMember ? node.expression : undefined;
+  const written = on ? safeGetNodeText(on, sourceFile) : "";
+  const cacheKey = `${symbolCacheId(symbol)}:${kind}:${macroName}:${written}`;
   if (symbolMacroCache.has(cacheKey)) {
     const cached = symbolMacroCache.get(cacheKey) ?? undefined;
     if (cached && onMacroImport) recordNamespaceQualifier(typeChecker, node, onMacroImport);
     return cached;
   }
 
-  const result = resolveSymbolToMacro(typeChecker, sourceFile, symbol, macroName, kind);
+  const result = resolveSymbolToMacro(typeChecker, sourceFile, symbol, macroName, kind, on);
 
   symbolMacroCache.set(cacheKey, result ?? null);
 
@@ -1370,17 +1590,17 @@ export function scanImportsForExtension(
   if (!ambiguous) return match.ext;
 
   const typeName = ctx.typeChecker.typeToString(receiverType);
+  const names = matches.map(({ ext }) =>
+    ext.qualifier ? `${ext.qualifier}.${methodName}` : methodName
+  );
   const sources = matches
-    .map((m) => {
-      const qual = m.ext.qualifier ? `${m.ext.qualifier}.${methodName}` : methodName;
-      return `  - ${qual} (from "${m.importSource}")`;
-    })
+    .map(({ importSource }, i) => `  - ${names[i]} (from "${importSource}")`)
     .join("\n");
 
   const errorMessage =
     `Ambiguous extension method '${methodName}' for type '${typeName}'. ` +
     `Multiple extensions match:\n${sources}\n` +
-    `Use an explicit qualifier or rename one of the imports to disambiguate.`;
+    `Call the one you mean by name (${names[0]}(...)), or import only one of them.`;
 
   if (node) {
     ctx.reportError(node, errorMessage);

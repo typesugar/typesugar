@@ -1,7 +1,7 @@
 /**
  * What function-calls.ts wrote in the text of a file, for the transformer, which has to know
  * what it is that the source doesn't have so. The instances in a call are recorded by
- * `@typesugar/macros` (`recordAddedText`), whose lookup has to leave them out.
+ * `@typesugar/macros` (`recordAddedInstances`), whose lookup has to leave them out.
  *
  * Kept by SourceFile and not by the file's name: `watch` and the editor go on with the
  * SourceFiles of an earlier program, and drop them when their text changes.
@@ -20,8 +20,17 @@ export interface WrittenCalls {
   /** What the functions are members of: `ops` for a `p.same(q)` that is `ops.same(p, q)`. */
   readonly qualifiers: ReadonlySet<string>;
   readonly chains: readonly WrittenChain[];
-  /** What offers the method, for a call of an instance's (`near.join(a, b)`), by where `join` starts. */
-  readonly offered: ReadonlyMap<number, OfferedMethod>;
+  // remove-in 0.7.0: this, which only TS9054 reads
+  /** By where `join` starts in `near.join(a, b)`, or `same` in `same(a, b)`. */
+  readonly methods: ReadonlyMap<number, WrittenMethod>;
+}
+
+// remove-in 0.7.0: this, which only TS9054 reads
+/** The method that a call was written for. */
+export interface WrittenMethod {
+  readonly method: string;
+  /** What offers it, where it is an instance's. */
+  readonly offers?: OfferedMethod;
 }
 
 /** A call after a `?.`, by positions in the text that has it: `same(it!, q)` for `it?.same(q)`. */
