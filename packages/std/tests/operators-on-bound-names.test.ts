@@ -54,6 +54,7 @@ describe("an operator on a name that a comprehension binds", () => {
     ["a sum", "a << vs; b << vs;", "a + b * a", "numV.add(a, numV.mul(b, a))"],
     ["a name on the left", "a << pts;", "a !== p", "eqPt.notEquals(a, p)"],
     ["a name for a value", "a << pts; k = a;", "k === p", "eqPt.equals(k, p)"],
+    ["an operator's result", "a << vs; d = a * a;", "d + a", "numV.add(d, a)"],
     ["a property", "a << [{ at: p }];", "a.at === p", "eqPt.equals(a.at, p)"],
     ["an element", "a << [[p]];", "a[0] === p", "eqPt.equals(a[0], p)"],
     ["an element by its place", "a << ([] as [V, Pt][]);", "a[1] === p", "eqPt.equals(a[1], p)"],
@@ -105,51 +106,69 @@ describe("an operator on a name that a comprehension binds", () => {
   });
 });
 
-describe("an operator on a value that has no type until a macro is expanded", () => {
+describe("an operator on a value whose type isn't known", () => {
+  // The other operand doesn't say it: the instance for that would be given a value of another type.
   it.each([
-    [
-      "a comprehension's result",
-      "const xs = seq: { a << pts; } yield: { a };",
-      "xs[0] === p",
-      "((l, r) => l === r || (l != null && eqPt.equals(l, r)))(xs[0], p)",
-    ],
-    [
-      "one on the right",
-      "const xs = seq: { a << pts; } yield: { a };",
-      "p === xs[0]",
-      "((l, r) => l === r || (r != null && eqPt.equals(l, r)))(p, xs[0])",
-    ],
-    [
-      "a sum of one",
-      "const xs = seq: { a << vs; } yield: { a };",
-      "xs[0] + v + v",
-      "numV.add(numV.add(xs[0], v), v)",
-    ],
-    [
-      "a match arm's name",
-      "",
-      "match(pts).case([one]).then(one === p).else(false)",
-      "one === p || (one != null && eqPt.equals(one, p))",
-    ],
-  ])("takes the instance for the other operand: %s", (_what, before, value, expected) => {
+    ["a comprehension's result", "const xs = seq: { a << pts; } yield: { a };", "xs[0] === p"],
+    ["a sum with one", "const xs = seq: { a << vs; } yield: { a };", "xs[0] + v"],
+    ["a match arm's name", "", "match(pts).case([one]).then(one === p).else(false)"],
+  ])("is JavaScript's own, with a warning: %s", (_what, before, value) => {
     const { code, errors, warnings } = expand(`${before}\nexport const r = ${value};`);
     expect(errors).toEqual([]);
+    expect(warnings).toEqual([expect.stringMatching(/\[TS9238\].*'(xs\[0\]|one)' isn't known/)]);
+    expect(code).toMatch(/(xs\[0\]|one) (===|\+) [pv]/);
+  });
+
+  it.each([
+    ["a branch", "a << pts;", "(p ? a : p) === p"],
+    ["a call that an overload is guessed for", "a << [1];", "get(a) === p"],
+    ["a bind that an overload is guessed for", "a << [1]; b << all(a);", "b === p"],
+    ["a type parameter", "a << pts; b << copies(a);", "same(b) === p"],
+  ])("made from a bound name: %s", (_what, binds, value) => {
+    const { warnings } = expand(`
+declare function get(x: string): V;
+declare function get(x: number): Pt;
+declare function all(x: string): V[];
+declare function all(x: number): Pt[];
+declare function same<T>(value: T): T;
+export const r = seq: { ${binds} } yield: { ${value} };`);
+    expect(warnings).toEqual([expect.stringContaining("[TS9238]")]);
+  });
+
+  it("isn't warned about beside a primitive, or a type without an instance", () => {
+    const { warnings } = expand(`
+declare const other: { y: string };
+const xs = seq: { a << pts; } yield: { a };
+export const r = [xs[0] === other, xs.length === 1, xs[0] === null];`);
     expect(warnings).toEqual([]);
-    expect(code).toContain(expected);
+  });
+
+  it("tests one on the right, which the instance may not take", () => {
+    const { code } = expand(`
+const xs = seq: { a << pts; } yield: { a };
+export const r = p === xs[0];`);
+    expect(code).toContain("((l, r) => l === r || (r != null && eqPt.equals(l, r)))(p, xs[0])");
   });
 
   it("knows what a derived constructor makes", () => {
     const { code, errors } = expand(`
 /** @derive(Destructure, Eq) */ export interface W { v: number }
 const a = W(1);
-export const r = seq: { x << Promise.resolve(W(1)); } yield: { [x === a, a === W(1)] };
+export const r = seq: { x << pts; b = W(1); } yield: { [b === a, a === W(1)] };
 `);
     expect(errors).toEqual([]);
     expect(code.match(/W\.Eq\.equals\(/g)).toHaveLength(2);
-    expect(code).not.toContain("[x === a");
   });
 
-  it("warns when neither operand's type is known", () => {
+  it("doesn't take a parameter for a derived constructor", () => {
+    const { code, errors } = expand(`
+/** @derive(Destructure, Eq) */ export interface W { v: number }
+export const r = (W: (n: number) => any) => W(1) === p;`);
+    expect(errors).toEqual([]);
+    expect(code).toContain("W(1) === p");
+  });
+
+  it("names both operands when neither's type is known", () => {
     const binds = "a << pts; b << copies(a); c << copies(a);";
     const { code, warnings } = inYield(binds, "b === c");
     expect(code).toContain("b === c");
@@ -180,7 +199,7 @@ export const s = seq: { a << vs; } yield: { -a };
 
   // The macro rebuilds what a guard compares, and that has no text of its own.
   it("reads a match in the guard of a `match:` arm", () => {
-    const { code, errors } = expand(`
+    const { errors, warnings } = expand(`
 interface Pin { kind: "a"; at: Pt }
 export function f(q: Pin | { kind: "b" }): number {
   match: switch (q) {
@@ -189,7 +208,7 @@ export function f(q: Pin | { kind: "b" }): number {
   }
 }`);
     expect(errors).toEqual([]);
-    expect(code).toContain("eqPt.equals(");
+    expect(warnings).toEqual([expect.stringContaining("the type of '...' isn't known")]);
   });
 
   it("leaves a value that is declared `any` to JavaScript", () => {

@@ -259,7 +259,7 @@ A stored comprehension has no type before expansion either. A callback you pass 
 
 A bound name that is also the name of an outer declaration (a DOM global such as `name` or `top`, or a variable of yours) is checked as that declaration before expansion. The errors that come from its type there are hidden too, on the name itself or a member/call chain that starts at it (`name.trim()`).
 
-An [operator](./operators.md) on a bound name uses the instance for the type that the bind holds. Where typesugar can't tell that type, the other operand says it. When neither is known, the operator stays JavaScript's own, with warning [TS9238](../errors/TS9238.md): state one type, as in `(b as Point) === c`.
+An [operator](./operators.md) on a bound name uses the instance for the type that the bind holds. Where typesugar can't tell the left operand's type, the operator stays JavaScript's own, with warning [TS9238](../errors/TS9238.md) if an instance may be meant: state the type, as in `(b as Point) === c`.
 
 ### Object Literals in Yield
 

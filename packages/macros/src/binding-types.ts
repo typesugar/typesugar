@@ -9,7 +9,7 @@ import * as ts from "typescript";
 import { hasRestParameter, isSyntheticNode } from "@typesugar/core";
 import { isDerivedValueSymbol } from "./derived-values.js";
 import { boundByComprehension } from "./diagnostic-suppression-rules.js";
-import { operatorInstance } from "./rewritten-syntax.js";
+import { operatorInstance, operatorResult } from "./rewritten-syntax.js";
 import { isTypeReference } from "./same-type.js";
 import { isSameLiteral } from "./tag-agreement.js";
 import { matchTypeParameters, mentions, type ReportParameter } from "./type-arguments.js";
@@ -155,14 +155,21 @@ export class BindingTypes {
    * when all that `load` returns is a `Box<User>`.
    */
   private boundNameIn(node: ts.Node, isHiding = false): ts.Identifier | undefined {
-    const search = (n: ts.Node) => this.boundNameIn(n, isHiding);
-    if (ts.isIdentifier(node)) {
-      const bound = boundByComprehension(node, this.program);
-      if (!bound || !isHiding) return bound && node;
+    return this.inTypeOf(node, (name) => {
+      const bound = ts.isIdentifier(name) && boundByComprehension(name, this.program);
+      if (!bound || !ts.isIdentifier(name)) return undefined;
+      if (!isHiding) return name;
       if (!bound.hides) return undefined;
-      const [own, outer] = [this.typeOfName(node), this.declaredTypeOf(node)];
-      return own && outer && isSameLiteral(own, outer) ? undefined : node;
-    }
+      const [own, outer] = [this.typeOfName(name), this.declaredTypeOf(name)];
+      return own && outer && isSameLiteral(own, outer) ? undefined : name;
+    });
+  }
+
+  /** The first answer of `find` for a part of `node`, or itself, that the checker's type of `node` rests on. */
+  private inTypeOf<T>(node: ts.Node, find: (part: ts.Node) => T | undefined): T | undefined {
+    const found = find(node);
+    if (found !== undefined) return found;
+    const search = (n: ts.Node) => this.inTypeOf(n, find);
     if (ts.isTypeNode(node)) return undefined;
     if (ts.isAssertionExpression(node) && !ts.isConstTypeReference(node.type)) return undefined;
     if (ts.isConditionalExpression(node)) return search(node.whenTrue) ?? search(node.whenFalse);
@@ -170,7 +177,7 @@ export class BindingTypes {
       const inCallee = search(node.expression);
       if (inCallee || node.typeArguments) return inCallee;
       const inArguments = node.arguments?.reduce(
-        (found: ts.Identifier | undefined, argument) => found ?? search(argument),
+        (found: T | undefined, argument) => found ?? search(argument),
         undefined
       );
       if (!inArguments) return undefined;
@@ -182,24 +189,33 @@ export class BindingTypes {
   }
 
   /**
-   * Is an operator in `node`, or in a `const` it reads, rewritten to a
-   * typeclass's method? To the checker, `v * w` of two vectors is a number.
+   * Does the checker's type of `node` rest on an operator, there or in a `const` that it reads,
+   * that is rewritten to a typeclass's method? To the checker, `v * w` of two vectors is a number.
+   * That `v === w` is a boolean is right.
    */
   private usesRewrittenOperator(node: ts.Node, seen = new Set<ts.Node>()): boolean {
-    if (seen.has(node)) return false;
-    seen.add(node);
-    if (ts.isBinaryExpression(node) || ts.isPrefixUnaryExpression(node)) {
-      try {
-        if (operatorInstance(this.program, node)) return true;
-      } catch {
-        return true; // It may be: the rewrite of the operator itself says what failed.
+    const isRewritten = this.inTypeOf(node, (part) => {
+      if (seen.has(part)) return undefined;
+      seen.add(part);
+      if (ts.isBinaryExpression(part) || ts.isPrefixUnaryExpression(part)) {
+        const isBoolean = this.checker.getTypeAtLocation(part).flags & ts.TypeFlags.BooleanLike;
+        try {
+          return (!isBoolean && operatorInstance(this.program, part) !== undefined) || undefined;
+        } catch {
+          return true; // It may be: the rewrite of the operator itself says what failed.
+        }
       }
-    }
-    const from = ts.isIdentifier(node) && this.checker.getSymbolAtLocation(node)?.valueDeclaration;
-    if (from && ts.isVariableDeclaration(from) && !from.type && from.initializer && isConst(from)) {
-      return this.usesRewrittenOperator(from.initializer, seen);
-    }
-    return ts.forEachChild(node, (child) => this.usesRewrittenOperator(child, seen)) === true;
+      const from =
+        ts.isIdentifier(part) && this.checker.getSymbolAtLocation(part)?.valueDeclaration;
+      return from &&
+        ts.isVariableDeclaration(from) &&
+        !from.type &&
+        from.initializer &&
+        isConst(from)
+        ? this.usesRewrittenOperator(from.initializer, seen) || undefined
+        : undefined;
+    });
+    return isRewritten === true;
   }
 
   /** The type of `e`, or undefined when it isn't {@link isKnown}. */
@@ -212,8 +228,11 @@ export class BindingTypes {
       return type && checker.getNonNullableType(type);
     }
     const type = checker.getTypeAtLocation(e);
-    const isGuess = this.withoutGuesses && this.guessesOverload(e);
-    if (this.isKnown(type) && !this.boundNameIn(e, true) && !isGuess) return type;
+    const isWrong =
+      this.boundNameIn(e, true) !== undefined ||
+      (this.withoutGuesses && this.guessesOverload(e)) ||
+      this.usesRewrittenOperator(e);
+    if (this.isKnown(type) && !isWrong) return type;
     const followed = this.followed(e);
     return followed && this.isKnown(followed) ? followed : undefined;
   }
@@ -221,7 +240,8 @@ export class BindingTypes {
   /**
    * Has the checker chosen between overloads in `node` by a bound name, whose type it doesn't
    * know? It takes the first: `Failed` for `load(t)`, with `load(x: string): Failed` and then
-   * `load(x: number): Task<User>`. Not when all of them return one type constructor.
+   * `load(x: number): Task<User>`. Not when all of them return one type, or one type constructor
+   where that is enough.
    */
   private guessesOverload(node: ts.Node): boolean {
     if (ts.isTypeNode(node)) return false;
@@ -229,7 +249,8 @@ export class BindingTypes {
       const callee = this.checker.getTypeAtLocation(node.expression);
       const [first, ...others] = signaturesFor(node, callee).map(returned);
       const differ = others.some(
-        (type) => type !== first && (!type.symbol || type.symbol !== first.symbol)
+        (type) =>
+          type !== first && !(this.constructorOnly && type.symbol && type.symbol === first.symbol)
       );
       if (differ && node.arguments?.some((argument) => this.boundNameIn(argument))) return true;
     }
@@ -269,6 +290,7 @@ export class BindingTypes {
       return promised && this.checker.getAwaitedType(promised);
     }
     if (isAccess(e)) return this.typeOfMember(e);
+    if (ts.isBinaryExpression(e)) return this.madeByOperator(e);
     if (ts.isCallOrNewExpression(e)) {
       if (ts.isOptionalChain(e)) return undefined;
       const made = this.madeByDerive(e);
@@ -279,11 +301,22 @@ export class BindingTypes {
     return undefined;
   }
 
+  /** The type of `v * w`, for an operator that is rewritten to a method which gives another `V`. */
+  private madeByOperator(e: ts.BinaryExpression): ts.Type | undefined {
+    try {
+      const type = operatorResult(this.program, e);
+      return type === true ? undefined : type;
+    } catch {
+      return undefined; // The rewrite of the operator itself says what failed.
+    }
+  }
+
   /** The type of `W(1)`, for the constructor that `@derive(Destructure) interface W` declares. */
   private madeByDerive({ expression: callee }: CallOrNew): ts.Type | undefined {
     if (!ts.isIdentifier(callee)) return undefined;
     const { checker } = this;
-    // To the checker it is a type only, which `getSymbolAtLocation` doesn't look for in a call.
+    // A value is another `W`, such as a parameter: to the checker, the constructor is only a type.
+    if (checker.resolveName(callee.text, callee, ts.SymbolFlags.Value, false)) return undefined;
     let type = checker.resolveName(callee.text, callee, ts.SymbolFlags.Type, false);
     if (!type || !isDerivedValueSymbol(checker, type)) return undefined;
     if (type.flags & ts.SymbolFlags.Alias) type = checker.getAliasedSymbol(type);

@@ -25,8 +25,7 @@ import {
   type ResolvedInstance,
   operandTypeOf,
   rewrittenTypeOf,
-  dispatchOperand,
-  isOperandUnknownYet,
+  isOperandUnknown,
   rewrittenOperandType,
   isPrimitiveTypedBinary,
   isPrimitiveByFlags,
@@ -1404,11 +1403,9 @@ export function tryRewriteTypeclassOperator(
   // dispatch (so a right-nested chain isn't re-checked at each level either).
   // A const bound to a rewritten operator (`const p = a * b`, typed number by
   // TypeScript) has the rewritten type too.
-  let from: ts.Expression;
   let leftType: ts.Type;
   try {
-    from = chainType ? node.left : dispatchOperand(ctx, node);
-    leftType = chainType ?? rewrittenTypeOf(ctx, from, activatedForOps, chainHooks(ctx));
+    leftType = chainType ?? rewrittenTypeOf(ctx, node.left, activatedForOps, chainHooks(ctx));
   } catch (error) {
     return operandTypeFailed(error);
   }
@@ -1419,10 +1416,8 @@ export function tryRewriteTypeclassOperator(
   // and a comparison keeps the native result when that operand is nullish at
   // run time (see buildNullSafeComparison), instead of passing it to the
   // instance, which would throw. Decided by the type's flags, not its text.
-  // One whose type isn't known yet can be nullish too.
-  let nullableLeft: boolean;
+  const nullableLeft = admitsNullish(leftType);
   try {
-    nullableLeft = admitsNullish(leftType) || from !== node.left;
     if (nullableLeft) leftType = ctx.typeChecker.getNonNullableType(leftType);
   } catch (error) {
     return operandTypeFailed(error);
@@ -1430,9 +1425,11 @@ export function tryRewriteTypeclassOperator(
   // Primitive by the type's flags, not its printed name (CLAUDE.md "by identity").
   // Checked before printing the type, which only messages need.
   if (isPrimitiveByFlags(leftType)) {
-    const isUnknown = from !== node.left && (leftType.flags & ts.TypeFlags.Any) !== 0;
-    if (candidates.length > 0 && isUnknown) {
-      reportUnknownOperands(ctx, node, opString, [node.left, node.right]);
+    try {
+      const unknown = operandsToState(ctx, node, candidates, activatedForOps);
+      if (unknown.length > 0) reportUnknownOperands(ctx, node, opString, unknown);
+    } catch (error) {
+      return operandTypeFailed(error);
     }
     return undefined;
   }
@@ -1455,7 +1452,8 @@ export function tryRewriteTypeclassOperator(
   if ((rightType.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) !== 0) return undefined;
   let nullableRight: boolean;
   try {
-    nullableRight = admitsNullish(rightType) || isOperandUnknownYet(ctx, node.right);
+    // One whose type isn't known can be nullish too.
+    nullableRight = admitsNullish(rightType) || isOperandUnknown(ctx, node.right);
     if (nullableRight) rightType = ctx.typeChecker.getNonNullableType(rightType);
   } catch (error) {
     return operandTypeFailed(error);
@@ -1639,23 +1637,44 @@ export function tryRewriteTypeclassOperator(
   return preserveSourceMap(rewritten, node);
 }
 
-/** No operand has a type until a macro is expanded: nothing says whether an instance is meant. */
+/**
+ * The operands of `node` whose types aren't known, if an instance may be meant: that goes by the left
+ * one's type. Not where the right one is a primitive, or has no instance.
+ */
+function operandsToState(
+  ctx: MacroContextImpl,
+  node: ts.BinaryExpression,
+  candidates: ReadonlyArray<{ typeclass: TypeclassRef }>,
+  activated: TypeclassRefSet
+): ts.Expression[] {
+  if (candidates.length === 0 || !isOperandUnknown(ctx, node.left)) return [];
+  const right = ctx.typeChecker.getNonNullableType(
+    rewrittenTypeOf(ctx, node.right, activated, chainHooks(ctx))
+  );
+  if (right.flags & ts.TypeFlags.Any) return [node.left, node.right];
+  const hasInstance =
+    !isPrimitiveByFlags(right) &&
+    candidates.some(({ typeclass }) => resolveOperatorInstance(ctx, typeclass, right, node));
+  return hasInstance ? [node.left] : [];
+}
+
+/** Warn that `node` is JavaScript's own operator, where the types of `operands` could say otherwise. */
 function reportUnknownOperands(
   ctx: MacroContextImpl,
   node: ts.Expression,
   opString: string,
   operands: readonly ts.Expression[]
 ): void {
-  const texts = operands.map(writtenText);
-  const stated = [`(${texts[0]} as SomeType)`, ...texts.slice(1)];
+  const names = operands.map((operand) => `'${writtenText(operand)}'`).join(" and ");
+  const stated = `(${writtenText(operands[0])} as SomeType)`;
+  const example = ts.isBinaryExpression(node)
+    ? `${stated} ${opString} ${writtenText(node.right)}`
+    : opString + stated;
   ctx
     .diagnostic(TS9238)
     .at(node)
-    .withArgs({ operator: opString, operands: texts.map((text) => `'${text}'`).join(" and ") })
-    .help(
-      `State the type of ${operands.length > 1 ? "one of them" : "it"}: ` +
-        `\`${operands.length > 1 ? stated.join(` ${opString} `) : opString + stated[0]}\``
-    )
+    .withArgs({ operator: opString, operands: names })
+    .help(`State the type, if it isn't a primitive: \`${example}\``)
     .emit();
 }
 
@@ -1995,7 +2014,7 @@ export function tryRewriteTypeclassUnaryOperator(
   // primitive too, which the printed name of its base type only matched
   // for some primitives.
   if (isPrimitiveByFlags(operandType)) {
-    if (candidates.length > 0 && isOperandUnknownYet(ctx, node.operand)) {
+    if (candidates.length > 0 && isOperandUnknown(ctx, node.operand)) {
       reportUnknownOperands(ctx, node, opString, [node.operand]);
     }
     return undefined;

@@ -49,13 +49,14 @@ export function chainBinary(e: ts.Expression): ts.BinaryExpression | undefined {
 /**
  * The type of `operand`, as it is written: what a comprehension binds, for a name that one around it
  * binds (`a` in `seq: { a << f(); } yield: a === b`). The checker says `any` there, or the type of an
- * outer variable of that name. `any` when nothing tells.
+ * outer variable of that name. `any` when nothing tells, or only a guess does: a wrong instance
+ * would be worse than none.
  */
 export function operandTypeOf(
   { typeChecker, program }: Pick<AskingContext, "typeChecker" | "program">,
   operand: ts.Expression
 ): ts.Type {
-  const types = new BindingTypes(program);
+  const types = new BindingTypes(program, { withoutGuesses: true });
   const type = types.typeHere(operand);
   const isAny = !type || (type.flags & ts.TypeFlags.Any) !== 0;
   return (isAny ? types.typeOf(operand) : type) ?? typeChecker.getAnyType();
@@ -72,34 +73,28 @@ export function rewrittenTypeOf(
 }
 
 /**
- * The operand whose type says which instance `left OP right` is for: `left`. Where that has no type
- * until a macro is expanded ({@link isUntypedUntilExpanded}), such as what a comprehension gives, it
- * is `right`. The check of the expanded code says so if they turn out to be different types.
+ * Does `operand` come from a macro, with a type that isn't known: what a comprehension gives, or a
+ * name that one binds? One that is just declared `any` doesn't count.
  */
-export function dispatchOperand(
-  ctx: Pick<AskingContext, "typeChecker" | "program">,
-  { left, right }: ts.BinaryExpression
-): ts.Expression {
-  return isOperandUnknownYet(ctx, left) ? right : left;
-}
-
-/** Is the type of `operand` unknown only because the macro that it comes from isn't expanded yet? */
-export function isOperandUnknownYet(
+export function isOperandUnknown(
   ctx: Pick<AskingContext, "typeChecker" | "program">,
   operand: ts.Expression
 ): boolean {
   if (isSyntheticNode(operand) || isPrimitiveTypedBinary(operand)) return false;
   const isAny = (operandTypeOf(ctx, operand).flags & ts.TypeFlags.Any) !== 0;
-  return isAny && isUntypedUntilExpanded(operand, ctx.program);
+  return (
+    isAny &&
+    (isUntypedUntilExpanded(operand, ctx.program) || new BindingTypes(ctx.program).isBound(operand))
+  );
 }
 
-/** Can `operand` be null or undefined, by its type? One that isn't known yet can, an operator's result can't. */
+/** Can `operand` be null or undefined, by its type? One that isn't known can, an operator's result can't. */
 function mayBeNullish(
   ctx: Pick<AskingContext, "typeChecker" | "program">,
   operand: ts.Expression
 ): boolean {
   if (isPrimitiveTypedBinary(operand)) return false;
-  return admitsNullish(operandTypeOf(ctx, operand)) || isOperandUnknownYet(ctx, operand);
+  return admitsNullish(operandTypeOf(ctx, operand)) || isOperandUnknown(ctx, operand);
 }
 
 /** `e` (parentheses aside) is a binary expression whose TypeScript type is primitive or any. */
@@ -202,7 +197,7 @@ export function rewrittenChainType(
     }
     stack.pop();
     if (cache.has(top.node)) continue;
-    const left = chainOperandType(ctx, dispatchOperand(ctx, top.node), activated, hooks);
+    const left = chainOperandType(ctx, top.node.left, activated, hooks);
     cache.set(top.node, left ? chainStepType(ctx, top.node, left, activated, hooks) : null);
   }
   return chainOperandType(ctx, expr, activated, hooks) ?? undefined;
@@ -768,7 +763,7 @@ function leftOperandType(
   try {
     left = isPrimitiveTypedBinary(node.left)
       ? rewrittenOperandType(ctx, node.left, activated, hooks)
-      : rewrittenTypeOf(ctx, dispatchOperand(ctx, node), activated, hooks);
+      : rewrittenTypeOf(ctx, node.left, activated, hooks);
     if (!left || (left.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) !== 0) {
       return undefined;
     }

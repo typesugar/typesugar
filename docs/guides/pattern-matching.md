@@ -607,7 +607,8 @@ match: switch (s) {
   A name the guard rebinds (an arrow's parameter) is left alone. A rest binding (`...rest`)
   can't be read in a guard. An operator on such a name is JavaScript's own, whatever instance is
   in scope: call the instance, `case { kind: "pin", at } && eqPoint.equals(at, home):`. In the case's body and in
-  `.if()` it uses the instance.
+  `.if()`, warning [TS9238](../errors/TS9238.md) says so: there, state the left operand's type,
+  `(at as Point) === home`.
 - A guarded case covers nothing for exhaustiveness, as `.if()` doesn't in the chain.
 - The condition is tested for truthiness, as `.if()` does: one that isn't typed `boolean`
   (`case { name } && name:`) is compiled as `!!(…)`, since `switch (true)` compares with `===`.
