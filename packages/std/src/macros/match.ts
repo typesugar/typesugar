@@ -5074,6 +5074,7 @@ function expandMatch(
 export const matchMacro = defineExpressionMacro({
   name: "match",
   module: "@typesugar/std",
+  mustExpand: true,
   description: "Zero-cost exhaustive pattern matching with compile-time optimization",
   chainable: true,
   expand: expandMatch,

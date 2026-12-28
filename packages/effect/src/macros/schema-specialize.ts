@@ -515,6 +515,7 @@ function inputParam(ctx: MacroContext, name: ts.Identifier): ts.ParameterDeclara
 export const specializeSchemaExpression = defineExpressionMacro({
   name: "specializeSchema",
   module: "@typesugar/effect",
+  mustExpand: true,
   description: "Generate specialized decoder from Effect Schema at compile time",
 
   expand(ctx, call, args) {
@@ -583,6 +584,7 @@ export const specializeSchemaExpression = defineExpressionMacro({
 export const specializeSchemaUnsafeExpression = defineExpressionMacro({
   name: "specializeSchemaUnsafe",
   module: "@typesugar/effect",
+  mustExpand: true,
   description: "Decode input with specialized Schema, throw on failure",
 
   expand(ctx, call, args) {

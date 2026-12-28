@@ -6,5 +6,5 @@ export default defineConfig({
   dts: true,
   sourcemap: true,
   clean: true,
-  external: ["typescript", "@typesugar/std", "immutable"],
+  external: ["typescript", "@typesugar/std", "@typesugar/typeclass", "immutable"],
 });

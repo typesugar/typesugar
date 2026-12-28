@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { eqNumber, hashNumber } from "@typesugar/std";
 import {
+  HashMap,
   HashSet,
   arrayIterable,
   arrayIterableOnce,
@@ -34,7 +35,13 @@ describe("calls from before PEP-079 still work", () => {
     expect(count(new HashSet(eqNumber, hashNumber).add(1).add(1))).toBe(1);
     expect(sum([1, 2], arraySeq)).toBe(3);
     expect(mapEntries(new Map([["a", 1]]), nativeMapLike<string, number>())).toEqual([["a", 1]]);
-    expect(seqContains([1, 2], 2, arraySeqOf<number>(), eqNumber)).toBe(true);
+    expect(seqContains([1, 2], 2, arraySeqOf(), eqNumber)).toBe(true);
     expect(head([7], arraySeq)).toBe(7);
+  });
+
+  it("the methods of HashSet and HashMap", () => {
+    expect(new HashSet(eqNumber, hashNumber).add(2).add(1).toArray()).toEqual([2, 1]);
+    const m = new HashMap<number, string | undefined>(eqNumber, hashNumber).set(1, undefined);
+    expect([m.getOrElse(1, "x"), m.getOrElse(2, "x")]).toEqual([undefined, "x"]);
   });
 });

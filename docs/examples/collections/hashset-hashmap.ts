@@ -2,7 +2,7 @@
 //! Look up by what a key holds, not by which object it is
 
 import "typesugar/required";
-import { Eq, Hash, summon } from "typesugar";
+import { Eq, Hash } from "typesugar";
 import { HashMap, HashSet } from "@typesugar/collections";
 
 // 👀 Check JS Output: @derive writes the comparison and the hash from the fields
@@ -17,7 +17,7 @@ const bookings: [Slot, string][] = [
   [new Slot("Blue", 9), "Cho"], // the same room and hour as Ana
 ];
 
-const taken = new HashMap<Slot, string>(summon<Eq<Slot>>(), summon<Hash<Slot>>());
+const taken = new HashMap<Slot, string>();
 for (const [slot, who] of bookings) {
   const holder = taken.get(slot);
   if (holder) console.log(`${who} can't have ${slot.room} at ${slot.hour}: ${holder} has it`);
@@ -29,7 +29,7 @@ for (const [slot, who] of bookings) {
 console.log("HashMap:", taken.size, "native Map:", new Map(bookings).size); // 2 and 3
 
 // HashSet does the same for membership.
-const closed = new HashSet<Slot>(summon<Eq<Slot>>(), summon<Hash<Slot>>());
+const closed = new HashSet<Slot>();
 closed.add(new Slot("Red", 10));
 console.log("Red closed at 10?", closed.has(new Slot("Red", 10))); // true
 
