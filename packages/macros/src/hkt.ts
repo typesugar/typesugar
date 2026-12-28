@@ -31,12 +31,10 @@
  *
  * ## The TypeScript Challenge
  *
- * TypeScript doesn't natively support HKT, so we use an encoding:
- * - `Kind<F, A>` is a phantom kind marker, left uncomputed (`Apply<F, A>` computes it)
- * - This encoding triggers "Type instantiation is excessively deep" errors
- *
- * The `@impl` macro handles this by auto-generating concrete expanded
- * types at compile time, avoiding the recursion limit.
+ * TypeScript doesn't natively support HKT, so we use an encoding: `Kind<F, A>` is
+ * `Option<A>` for the type function `OptionF`. `@impl Functor<Option>` names a data
+ * type, for which there is no type function, so the `@impl` macro writes the
+ * typeclass's members out with `Option<A>` for `Kind<F, A>`.
  *
  * ## Type-Level Utilities
  *

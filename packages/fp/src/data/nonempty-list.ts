@@ -34,7 +34,7 @@ export interface NonEmptyList<A> {
 
 /**
  * Type-level function for `NonEmptyList<A>`.
- * Apply<NonEmptyListF, number> resolves to NonEmptyList<number>.
+ * Kind<NonEmptyListF, number> resolves to NonEmptyList<number>.
  */
 export interface NonEmptyListF extends TypeFunction {
   readonly __kind__: unknown;

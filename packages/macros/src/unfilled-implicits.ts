@@ -10,10 +10,22 @@
  */
 
 import * as ts from "typescript";
-import { isSyntheticNode, type MacroContext, TS9016, TS9017, TS9018 } from "@typesugar/core";
+import {
+  hasRestParameter,
+  isSyntheticNode,
+  type MacroContext,
+  TS9016,
+  TS9017,
+  TS9018,
+} from "@typesugar/core";
 import { mayDeclareImplicits } from "./implicit-files.js";
 import { isImplicitDefault, isImplicitParameter, unfilledDefault } from "./implicit-names.js";
-import { type FillableCall, takesInstance, valueParameters } from "./implicit-params.js";
+import {
+  type FillableCall,
+  isInComment,
+  takesInstance,
+  valueParameters,
+} from "./implicit-params.js";
 
 type Report = (
   at: ts.Node,
@@ -49,43 +61,73 @@ export function reportUnfillableDefaults(ctx: MacroContext, decl: ts.SignatureDe
     } else if (isImplicitDefault(param.initializer, ctx.typeChecker)) {
       const added = `${param.name.getText()}?: Implicit<${typeclass}>`;
       for (const overload of overloadsOf(ctx.typeChecker, decl)) {
-        if (!hidesParameter(ctx.typeChecker, overload, i)) continue;
+        const seen = ctx.typeChecker.getSignatureFromDeclaration(overload);
+        if (!seen || !hidesParameter(ctx.typeChecker, seen, i)) continue;
         const why = "Only the implementation has the parameter. Calls see this overload";
         const at = valueParameters(overload)[i] ?? overload;
         report(at, param.name, why, `Add it here: ${added}`);
       }
       const place = placeOf(ctx.typeChecker, decl);
-      if (place?.signatures.some((s) => hidesParameter(ctx.typeChecker, s, i))) {
+      const hiding = place?.signatures.find((s) => hidesParameter(ctx.typeChecker, s, i));
+      if (place && hiding) {
         const type = ctx.typeChecker.typeToString(place.type);
         const why = `Calls see the type of its place, \`${type}\`, which doesn't show it`;
-        report(param, param.name, why, `Add it to that type: ${added}`);
+        const help = isInComment(hiding.getDeclaration())
+          ? `Write that type as in TypeScript, and add it: (…, ${added}) => …`
+          : `Add it to that type: ${added}`;
+        report(param, param.name, why, help);
       }
     }
   });
 }
 
 /** Does `seen`, which is what calls see, leave out that they fill in its parameter `i`? */
-function hidesParameter(
-  checker: ts.TypeChecker,
-  seen: ts.SignatureDeclaration,
-  i: number
-): boolean {
-  const same = valueParameters(seen)[i];
+function hidesParameter(checker: ts.TypeChecker, seen: ts.Signature, i: number): boolean {
+  const same = seen.parameters[i]?.valueDeclaration;
   return !same || canBeLeftOut(checker, same);
 }
 
-/** Can a call leave `param` out, with nothing to fill it in? */
-function canBeLeftOut(checker: ts.TypeChecker, param: ts.ParameterDeclaration): boolean {
-  const { questionToken, dotDotDotToken, initializer } = param;
-  return !!(questionToken || dotDotDotToken || initializer) && !isImplicitParameter(param, checker);
+/** Can a call leave out the parameter that `d` declares, with nothing to fill it in? */
+function canBeLeftOut(checker: ts.TypeChecker, d: ts.Declaration): boolean {
+  if (ts.isJSDocParameterTag(d)) {
+    const type = d.typeExpression?.type;
+    return d.isBracketed || (!!type && ts.isJSDocOptionalType(type)) || isRest(d);
+  }
+  if (!ts.isParameter(d)) return false;
+  return (isRest(d) || checker.isOptionalParameter(d)) && !isImplicitParameter(d, checker);
+}
+
+/** Does `d` declare a rest parameter: `...r: T[]`, or `...T` in a comment? */
+function isRest(d: ts.Declaration): boolean {
+  if (!ts.isParameter(d) && !ts.isJSDocParameterTag(d)) return false;
+  const type = ts.isParameter(d) ? d.type : d.typeExpression?.type;
+  return (ts.isParameter(d) && !!d.dotDotDotToken) || (!!type && ts.isJSDocVariadicType(type));
 }
 
 /** The type that a function expression gets from where it is: `F` in `const f: F = (a) => …`. */
 function placeOf(checker: ts.TypeChecker, decl: ts.SignatureDeclaration) {
   if (!ts.isArrowFunction(decl) && !ts.isFunctionExpression(decl)) return undefined;
   const type = placeTypeOf(checker, decl);
-  const signatures = type && checker.getNonNullableType(type).getCallSignatures();
-  return type && { type, signatures: signatures!.flatMap((s) => s.getDeclaration() ?? []) };
+  if (!type) return undefined;
+  const signatures = signaturesIn(checker, type, ts.SignatureKind.Call);
+  return { type, signatures: signatures.filter((s) => s.getDeclaration()) };
+}
+
+/**
+ * The signatures of each member of `type`, or of what a type parameter extends. Not those that
+ * TypeScript combines for a call of a union: a value that is narrowed to one member is called as
+ * that one.
+ */
+function signaturesIn(
+  checker: ts.TypeChecker,
+  type: ts.Type,
+  kind: ts.SignatureKind
+): readonly ts.Signature[] {
+  const own = checker.getNonNullableType(type);
+  const constraint = checker.getBaseConstraintOfType(own) ?? own;
+  return constraint.isUnion()
+    ? constraint.types.flatMap((member) => signaturesIn(checker, member, kind))
+    : checker.getSignaturesOfType(constraint, kind);
 }
 
 /** Those in `{ S = implicit() }`. */
@@ -125,16 +167,16 @@ export function reportHiddenInstance(ctx: MacroContext, value: ts.Expression): v
   const place = placeTypeOf(checker, value);
   if (!place) return;
   const type = checker.getNonNullableType(place);
-  const calls = (type.isUnion() ? type.types : [type]).flatMap((t) =>
-    isClass ? t.getConstructSignatures() : t.getCallSignatures()
-  );
+  const { Call, Construct } = ts.SignatureKind;
+  const calls = signaturesIn(checker, type, isClass ? Construct : Call);
   if (calls.length === 0) return;
   const params = valueParameters(signature.getDeclaration());
   const index = params.findIndex((p) => isImplicitParameter(p, checker));
-  const isGiven = ({ parameters }: ts.Signature): boolean => {
-    const same = parameters[index]?.valueDeclaration;
-    const isLeftOut = !!same && ts.isParameter(same) && canBeLeftOut(checker, same);
-    return parameters.some(isRest) || (parameters.length > index && !isLeftOut);
+  const isGiven = (call: ts.Signature): boolean => {
+    if (hasRestParameter(call)) return true;
+    const same = call.parameters[index];
+    const d = same?.valueDeclaration;
+    return !!same && !(d && canBeLeftOut(checker, d));
   };
   if (calls.some(isGiven)) return;
   const args = calls[0].parameters.slice(0, index).map(argumentName).join(", ");
@@ -258,14 +300,11 @@ function isPassedOn(value: ts.Expression): boolean {
   return !isUsedHere || parent.expression !== value;
 }
 
-/** What the help calls the parameter `p` of the place: it can be `{ a }` there. */
+/** What the help calls the parameter `p` of the place: it can be `{ a }` there, or have no name in a comment. */
 function argumentName(p: ts.Symbol, i: number): string {
   const { valueDeclaration: d } = p;
-  return d && ts.isParameter(d) && !ts.isIdentifier(d.name) ? `arg${i + 1}` : p.name;
+  return d && ts.isParameter(d) && !(d.name && ts.isIdentifier(d.name)) ? `arg${i + 1}` : p.name;
 }
-
-const isRest = ({ valueDeclaration: d }: ts.Symbol): boolean =>
-  !!d && ts.isParameter(d) && !!d.dotDotDotToken;
 
 /** The overloads that `decl` has the code of. */
 function overloadsOf(

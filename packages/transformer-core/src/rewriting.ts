@@ -2740,7 +2740,7 @@ function reportUnreachable(
   { entry: { typeName }, name }: Companion,
   target: ts.SourceFile
 ): void {
-  recordProjectRead(); // An import in another file can lead to the function later.
+  recordProjectRead("imports"); // One in another file can lead to the function later.
   reportLeftMethod(ctx, access, typeName, () => {
     const unreachable = whyUnreachable(ctx.program, ctx.sourceFile, target);
     const { why, help } = explained(unreachable, name, typeName, target.fileName);

@@ -187,12 +187,13 @@ describe("TransformCache", () => {
     });
 
     it("holds while the text, the key, the dependencies, the imports, the project and the answers do", () => {
+      const others = { forAll: "globals", installed: "lists", texts: "texts", imports: "imports" };
       const now = (change: Partial<CurrentState> = {}): CurrentState => ({
         key: "key",
         hashOf: (dep) => (dep === "dep.ts" ? "dephash" : undefined),
         leadsTo: (file, specifier) =>
           file === "test.ts" && specifier === "./dep" ? "dep.ts" : null,
-        project: () => ({ forAll: "globals", installed: "lists", texts: "texts" }),
+        project: () => others,
         answer: () => "answer",
         ...change,
       });
@@ -216,7 +217,6 @@ describe("TransformCache", () => {
       expect(holds({ leadsTo: () => "dep/index.ts" })).toBe(false);
       expect(holds({ leadsTo: () => null })).toBe(false);
       expect(holds({ answer: () => "different" })).toBe(false);
-      const others = { forAll: "globals", installed: "lists", texts: "texts" };
       expect(holds({ project: () => ({ ...others, forAll: "more" }) })).toBe(false);
       expect(holds({ project: () => ({ ...others, installed: "more" }) })).toBe(false);
       // Another text of some file matters only to what looked at all of them.
@@ -228,6 +228,13 @@ describe("TransformCache", () => {
       });
       expect(holds()).toBe(true);
       expect(holds(edited)).toBe(false);
+      // Only what they import matters to what looked at nothing else of them.
+      cache.setTransformed("test.ts", {
+        ...entry,
+        record: { ...entry.record, projectImports: "imports" },
+      });
+      expect(holds(edited)).toBe(true);
+      expect(holds({ project: () => ({ ...others, imports: "different" }) })).toBe(false);
     });
   });
 

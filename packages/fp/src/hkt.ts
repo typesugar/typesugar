@@ -1,38 +1,16 @@
 /**
  * Higher-Kinded Types for @typesugar/fp
  *
- * This module defines type-level functions for @typesugar/fp data types using the
- * phantom kind marker encoding from `@typesugar/type-system`.
+ * This module defines type functions for @typesugar/fp data types, with the
+ * encoding of `@typesugar/type-system`.
  *
  * ## Zero-Cost Philosophy
  *
  * The HKT encoding exists only at the type level. At runtime:
  * - Type-level functions (`OptionF`, `EitherF`) are erased completely
- * - `@impl` checks an instance against its `Kind<OptionF, A>` signatures expanded to `Option<A>`
+ * - TypeScript works `Kind<OptionF, A>` out to `Option<A>`, so an instance is a `Monad<OptionF>` to it
  * - The `specialize` macro inlines dictionary methods at call sites
  * - No closures, no indirect dispatch, no dictionary objects in hot paths
- *
- * ## Three-Layer Architecture
- *
- * 1. **Lexical** (`F<A>` with `F<_>` declaration):
- *    ```typescript
- *    interface Functor<F<_>> {
- *      map<A, B>(fa: F<A>, f: (a: A) => B): F<B>;
- *    }
- *    ```
- *
- * 2. **Intermediate** (`Kind<F, A>`):
- *    ```typescript
- *    interface Functor<F> {
- *      map<A, B>(fa: Kind<F, A>, f: (a: A) => B): Kind<F, B>;
- *    }
- *    ```
- *
- * 3. **Final** (what an unannotated `@impl` instance `satisfies`, expanded for known type functions):
- *    ```typescript
- *    // Kind<OptionF, A> → Option<A>
- *    map<A, B>(fa: Option<A>, f: (a: A) => B): Option<B>;
- *    ```
  *
  * ## Multi-arity type constructors
  *
@@ -40,13 +18,13 @@
  * but one parameter and vary the rightmost:
  *
  * ```typescript
- * interface EitherF<E> { _: Either<E, this["__kind__"]> }
- * // Apply<EitherF<string>, number> → Either<string, number>
+ * interface EitherF<E> extends TypeFunction { _: Either<E, this["__kind__"]> }
+ * // Kind<EitherF<string>, number> → Either<string, number>
  * ```
  */
 
 // Re-export core HKT infrastructure from type-system
-export type { _, Kind, Apply, TypeFunction, ArrayF, PromiseF } from "@typesugar/type-system";
+export type { _, HigherKinded, Kind, TypeFunction, ArrayF, PromiseF } from "@typesugar/type-system";
 /**
  * Unsafe coercion between types (identity at runtime). Defined here rather
  * than re-exported from `@typesugar/type-system`, whose root entry loads
@@ -100,7 +78,7 @@ export type { ValidatedF } from "./data/validated.js";
  *
  * @example
  * ```typescript
- * type CounterState<A> = Apply<StateF<number>, A>; // → State<number, A>
+ * type CounterState<A> = Kind<StateF<number>, A>; // → State<number, A>
  * ```
  */
 export interface StateF<S> extends TypeFunction {
@@ -113,7 +91,7 @@ export interface StateF<S> extends TypeFunction {
  *
  * @example
  * ```typescript
- * type ConfigReader<A> = Apply<ReaderF<Config>, A>; // → Reader<Config, A>
+ * type ConfigReader<A> = Kind<ReaderF<Config>, A>; // → Reader<Config, A>
  * ```
  */
 export interface ReaderF<R> extends TypeFunction {
@@ -126,7 +104,7 @@ export interface ReaderF<R> extends TypeFunction {
  *
  * @example
  * ```typescript
- * type LogWriter<A> = Apply<WriterF<string[]>, A>; // → Writer<string[], A>
+ * type LogWriter<A> = Kind<WriterF<string[]>, A>; // → Writer<string[], A>
  * ```
  */
 export interface WriterF<W> extends TypeFunction {
@@ -139,7 +117,7 @@ export interface WriterF<W> extends TypeFunction {
  *
  * @example
  * ```typescript
- * type IOAction = Apply<IOF, string>; // → IO<string>
+ * type IOAction = Kind<IOF, string>; // → IO<string>
  * ```
  */
 export interface IOF extends TypeFunction {
@@ -152,7 +130,7 @@ export interface IOF extends TypeFunction {
  *
  * @example
  * ```typescript
- * type Identity = Apply<IdF, number>; // → Id<number>
+ * type Identity = Kind<IdF, number>; // → Id<number>
  * ```
  */
 export interface IdF extends TypeFunction {
@@ -165,7 +143,7 @@ export interface IdF extends TypeFunction {
  *
  * @example
  * ```typescript
- * type ResourceHandle = Apply<ResourceF, FileHandle>; // → Resource<FileHandle>
+ * type ResourceHandle = Kind<ResourceF, FileHandle>; // → Resource<FileHandle>
  * ```
  */
 export interface ResourceF extends TypeFunction {

@@ -17,12 +17,21 @@ export function isFillableCall(node: ts.Node): node is FillableCall {
   return ts.isCallExpression(node) || ts.isNewExpression(node);
 }
 
+/** Is `decl` the signature in a comment of a JavaScript file: `function(string): number`, `@callback`? */
+export function isInComment(decl: ts.SignatureDeclaration): boolean {
+  return ts.isJSDocFunctionType(decl) || ts.isJSDocSignature(decl);
+}
+
 /**
  * The parameters a call's arguments line up with: the declared parameters
  * without a leading `this` parameter, which is a type annotation and takes no
- * argument (`function f(this: T, x: A)` is called as `f(x)`).
+ * argument (`function f(this: T, x: A)` is called as `f(x)`). None for a
+ * signature in a JavaScript file's comment (`function(string): number`,
+ * `@callback`, `@overload`): calls fill none of its parameters in, and they may
+ * have no names.
  */
 export function valueParameters(decl: ts.SignatureDeclaration): readonly ts.ParameterDeclaration[] {
+  if (isInComment(decl)) return [];
   const first = decl.parameters[0];
   return first && ts.isIdentifier(first.name) && first.name.escapedText === "this"
     ? decl.parameters.slice(1)
@@ -162,7 +171,7 @@ export function hasImplicitParams(
   decl: ts.SignatureDeclaration,
   checker?: ts.TypeChecker
 ): boolean {
-  return decl.parameters.some((param) => isImplicitParameter(param, checker));
+  return valueParameters(decl).some((param) => isImplicitParameter(param, checker));
 }
 
 /** Has the function with `signature` any? */

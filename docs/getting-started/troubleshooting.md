@@ -166,7 +166,8 @@ export default defineConfig({
 
 4. If you build with a ts-patched `tsc`, check that `tsconfig.json` has the transformer
    entry and that ts-patch is installed (`npx ts-patch install`; see
-   [TypeScript is not patched](#ts-patch-typescript-is-not-patched)):
+   [TypeScript is not patched](#ts-patch-typescript-is-not-patched)). A build that skipped your JSDoc
+   tags fails with [TS9709](../errors/TS9709.md):
 
 ```json
 {

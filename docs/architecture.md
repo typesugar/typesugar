@@ -473,7 +473,15 @@ interface ArrayF extends TypeFunction {
 }
 ```
 
-The underlying encoding uses phantom kind markers: `type Kind<F, A> = F & { readonly __kind__: A }`. Nothing rewrites `Kind<OptionF, number>` to `Option<number>` (the preprocessor that did was removed in PEP-047): `Apply<OptionF, number>` computes it, and `@impl` checks an unannotated instance against the typeclass's signatures expanded to the concrete types (`satisfies`, so the instance keeps its own type and members).
+`Kind<F, A>` is the type function applied to `A`:
+
+```typescript
+type Kind<F, A> = [F] extends [TypeFunction]
+  ? (F & { readonly __kind__: A })["_"]
+  : F & { readonly __kind__: A };
+```
+
+It stays open while `F` is a type parameter, and TypeScript works it out once `F` is known: `Kind<OptionF, number>` is `Option<number>`, and an instance is a `Monad<OptionF>`. A typeclass for type constructors extends `HigherKinded<F>`, from which TypeScript reads `F` when it is given an instance of a typeclass that extends the one asked for. `@impl` checks an instance without an annotation against the typeclass's signatures with the data type written in (`satisfies`, so the instance keeps its own type and members).
 
 ---
 

@@ -65,12 +65,13 @@ built, the HKT rewriter (`packages/transformer/src/hkt-rewriter.ts`) rewrites
 ## Core Encoding
 
 ```typescript
-type Kind<F, A> = F & { readonly __kind__: A };
-type $<F, A> = Kind<F, A>;
+type Kind<F, A> = [F] extends [TypeFunction]
+  ? (F & { readonly __kind__: A })["_"]
+  : F & { readonly __kind__: A };
 export type _ = never & "__kind__";
 ```
 
-`Kind<F, A>` is an intersection type — TypeScript stores it without recursive computation. It stays an uncomputed marker: `Apply<F, A>` computes the concrete type (`Apply<OptionF, number>` is `Option<number>`), and `@impl` expands an instance's own signatures.
+`Kind<F, A>` stays open while `F` is a type parameter, and TypeScript works it out once `F` is known: `Kind<OptionF, number>` is `Option<number>`, and an instance is a `Monad<OptionF>`. A typeclass that others extend extends `HigherKinded<F>`, so that TypeScript reads `F` from an instance of a typeclass that extends it.
 
 ## Multi-Arity Type Constructors
 
