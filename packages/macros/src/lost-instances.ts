@@ -47,11 +47,10 @@ type Asking = { readonly program: ts.Program; readonly typeChecker: ts.TypeCheck
 
 /**
  * The first function in a value of the type `source` that loses its instance in a place of the type
- * `target`. `at` is the value, and `replaced` the members that something else is written for.
+ * `target`. `replaced` are the members that something else is written for.
  */
 export function findLostInstance(
   { program, typeChecker: checker }: Asking,
-  at: ts.Node,
   source: ts.Type,
   target: ts.Type,
   replaced: ReadonlySet<string> = new Set()
@@ -68,7 +67,8 @@ export function findLostInstance(
     to: ts.Type,
     without?: ReadonlySet<string>
   ): LostInstance | undefined => {
-    if (from === to || !canHoldFunctions(from) || !canHoldFunctions(to)) return undefined;
+    if (from === to || !canHoldFunctions(to) || !holdsFunctions(program, checker, from))
+      return undefined;
     if (without) return inStructure(from, to, without);
     for (const results of [known, found]) {
       const ofFrom = results.get(from);
@@ -86,11 +86,25 @@ export function findLostInstance(
   };
 
   /** Lost only if it is for each type of the union that the value can be used as. */
-  const inUnion = (from: ts.Type, to: ts.UnionType) => {
-    const fitting = to.types.filter((t) => checker.isTypeAssignableTo(from, t));
-    const all = (fitting.length > 0 ? fitting : to.types).filter(canHoldFunctions);
-    const lost = all.map((t) => inType(from, t));
-    return lost.every((l) => l) ? lost[0] : undefined;
+  const inUnion = (from: ts.Type, { types }: ts.UnionType) => {
+    if (types.includes(from)) return undefined;
+    // The one made like it is most likely to fit, and one that loses nothing is enough.
+    const all = types.filter(canHoldFunctions);
+    const likely = [...all].sort(
+      (a, b) => +(b.symbol === from.symbol) - +(a.symbol === from.symbol)
+    );
+    let lost: LostInstance | undefined;
+    for (const type of likely) {
+      if (!checker.isTypeAssignableTo(from, type)) continue;
+      const here = inType(from, type);
+      if (!here) return undefined;
+      lost ??= here;
+    }
+    const others = types.filter((t) => !canHoldFunctions(t));
+    if (lost || others.some((t) => checker.isTypeAssignableTo(from, t))) return lost;
+    // TypeScript has an error, as it fits none.
+    const inEach = all.map((t) => inType(from, t));
+    return inEach.every((l) => l) ? inEach[0] : undefined;
   };
 
   const inStructure = (from: ts.Type, to: ts.Type, without?: ReadonlySet<string>) => {
@@ -111,12 +125,16 @@ export function findLostInstance(
 
   /** Two types of one declaration, such as `Box<A>` and `Box<B>`, can only differ by what they are made with. */
   const isMadeAlike = (from: ts.Type, to: ts.Type): boolean => {
-    const [own, others] = [argumentsOf(from), argumentsOf(to)];
+    const [own, others] = [argumentsOf(checker, from), argumentsOf(checker, to)];
     if (from.symbol !== to.symbol || own.length === 0) return false;
     return own.every((t, i) => !others[i] || (!inType(t, others[i]) && !inType(others[i], t)));
   };
 
   const inSignatures = (from: ts.Type, to: ts.Type, isClass: boolean): LostInstance | undefined => {
+    // A function has no more than its calls.
+    if (isClass && from.symbol?.flags & (ts.SymbolFlags.Function | ts.SymbolFlags.Method)) {
+      return undefined;
+    }
     const kind = isClass ? ts.SignatureKind.Construct : ts.SignatureKind.Call;
     const own = checker.getSignaturesOfType(from, kind);
     const calls = own.length > 0 ? checker.getSignaturesOfType(to, kind) : [];
@@ -151,19 +169,26 @@ export function findLostInstance(
     const inElement = (a: ts.Type | undefined, b: ts.Type | undefined) =>
       a && b && behind({ to: "element" }, inType(a, b));
     const inArguments = () => {
-      const others = argumentsOf(to);
-      return first(argumentsOf(from), (t, i) => inElement(t, others[i]));
+      const others = argumentsOf(checker, to);
+      return first(argumentsOf(checker, from), (t, i) => inElement(t, others[i]));
     };
-    if (checker.isTupleType(to) && checker.isTupleType(from)) return inArguments();
-    if (checker.isArrayType(to)) {
+    if (
+      isReference(to) &&
+      isReference(from) &&
+      checker.isTupleType(to) &&
+      checker.isTupleType(from)
+    ) {
+      return inArguments();
+    }
+    if (isReference(to) && checker.isArrayType(to)) {
       return inElement(
         checker.getIndexTypeOfType(from, ts.IndexKind.Number),
         checker.getIndexTypeOfType(to, ts.IndexKind.Number)
       );
     }
     // `Promise<F>`, `Map<string, F>`: what is in it, without their methods. An `Element` has nothing in it.
-    if (isLibrary(from.symbol) && isLibrary(to.symbol)) {
-      if (argumentsOf(from).length === 0) return undefined;
+    if (isLibrary(program, from.symbol) && isLibrary(program, to.symbol)) {
+      if (argumentsOf(checker, from).length === 0) return undefined;
       if (from.symbol === to.symbol) return inArguments();
     }
     const index = checker.getIndexTypeOfType(to, ts.IndexKind.String);
@@ -186,7 +211,7 @@ export function findLostInstance(
   const behind = (step: Step, lost: LostInstance | undefined): LostInstance | undefined => {
     if (!lost) return undefined;
     // `all[…]` for a function in a `Map`, not the parameter of `all.forEach` where it was seen.
-    const isInside = step.to === "member" && isLibrary(step.symbol);
+    const isInside = step.to === "member" && isLibrary(program, step.symbol);
     return { ...lost, path: isInside ? [{ to: "element" }] : [step, ...lost.path] };
   };
 
@@ -223,13 +248,7 @@ export function findLostInstance(
       .every((p) => p.flags & ts.SymbolFlags.Optional || checker.getPropertyOfType(value, p.name));
   };
 
-  const typeOf = (symbol: ts.Symbol): ts.Type => checker.getTypeOfSymbolAtLocation(symbol, at);
-  const argumentsOf = (type: ts.Type): readonly ts.Type[] =>
-    (type as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference
-      ? checker.getTypeArguments(type as ts.TypeReference)
-      : [];
-  const isLibrary = (symbol: ts.Symbol | undefined): boolean =>
-    !!symbol && declaringFiles(symbol).some((file) => program.isSourceFileDefaultLibrary(file));
+  const typeOf = (symbol: ts.Symbol): ts.Type => checker.getTypeOfSymbol(symbol);
   const lost = inType(source, target, replaced.size > 0 ? replaced : undefined);
   if (replaced.size > 0) return lost;
   // Where something is lost or left out, what was compared on the way can rest on that.
@@ -250,11 +269,52 @@ function record(
   results.set(from, ofFrom.set(to, lost));
 }
 
+/** Types in which there are no functions. */
+const without = new WeakMap<ts.TypeChecker, Set<ts.Type>>();
+/** Of what is looked at in one type. One with more counts as having a function. */
+const MAX_LOOKED_AT = 100;
+
+/** Is there a function in a value of `type`? Most values are data, and lose nothing in any place. */
+function holdsFunctions(program: ts.Program, checker: ts.TypeChecker, type: ts.Type): boolean {
+  const known = getOrCreateWeak(without, checker, () => new Set<ts.Type>());
+  // A type can be inside itself.
+  const seen = new Set<ts.Type>();
+  const has = (one: ts.Type): boolean => {
+    if (!canHoldFunctions(one) || known.has(one) || seen.has(one)) return false;
+    if (seen.add(one).size > MAX_LOOKED_AT) return true;
+    if (one.isUnion()) return one.types.some(has);
+    // What is in an array, a `Map` or a `Promise`, without their methods.
+    if (checker.isTupleType(one) || isLibrary(program, one.symbol)) {
+      return argumentsOf(checker, one).some(has);
+    }
+    return (
+      checker.getSignaturesOfType(one, ts.SignatureKind.Call).length > 0 ||
+      checker.getSignaturesOfType(one, ts.SignatureKind.Construct).length > 0 ||
+      checker.getIndexInfosOfType(one).some((info) => has(info.type)) ||
+      checker.getPropertiesOfType(one).some((p) => has(checker.getTypeOfSymbol(p)))
+    );
+  };
+  if (has(type)) return true;
+  for (const one of seen) known.add(one);
+  return false;
+}
+
 /** A string or an `unknown` has none, and what a type parameter stands for isn't known. */
 export function canHoldFunctions({ flags }: ts.Type): boolean {
   const { Object: Obj, Union, Intersection } = ts.TypeFlags;
   return !!(flags & (Obj | Union | Intersection));
 }
+
+const argumentsOf = (checker: ts.TypeChecker, type: ts.Type): readonly ts.Type[] =>
+  isReference(type) ? checker.getTypeArguments(type) : [];
+
+const isLibrary = (program: ts.Program, symbol: ts.Symbol | undefined): boolean =>
+  !!symbol && declaringFiles(symbol).some((file) => program.isSourceFileDefaultLibrary(file));
+
+/** Is it made from a generic type? An array and a tuple are, too. */
+const isReference = (type: ts.Type): type is ts.TypeReference =>
+  !!(type.flags & ts.TypeFlags.Object) &&
+  !!((type as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference);
 
 const isRest = ({ valueDeclaration: d }: ts.Symbol): boolean =>
   !!d && ts.isParameter(d) && !!d.dotDotDotToken;

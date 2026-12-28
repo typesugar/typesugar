@@ -37,12 +37,11 @@ export function hiddenInstance(ctx: Asking, value: ts.Node): LostInstance | unde
   if (!isPassedOn(value) || !mayHavePlace(value)) return undefined;
   if (!programHasImplicits(ctx)) return undefined;
   const { typeChecker: checker } = ctx;
-  // Its place is one more question, which most values don't need: they are no functions.
   const own = checker.getTypeAtLocation(value);
   const place = canHoldFunctions(own) ? placeTypeOf(checker, value) : undefined;
   if (!place) return undefined;
   const wanted = checker.getNonNullableType(place);
-  const lost = findLostInstance(ctx, value, own, wanted, membersAfter(checker, value));
+  const lost = findLostInstance(ctx, own, wanted, membersAfter(checker, value));
   // Else the two don't fit for another reason, which TypeScript reports.
   const isAllowed = lost && (lost.isOther || checker.isTypeAssignableTo(own, place));
   return isAllowed ? lost : undefined;
@@ -423,15 +422,32 @@ function holderOf(node: ts.Node): ts.Node | undefined {
  */
 function mayHavePlace(value: ts.Node): boolean {
   const { parent } = value;
-  if (ts.isVariableDeclaration(parent) || ts.isPropertyDeclaration(parent)) {
-    return !!parent.type || !!ts.getJSDocType(parent);
-  }
-  if (ts.isExpressionStatement(parent) || ts.isTemplateSpan(parent)) return false;
-  if (isAssignment(parent)) return parent.right === value;
-  if (ts.isBinaryExpression(parent) && !canGive(parent, value)) return false;
   const holder = holderOf(value);
-  return !holder || ts.isFunctionLike(holder) || mayHavePlace(holder);
+  if (holder) return saysType(holder) || mayHavePlace(holder);
+  if (ts.isVariableDeclaration(parent) || ts.isPropertyDeclaration(parent)) return saysType(parent);
+  if (ts.isReturnStatement(parent) || ts.isYieldExpression(parent)) {
+    const around = ts.findAncestor(parent, ts.isFunctionLike);
+    return !!around && saysType(around);
+  }
+  if (ts.isAwaitExpression(parent)) return mayHavePlace(parent);
+  if (ts.isTemplateSpan(parent)) return ts.isTaggedTemplateExpression(parent.parent.parent);
+  return (
+    ts.isCallExpression(parent) ||
+    ts.isNewExpression(parent) ||
+    ts.isArrowFunction(parent) ||
+    ts.isParameter(parent) ||
+    ts.isBindingElement(parent) ||
+    ts.isJsxExpression(parent) ||
+    ts.isJsxSpreadAttribute(parent) ||
+    ts.isAssertionExpression(parent) ||
+    (isAssignment(parent) && parent.right === value)
+  );
 }
+
+/** Is the type of a variable, or of what a function gives, written at it? In JavaScript, in a comment. */
+const saysType = (node: ts.Node): boolean =>
+  !!(node as { type?: ts.TypeNode }).type ||
+  !!(ts.isFunctionLike(node) ? ts.getJSDocReturnType(node) : ts.getJSDocType(node));
 
 /** Can `value` be for a place that has a type? Not the function of a call, a name of something, or a type. */
 function isPassedOn(value: ts.Expression): boolean {
