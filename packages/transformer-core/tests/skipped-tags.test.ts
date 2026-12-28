@@ -48,7 +48,7 @@ describe("skippedTags", () => {
     ["a file that opts out of derives", `"use no typesugar derive";\n${DERIVE}`],
     ["a line that opts out", "/** @derive(Eq) */\ninterface P {} // @ts-no-typesugar"],
     ["a function that opts out", `function f() {\n  "use no typesugar";\n  ${DERIVE}}`],
-    ["`@opaque` where nothing imports typesugar", "/** @opaque number */\ninterface P {}"],
+    ["a sentence after `@column`", "interface P {\n  /** @column name of it */\n  a: 1;\n}"],
   ])("leaves out %s", (_, text) => {
     expect(skipped({ "/a.ts": text })).toEqual([]);
   });
@@ -58,13 +58,8 @@ describe("skippedTags", () => {
     expect(skipped({ "/a.ts": text })).toEqual([`/a.ts:${text.lastIndexOf("@")} @derive`]);
   });
 
-  it("finds `@opaque` where the file imports typesugar", () => {
-    const text = 'import "typesugar";\n/** @opaque number */\ninterface P {}';
-    expect(skipped({ "/a.ts": text })).toEqual(["/a.ts:24 @opaque"]);
-  });
-
-  it.each(["@refinement $ > 0", "@do-methods bind=chain", "@syntax-labels let"])(
-    "finds %s, which has no macro",
+  it.each(["@refinement $ > 0", "@do-methods bind=chain", "@syntax-labels let", "@opaque number"])(
+    "finds %s, which another file reads, without an import",
     (tag) => {
       const at = [`/a.ts:4 ${tag.split(" ")[0]}`];
       expect(skipped({ "/a.ts": `/** ${tag} */\nexport type A = number;` })).toEqual(at);
@@ -75,10 +70,10 @@ describe("skippedTags", () => {
     "@typeclass",
     "@impl",
     "@impl Eq<number>",
-    "@impl Eq2",
+    "@impl Eq2 - by n",
     "@impl\n   * Compares two numbers.",
     "@derive(Eq)",
-    "@derive Eq, Clone",
+    "@derive Eq - by its fields",
     "@opaque number",
     "@refinement $ > 0",
     "@widens Positive",
@@ -97,12 +92,9 @@ describe("skippedTags", () => {
   });
 
   it.each([
-    "@impl the caller frees it",
     "@instance",
     "@extension",
     "@internal",
-    "@derive from Base",
-    "@op this does it",
     '@effect("io")',
     "@pure",
     "@service",

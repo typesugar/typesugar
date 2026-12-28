@@ -21,7 +21,6 @@ import {
   reportGenericDeriveFailure,
   getGenericDerivation,
   typeclassKeyOf,
-  isTextOfImpl,
   type TypeclassKey,
 } from "@typesugar/macros";
 
@@ -89,10 +88,10 @@ interface TagUse {
   /** The tag runs the attribute macro of its name, also in a file that doesn't import it. */
   readonly runs?: true;
   /**
-   * Does the tag, with this text beside it, say something to the files that use the declaration,
-   * as in a package's `.d.ts`? Unset: nothing reads it there.
+   * Does the tag say something to a reader in another file, by that reader's own rule? It then
+   * counts in every file, because its own file can't tell who reads it. Unset: no other file does.
    */
-  readonly declares?: (text: string) => boolean;
+  readonly declares?: (tag: ts.JSDocTag) => boolean;
   /**
    * Its package is optional, and the tag is an ordinary word of documentation too
    * (`@contract see docs/contracts.md`): someone else's while no macro of that name is registered.
@@ -101,16 +100,11 @@ interface TagUse {
 }
 
 const always = (): boolean => true;
-const hasArguments = (text: string): boolean => text.startsWith("(");
-/** `(Eq, Ord)`, or `Eq, Ord` and nothing more. */
-const isDeriveList = (text: string): boolean =>
-  hasArguments(text) || /^[\w$]+(\s*,\s*[\w$]+)*$/.test(text);
-/** `@impl the caller frees it` is another tool's; `@impl Eq` can name only the typeclass. */
-const isImplText = (text: string): boolean => isTextOfImpl(text) || /^[\w$]+$/.test(text);
+const hasArguments = (tag: ts.JSDocTag): boolean => readJSDocTagArguments(tag).written;
 
 /**
  * The JSDoc tags that typesugar reads. A tag of an attribute macro that a file has to import is
- * here only if a `.d.ts` keeps it.
+ * here only if another file reads it.
  *
  * Add a tag here when you write code that reads it: a build that skipped it says so for the
  * tags in this list (TS9709), and is silently wrong for any other. `tests/tags-of-packages.test.ts`
@@ -119,11 +113,11 @@ const isImplText = (text: string): boolean => isTextOfImpl(text) || /^[\w$]+$/.t
  */
 export const TYPESUGAR_TAGS: ReadonlyMap<string, TagUse> = new Map<string, TagUse>([
   ["typeclass", { runs: true, declares: always }],
-  ["impl", { runs: true, declares: isImplText }],
+  ["impl", { runs: true, declares: always }],
   ["instance", { runs: true }],
   // These two have no attribute macro: both dispatchers special-case them.
-  ["derive", { runs: true, declares: isDeriveList }],
-  ["deriving", { runs: true, declares: isDeriveList }],
+  ["derive", { runs: true, declares: always }],
+  ["deriving", { runs: true, declares: always }],
   ["extension", { runs: true }],
   ["reflect", { runs: true }],
   ["hkt", { runs: true }],
@@ -135,21 +129,21 @@ export const TYPESUGAR_TAGS: ReadonlyMap<string, TagUse> = new Map<string, TagUs
   ["syntax-labels", { declares: always }],
   ["syntax-methods", { declares: always }],
   ["syntax-operators", { declares: always }],
-  ["op", { declares: (text) => /^\W+$/.test(text) }],
+  ["op", { declares: always }],
   ["do-methods", { declares: always }],
   ["do-instance-module", { declares: always }],
   ["destructure", { declares: always }],
-  ["column", { declares: (text) => hasArguments(text) || /^\S+$/.test(text) }],
+  // A name, not a sentence. sql has the reader, and this package can't import sql.
+  ["column", { declares: (tag) => /^(\(.*\)|\S+)$/.test(textBesideTag(tag)) }],
   ["refinement", { declares: always }],
   ["widens", { declares: always }],
   ["decidable", { declares: always }],
-  ["frozen", { declares: always }],
   ["effect", { declares: hasArguments, isOptional: true }],
   ["pure", { declares: always, isOptional: true }],
   ["contractRequires", { declares: always }],
   ["contractEnsures", { declares: always }],
   ["contractStatus", { declares: always }],
-  ["service", { declares: (text) => text === "", isOptional: true }],
+  ["service", { declares: always, isOptional: true }],
   // `@since 1.4` is documentation.
   ["since", { declares: hasArguments, isOptional: true }],
   ["removed", { declares: hasArguments, isOptional: true }],

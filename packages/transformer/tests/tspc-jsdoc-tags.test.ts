@@ -72,6 +72,12 @@ console.log(JSON.stringify({
 }));
 `;
 
+/** codec's macro reads the tags of `Conf`, which this file doesn't declare. */
+const USE_CODEC = `import { codecSchema } from "@typesugar/codec";
+import type { Conf } from "./conf.js";
+export const schema = codecSchema<Conf>(2, {});
+`;
+
 const plugins = [{ transform: "@typesugar/transformer", type: "program" }];
 
 describe.skipIf(!hasBuild || !fs.existsSync(tspc))(
@@ -94,7 +100,18 @@ describe.skipIf(!hasBuild || !fs.existsSync(tspc))(
           )
         );
       const results = async () => JSON.parse(await node("read.mjs"));
-      return { ...made, node, results, compile: (...args: string[]) => node(tspc, ...args) };
+      const addPlugin = () => {
+        const settings = JSON.parse(fs.readFileSync(path.join(made.dir, "tsconfig.json"), "utf-8"));
+        settings.compilerOptions.plugins = plugins;
+        made.write("tsconfig.json", JSON.stringify(settings));
+      };
+      return {
+        ...made,
+        node,
+        results,
+        addPlugin,
+        compile: (...args: string[]) => node(tspc, ...args),
+      };
     }
 
     /** `next()` is what the watch prints until it waits for a change. */
@@ -180,13 +197,13 @@ export const result = read({ tag: () => "entry", load: () => "entry" });
     });
 
     it("are an error in a watch that read the files before it had the plugin", async () => {
-      const { dir, write, compile, results } = project("plugin-added", { incremental: true });
-      const config = JSON.parse(fs.readFileSync(path.join(dir, "tsconfig.json"), "utf-8"));
+      const { dir, write, compile, results, addPlugin } = project("plugin-added", {
+        incremental: true,
+      });
       const watch = watching(dir, "-p", ".", "--watch");
       try {
         await watch.next();
-        config.compilerOptions.plugins = plugins;
-        write("tsconfig.json", JSON.stringify(config));
+        addPlugin();
         await watch.next();
         // Emits the files that import it, which are not read again.
         write("size.ts", "export type Size = 1 | 2 | 3 | number;\n");
@@ -207,6 +224,25 @@ export const result = read({ tag: () => "entry", load: () => "entry" });
       fs.rmSync(path.join(dir, "out/tsconfig.tsbuildinfo"));
       expect(await compile("-p", ".")).toBe("");
       expect(await results()).toEqual(ALL_WORK);
+    });
+
+    it("are an error there in a file that doesn't import the macro that reads them", async () => {
+      const conf = "export interface Conf {\n  /** @since(2) */\n  extra: string;\n}\n";
+      const { dir, write, addPlugin } = project(
+        "plugin-added-codec",
+        {},
+        { "conf.ts": conf, "use.ts": USE_CODEC }
+      );
+      const watch = watching(dir, "-p", ".", "--watch");
+      try {
+        await watch.next();
+        addPlugin();
+        await watch.next();
+        write("use.ts", `${USE_CODEC}export const saved = true;\n`);
+        expect(found(await watch.next())).toContain("conf.ts(2,7) TS9709");
+      } finally {
+        watch.stop();
+      }
     });
 
     /** Two projects: `plain`, which has no plugin and is built first, and one that has it. */
@@ -248,12 +284,7 @@ export const result = read({ tag: () => "entry", load: () => "entry" });
       const { compile, node, write, addPluginToPlain } = withPlainFirst(
         "plain-first-codec",
         `import type { Conf } from "../conf.js";\nexport type Plain = Conf;\n`,
-        {
-          "schema.ts": `import { codecSchema } from "@typesugar/codec";
-import type { Conf } from "./conf.js";
-export const schema = codecSchema<Conf>(2, {});
-`,
-        }
+        { "schema.ts": USE_CODEC }
       );
       write(
         "conf.d.ts",
@@ -272,6 +303,41 @@ export const schema = codecSchema<Conf>(2, {});
       expect(fields).toContainEqual(
         expect.objectContaining({ name: "extra", since: 2, defaultValue: "x" })
       );
+    });
+
+    it.each([
+      [
+        "are an error there with a description after `@impl`",
+        `interface Eq2<A> { eq(a: A, b: A): boolean }
+/** @impl Eq2 - by n */
+export declare const eqBox: Eq2<{ n: number }>;
+`,
+        ["conf.d.ts(2,5) TS9709"],
+      ],
+      [
+        "are an error there with a description after `@derive`",
+        `/** @derive Eq - by its fields */
+export interface Box { n: number }
+`,
+        ["conf.d.ts(1,5) TS9709"],
+      ],
+      [
+        "are no error there if codec ignores them too, as in fast-check",
+        `export interface Box {
+  /** @defaultValue (v =&gt; v) */
+  selector?: unknown;
+}
+`,
+        [],
+      ],
+    ])("%s", async (name, text, errors) => {
+      const { compile, write } = withPlainFirst(
+        `plain-first-${name.replace(/\W+/g, "-")}`,
+        `import type {} from "../conf.js";\nexport const plain = 1;\n`,
+        { "own.ts": `import "@typesugar/codec";\nimport type {} from "./conf.js";\n` }
+      );
+      write("conf.d.ts", text);
+      expect(found(await compile("-b"))).toEqual(errors);
     });
   }
 );

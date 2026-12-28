@@ -31,7 +31,6 @@ const DOCUMENTATION = new Set([
   // A line of prose that starts with the name of a macro, a package or a tag of an example.
   "typesugar",
   "invariant",
-  "service",
   "compiled",
   "fused",
   "existential",

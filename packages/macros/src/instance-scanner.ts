@@ -331,11 +331,8 @@ export function misplacedImplOf(target: ts.Node): ts.JSDocTag | undefined {
     );
 }
 
-/**
- * Is `text`, beside an `@impl` tag, nothing or a type, such as `Ord<number>`? A description
- * (`- by size`) or another tag can follow.
- */
-export function isTextOfImpl(text: string): boolean {
+/** Nothing or a type, such as `Ord<number>`. A description (`- by size`) or another tag can follow. */
+function isTextOfImpl(text: string): boolean {
   const type = withoutBrackets(text.replace(/(?:^|\s)(?:-\s|@).*$/, ""));
   const named = parseTypeInstantiation(type);
   return type === "" || (!!named && !/\s/.test(named.base) && named.rest === "");

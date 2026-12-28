@@ -14,10 +14,8 @@ import {
   isJSDocTagAtLineStart,
   mayHaveTag,
   mentions,
-  textBesideTag,
 } from "@typesugar/core";
 import { isMacroTag, isOfMissingPackage, TYPESUGAR_TAGS } from "./macro-helpers.js";
-import { isMacroNameRegistered } from "./import-resolution.js";
 import { scopeFor } from "./type-rewrite-providers.js";
 
 /** The first such tag in each file of `program` that has one: the project's own files first. */
@@ -50,10 +48,7 @@ function firstSkippedTag(file: ts.SourceFile, program: ts.Program): ts.JSDocTag 
   });
   const whole = ts.createSourceFile(file.fileName, file.text, file.languageVersion, true);
   const isRead = (tag: ts.JSDocTag, node: ts.Node): boolean => {
-    // The macro of a tag that is a macro's own runs only where the file imports it.
-    const isMacros = !file.isDeclarationFile && isMacroNameRegistered(nameOf(tag), "attribute");
-    const isOurs =
-      (!file.isDeclarationFile && isMacroTag(tag, node)) || (!isMacros && declaresSomething(tag));
+    const isOurs = declaresSomething(tag) || (!file.isDeclarationFile && isMacroTag(tag, node));
     return isOurs && !isOptedOut(tag, node);
   };
   const isOptedOut = (tag: ts.JSDocTag, node: ts.Node): boolean => {
@@ -73,10 +68,10 @@ function firstSkippedTag(file: ts.SourceFile, program: ts.Program): ts.JSDocTag 
   return first;
 }
 
-/** Does `tag` say something about its declaration to the files that use it? */
+/** Does `tag` say something to the files that use its declaration? */
 function declaresSomething(tag: ts.JSDocTag): boolean {
   return (
-    !!TYPESUGAR_TAGS.get(nameOf(tag))?.declares?.(textBesideTag(tag)) &&
+    !!TYPESUGAR_TAGS.get(nameOf(tag))?.declares?.(tag) &&
     !isOfMissingPackage(nameOf(tag)) &&
     isJSDocTagAtLineStart(tag)
   );
