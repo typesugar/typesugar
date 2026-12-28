@@ -669,7 +669,7 @@ function usedBy(
   // Two typeclasses with an instance, or two instances: 0.5 refused that.
   const [first, ...others] = before;
   if (!first || others.length > 0 || first.answer.kind !== "resolved") return undefined;
-  if (fits && !fits(first.i, first.answer)) return undefined;
+  if (fits && !fits(first.i, first.answer.forType)) return undefined;
   const { typeclass, type } = first;
   const [now] = look(typeclass);
   if (now?.answer.kind === "ambiguous") return undefined;

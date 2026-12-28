@@ -76,7 +76,6 @@ import {
   doInstanceWithoutTags,
   findNearInstances,
   nearInstanceAdvice,
-  type ResolvedInstance,
 } from "./instance-resolver.js";
 import { isTypeConstructor, misplacedImplOf, type ScannedInstance } from "./instance-scanner.js";
 import { instanceOfOtherCopy, type AskedIn } from "./instances-elsewhere.js";
@@ -833,8 +832,11 @@ export interface OperatorUse {
   readonly native?: string;
   /** How to say that this is meant. */
   readonly keep?: string;
-  /** Can `candidate`'s method take the other operand, with this instance? */
-  readonly fits?: (candidate: number, instance: ResolvedInstance) => boolean;
+  /**
+   * Can `candidate`'s method take the other operand, with an instance for `type`? If not, one that a
+   * message says to declare wouldn't be used.
+   */
+  readonly fits?: (candidate: number, type: ts.Type) => boolean;
 }
 
 /**
@@ -851,8 +853,7 @@ export function reportOnlyExtending(
     for (const type of types) {
       const sought: InstanceType = { typeclass, type };
       const passedOver = extendingInstances(ctx, sought, node);
-      if (passedOver.length === 0) continue;
-      if (fits && !passedOver.some((one) => fits(i, one.instance.resolved))) continue;
+      if (passedOver.length === 0 || (fits && !fits(i, type))) continue;
       // One that an operator doesn't look for: std's `Eq<string>`, for a branded string.
       if (fittingInstances(ctx, typeclass, goalOf(type), { at: node }).length > 0) continue;
       ctx

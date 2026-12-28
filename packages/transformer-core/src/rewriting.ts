@@ -1532,7 +1532,7 @@ export function tryRewriteTypeclassOperator(
     candidates,
     types: [leftType, ...typesToTry()],
     ...nativeComparison(node),
-    fits: (candidate, { forType }) =>
+    fits: (candidate, forType) =>
       !candidates[candidate].rightOperandIsSelf ||
       ctx.typeChecker.isTypeAssignableTo(rightType, forType),
   });
@@ -1551,7 +1551,7 @@ export function tryRewriteTypeclassOperator(
     const types = [leftType, ...typesToTry()];
     if (reportNearInstance(ctx, node.operatorToken, use, candidates, types, node)) return undefined;
     reportChange();
-    // remove-in 1.0.0: this, with TS9805
+    // remove-in 1.0.0: this, with TS9805. TS9804 first: an import is less to write than an instance.
     if (!hintIfInactiveMatch()) {
       reportOnlyExtending(ctx, node.operatorToken, node, operatorUse());
     }
@@ -1717,7 +1717,10 @@ function reportDerivedWithoutInstance(
 }
 
 // remove-in 0.7.0: this, with TS9054
-/** What `===` and its kind do without an instance, and how to write that on purpose. */
+/**
+ * What `===` and its kind do without an instance, and how to write that on purpose. No other operator
+ * has another way to write what JavaScript does with it.
+ */
 function nativeComparison({ operatorToken, left, right }: ts.BinaryExpression): {
   native?: string;
   keep?: string;
