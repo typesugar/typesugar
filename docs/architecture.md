@@ -124,7 +124,7 @@ visit(node)
 
 For `CallExpression` nodes, the order of checks matters: expression macros are checked first, then `= implicit()` parameter resolution, then extension methods, then auto-specialization.
 
-A call of an extension function normally doesn't reach the visitor as a method call. The instance for an `= implicit()` parameter depends on the type arguments TypeScript infers, and TypeScript infers none for a method it doesn't know, or for a call the transformer makes. So `FunctionCalls` (`packages/transformer-core/src/function-calls.ts`) writes `p.same(q)` as `same(p, q)` in the text, and the build continues with a program of that text. It does so for every extension call, because the type a call leaves decides the instances of later calls, in other files too. What TypeScript has no type for (a value from a typeclass method) and what it can't be given (`extend(x).f()`) is left for the visitor. A source map leads back to the code as written, and `sourceTextOf` (`@typesugar/core`) gives a macro the text as written. A project without extension calls keeps its first program.
+A call of an extension function normally doesn't reach the visitor as a method call. The instance for an `= implicit()` parameter depends on the type arguments TypeScript infers, and TypeScript infers none for a method it doesn't know, or for a call the transformer makes. So `FunctionCalls` (`packages/transformer-core/src/function-calls.ts`) writes `p.same(q)` as `same(p, q)` in the text, and the build continues with a program of that text. It does so for every extension call, because the type a call leaves decides the instances of later calls, in other files too. What TypeScript has no type for (a value from a typeclass method) and what it can't be given (`extend(x).f()`) is left for the visitor. A source map leads back to the code as written, and `sourceTextOf` (`@typesugar/core`) gives a macro the text as written. An instance that says a type which nothing else in the call does goes into the text too: `nodeList(links)` becomes `nodeList(links, linksGraph)`, and TypeScript knows that the nodes are numbers (`deciding-instances.ts` in `@typesugar/macros` picks it; the visitor takes it out again and fills the parameter as at any other call). A project with neither keeps its first program.
 
 ### Key Methods
 
@@ -203,7 +203,7 @@ After expansion, the transformer removes import specifiers that resolved to macr
 
 ### Implicit Parameter Resolution
 
-Parameters marked with `= implicit()` are resolved at compile time. A default `implicit()` says which ones, or the type `Implicit<…>` where there are no defaults (an overload, a `.d.ts`). The transformer passes the instances at each call and `new` that leaves them out. An enclosing function's own `= implicit()` parameters propagate to nested calls via an `implicitScopeStack`, matched by the typeclass's declaration and the type (through the checker), not by their spelling.
+Parameters marked with `= implicit()` are resolved at compile time. A default `implicit()` says which ones, or the type `Implicit<…>` where there are no defaults (an overload, a `.d.ts`). The transformer passes the instances at each call and `new` that leaves them out. An enclosing function's own `= implicit()` parameters propagate to nested calls via an `implicitScopeStack`, matched by the typeclass's declaration and the type (through the checker), not by their spelling. For a typeclass that is applied to several types, the instance is chosen before the program is made: see `FunctionCalls` above.
 
 ---
 

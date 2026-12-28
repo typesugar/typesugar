@@ -190,16 +190,26 @@ export {
   isImplicitParameter,
   lacksImplicitType,
 } from "./implicit-names.js";
-export { type FillableCall, implicitLeft, valueParameters } from "./implicit-params.js";
 export {
-  mayRunImplicit,
+  calledFunctionName,
+  type FillableCall,
+  hasImplicitParams,
+  implicitLeft,
+  takesInstance,
+  valueParameters,
+  writtenArguments,
+} from "./implicit-params.js";
+export { recordAddedInstances } from "./added-instances.js";
+export { mayDeclareImplicits } from "./implicit-files.js";
+export {
   programHasImplicits,
-  reportUnfilledDefaults,
+  reportHiddenInstance,
+  reportUndefinedInstances,
+  reportUnfillableDefaults,
 } from "./unfilled-implicits.js";
-export { isTypeReference } from "./type-arguments.js";
+export { isSameType, isTypeReference } from "./same-type.js";
 export {
   summonAllMacro,
-  hasImplicitParams,
   functionCallTarget,
   buildImplicitScopeFromDecl,
   transformImplicitsCall,
@@ -207,6 +217,14 @@ export {
   type ImplicitScope,
   type ImplicitScopeEntry,
 } from "./implicits.js";
+export {
+  argumentTexts,
+  type Deciding,
+  decidingInstances,
+  madeTypes,
+  takesDecidingInstance,
+  unknownPlaces,
+} from "./deciding-instances.js";
 
 // --- Generic programming (Product/Sum) ---
 export {
@@ -354,7 +372,7 @@ export {
   type Receiver,
 } from "./method-instance.js";
 export { EXACT, typesToTry } from "./type-matching.js";
-export type { Place } from "./instance-lookup.js";
+export type { Match, Place } from "./instance-lookup.js";
 export { askingContext, type AskingContext } from "./instance-resolver.js";
 // --- Import-scoped extension providers (shared by the rewrite and the ExtensionMethodCall rule) ---
 export {

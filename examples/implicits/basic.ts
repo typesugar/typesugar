@@ -154,6 +154,32 @@ console.log("\n--- Extensions ---");
 console.log("[1, 2, 2, 3].uniq():", [1, 2, 2, 3].uniq());
 
 // ----------------------------------------------------------------------------
+// 9. Types that only the instance says
+// ----------------------------------------------------------------------------
+
+/** @typeclass */
+interface GraphLike<G, N> {
+  nodes(graph: G): Iterable<N>;
+}
+
+function nodeList<G, N>(graph: G, GL: GraphLike<G, N> = implicit()): N[] {
+  return [...GL.nodes(graph)];
+}
+
+class Links {
+  constructor(readonly to: Map<number, number[]>) {}
+}
+
+/** @impl */
+const linksGraph: GraphLike<Links, number> = { nodes: (g) => g.to.keys() };
+
+const links = new Links(new Map([[1, [2]], [2, []]]));
+
+// Nothing in `links` says what its nodes are. The instance does: number[]
+console.log("\n--- Types that only the instance says ---");
+console.log("next nodes:", nodeList(links).map((n) => n + 1));
+
+// ----------------------------------------------------------------------------
 // Summary of transformations:
 //
 // Input:
