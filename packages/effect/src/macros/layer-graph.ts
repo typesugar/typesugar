@@ -4,16 +4,14 @@
  * Used by both `layerMake<R>(...)` (explicit wiring) and
  * `resolveLayer<R>()` (implicit wiring from registry).
  *
- * Built on `@typesugar/graph` — uses its `topoSort`, `detectCycles`,
- * and `createDigraph` rather than reimplementing graph algorithms.
+ * `@typesugar/graph` puts the layers in order and finds a cycle.
  *
  * @module
  */
 
 import * as ts from "typescript";
 import type { MacroContext } from "@typesugar/core";
-import { createDigraph, detectCycles, graphLike, topoSort } from "@typesugar/graph";
-import type { Graph, GraphLike } from "@typesugar/graph";
+import { createDigraph, graphLike, topoSort } from "@typesugar/graph";
 import { eqString, hashString } from "@typesugar/std";
 import type { LayerInfo } from "./layer.js";
 
@@ -46,8 +44,6 @@ export interface GraphResolution {
    * the composition.
    */
   ambiguous: { service: string; candidates: LayerInfo[] }[];
-  /** The underlying @typesugar/graph Graph (for further analysis) */
-  rawGraph: Graph;
 }
 
 /**
@@ -59,55 +55,6 @@ export class CircularDependencyError extends Error {
     this.name = "CircularDependencyError";
   }
 }
-
-// ============================================================================
-// Layer dependency graph as a GraphLike instance
-// ============================================================================
-
-/**
- * Lightweight structure for layer dependency resolution.
- * Nodes are service names, edges are "requires" relationships.
- */
-interface LayerGraph {
-  layers: LayerInfo[];
-  services: Set<string>;
-}
-
-interface LayerEdge {
-  from: string;
-  to: string;
-}
-
-/**
- * GraphLike instance for the layer dependency graph.
- * Operates directly on LayerInfo[] — no intermediate Graph conversion needed.
- */
-export const layerGraphLike: GraphLike<LayerGraph, string, LayerEdge> = {
-  nodes(g) {
-    return g.services;
-  },
-  edges(g) {
-    const result: LayerEdge[] = [];
-    for (const l of g.layers) {
-      for (const dep of l.requires) {
-        result.push({ from: l.provides, to: dep });
-      }
-    }
-    return result;
-  },
-  successors(g) {
-    return (node) => g.layers.find((l) => l.provides === node)?.requires ?? [];
-  },
-  edgeSource(_g, e) {
-    return e.from;
-  },
-  edgeTarget(_g, e) {
-    return e.to;
-  },
-  isDirected() {
-    return true;
-  },
-};
 
 /**
  * Build a ResolvedLayer map from layer metadata.
@@ -121,25 +68,6 @@ function buildResolvedMap(layers: LayerInfo[]): Map<string, ResolvedLayer> {
     });
   }
   return map;
-}
-
-/**
- * Convert layer metadata into a @typesugar/graph Graph for analysis.
- * Kept for backward compatibility (rawGraph field in GraphResolution).
- */
-function layersToGraph(layers: LayerInfo[]): Graph {
-  const nodeSet = new Set<string>();
-  const edges: [string, string][] = [];
-
-  for (const layer of layers) {
-    nodeSet.add(layer.provides);
-    for (const dep of layer.requires) {
-      nodeSet.add(dep);
-      edges.push([layer.provides, dep]);
-    }
-  }
-
-  return createDigraph([...nodeSet], edges);
 }
 
 /**
@@ -161,12 +89,10 @@ export function resolveGraph(
   const selectedLayers = new Map<string, LayerInfo | null>();
   const ambiguous: { service: string; candidates: LayerInfo[] }[] = [];
   const allRequired = new Set(requiredServices);
-  const queue = [...requiredServices];
+  const queue = [...allRequired];
 
   while (queue.length > 0) {
     const service = queue.shift()!;
-    if (selectedLayers.has(service)) continue;
-
     const candidates = findLayersForService(service);
     if (candidates.length === 0) {
       selectedLayers.set(service, null);
@@ -203,37 +129,14 @@ export function resolveGraph(
 
   const resolvedMap = buildResolvedMap(resolvedLayers);
 
-  // Build a LayerGraph and resolve order via topoSort
-  const lg: LayerGraph = { layers: resolvedLayers, services: allRequired };
-  const sortResult = topoSort(lg, layerGraphLike, eqString, hashString);
-
-  // Also build the raw Graph for backward-compat (rawGraph field)
-  const rawGraph = layersToGraph(resolvedLayers);
-
-  let sorted: string[];
-  if (sortResult.ok) {
-    // topoSort gives dependencies-first order, but we need to
-    // reverse since our edges point from dependent → dependency
-    sorted = [...sortResult.order].reverse();
-  } else {
-    // Cycle detected — get the cycle from detectCycles for a better message
-    const cycles = detectCycles(rawGraph, graphLike(), eqString, hashString);
-    const cycle = cycles[0] ?? sortResult.cycle;
-    throw new CircularDependencyError(cycle.length > 0 ? [...cycle, cycle[0]] : sortResult.cycle);
-  }
-
-  // Add any services that are required but have no layer (missing)
-  // so callers can report them. An ambiguous service is not missing.
-  const ambiguousServices = new Set(ambiguous.map((a) => a.service));
-  for (const service of allRequired) {
-    if (ambiguousServices.has(service)) continue;
-    if (!sorted.includes(service)) {
-      sorted.push(service);
-      if (!missing.includes(service)) {
-        missing.push(service);
-      }
-    }
-  }
+  const dependencyGraph = createDigraph(
+    [...allRequired],
+    resolvedLayers.flatMap((l) => l.requires.map((dep): [string, string] => [l.provides, dep]))
+  );
+  const result = topoSort(dependencyGraph, graphLike(), eqString, hashString);
+  if (!result.ok) throw new CircularDependencyError(result.cycle);
+  // An edge goes from a layer to what it needs, which has to come first.
+  const sorted = result.order.reverse();
 
   const unused: LayerInfo[] = [];
   if (allAvailableLayers) {
@@ -245,7 +148,7 @@ export function resolveGraph(
     }
   }
 
-  return { sorted, missing, graph: resolvedMap, unused, rawGraph, ambiguous };
+  return { sorted, missing, graph: resolvedMap, unused, ambiguous };
 }
 
 /**
@@ -267,10 +170,6 @@ export function resolveGraph(
  * reference, so a layer that provides several of the services is emitted once,
  * at the first of them: every entry of the layer lists all its requirements,
  * so they are already built there.
- *
- * (Previously this emitted `Layer.merge(l1, l2, l3, ...)`, but Effect 3's
- * `Layer.merge` takes exactly two layers — the rest were silently dropped —
- * and each dependency was provided "raw", leaking its own requirements.)
  */
 export function generateLayerComposition(
   ctx: MacroContext,
