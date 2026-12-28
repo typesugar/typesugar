@@ -303,6 +303,29 @@ export function forEachDescendant(root: ts.Node, fn: (node: ts.Node) => boolean 
   }
 }
 
+/** `a = b`, also `a ??= b` and the others. */
+export function isAssignment(node: ts.Node): node is ts.BinaryExpression {
+  if (!ts.isBinaryExpression(node)) return false;
+  const { kind } = node.operatorToken;
+  return kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment;
+}
+
+/** TypeScript's errors that say that a value doesn't fit where it goes. 2379 is 2345 with `exactOptionalPropertyTypes`. */
+export const VALUE_ERROR_CODES: readonly number[] = [2322, 2345, 2379, 2769];
+
+/**
+ * The value that TypeScript's error at `node` is about, one of {@link VALUE_ERROR_CODES}. For
+ * `const f: F = make` that error is at `f`, and for `(f: F = make) => f` at the parameter.
+ */
+export function valueReportedAt(node: ts.Node): ts.Node {
+  if (ts.isReturnStatement(node)) return node.expression ?? node;
+  if (ts.isParameter(node)) return node.initializer ?? node;
+  const { parent } = node;
+  if (parent && isAssignment(parent)) return parent.left === node ? parent.right : node;
+  const { name, initializer } = (parent ?? {}) as Partial<ts.VariableDeclaration>;
+  return (name === node && initializer) || node;
+}
+
 /**
  * The nodes under `root` that pass `test`, and every node around one: all that a copy of `root`
  * with those changed has to rebuild. A node that a macro used in two places counts in both.
@@ -867,7 +890,7 @@ export function getRemoveComment(node: ts.Node): string | undefined {
  * `@example`'s unfenced lines is real: JSDoc ends the example there.
  *
  * TypeScript's JSDoc parser treats any whitespace-preceded `@word` as a tag,
- * so prose ("Parsed from @adt tag."), nested example comments
+ * so prose ("Parsed from @opaque tag."), nested example comments
  * (` * /** @hkt *\/`) and fenced examples (` * @derive(Read)` between ```)
  * all come back from `ts.getJSDocTags`. Those must not dispatch macros.
  *

@@ -41,6 +41,7 @@ import {
   isSyntheticNode,
   isProjectSource,
   recordProjectRead,
+  packageNameOfFile,
 } from "@typesugar/core";
 
 // ---------------------------------------------------------------------------
@@ -62,22 +63,6 @@ function importsEffectMacros(sourceFile: ts.SourceFile): boolean {
 }
 
 /**
- * Is `fileName` part of this package (`@typesugar/effect`)? The same mapping
- * from a declaring file to its package that the transformer uses to resolve a
- * macro reference (`resolveModuleSpecifier` in transformer-core): the last
- * `node_modules/<pkg>` segment (pnpm's `.pnpm` store segment skipped), or,
- * inside this monorepo, the `packages/effect/` directory.
- */
-function isEffectPackageFile(fileName: string): boolean {
-  const normalized = fileName.replace(/\\/g, "/");
-  const packages = [...normalized.matchAll(/\/node_modules\/((?:@[^/]+\/)?[^/]+)/g)]
-    .map((m) => m[1])
-    .filter((p) => !p.startsWith("."));
-  if (packages.length > 0) return packages[packages.length - 1] === "@typesugar/effect";
-  return /\/packages\/effect\//.test(normalized);
-}
-
-/**
  * Is `symbol`, after import aliases and re-exports are followed, this
  * package's `layer` function? Undefined when the checker cannot say: the alias leads nowhere
  * (the module does not resolve, so there is no declaration to compare).
@@ -86,7 +71,10 @@ function isLayerSymbol(checker: ts.TypeChecker, symbol: ts.Symbol): boolean | un
   const target = aliasTarget(checker, symbol);
   const files = declaringFiles(target);
   if (files.length === 0) return undefined;
-  return target.name === "layer" && files.some((f) => isEffectPackageFile(f.fileName));
+  return (
+    target.name === "layer" &&
+    files.some((f) => packageNameOfFile(f.fileName) === "@typesugar/effect")
+  );
 }
 
 /** What `localName` is bound to by this file's imports, if anything. */

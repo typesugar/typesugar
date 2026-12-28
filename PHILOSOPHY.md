@@ -115,15 +115,23 @@ The transformer rewrites `F<A>` to `Kind<F, A>` -- the internal encoding. Users 
 
 ### The encoding underneath
 
-The encoding has evolved through three generations, each fighting TypeScript less:
+The encoding has evolved through four generations, each fighting TypeScript less:
 
 1. **URI branding** (fp-ts style) -- Registry interfaces, module augmentation, `as unknown as` casts everywhere. Complex and fragile.
 
 2. **Indexed access** -- `type Kind<F, A> = (F & { readonly _: A })["_"]`. Simpler, but forced TypeScript to eagerly compute result types. Slow on large codebases.
 
-3. **Phantom kind markers** (current) -- `type Kind<F, A> = F & { readonly __kind__: A }`. Just an intersection type. No computation, no recursion, no registry. TypeScript stores it lazily.
+3. **Phantom kind markers** -- `type Kind<F, A> = F & { readonly __kind__: A }`. Just an intersection type, which nothing computed. Cheap, but TypeScript refused every real value: `Kind<OptionF, number>` wasn't an `Option<number>`.
 
-The current encoding is the simplest possible: an intersection type that tags the type constructor with its argument. Nothing computes it: `Apply<F, A>` gives the concrete type where one is needed (`Apply<OptionF, number>` is `Option<number>`), and `@impl` expands an instance's own signatures.
+4. **A conditional type** (current) -- open while `F` is a type parameter, and the data type once `F` is known:
+
+   ```typescript
+   type Kind<F, A> = [F] extends [TypeFunction]
+     ? (F & { readonly __kind__: A })["_"]
+     : F & { readonly __kind__: A };
+   ```
+
+So generic code is checked against an open `Kind<F, A>`, and a call with a known `F` gets `Option<number>`, with no registry and no casts.
 
 ### The tier system
 
@@ -200,46 +208,32 @@ match(shape)
 
 The macro figures out how to discriminate.
 
-### `@adt` -- Zero-cost algebraic data types
+### Constructors from the type
 
-TypeScript's discriminated unions require manual boilerplate: tag fields, constructor functions, type guards. The `@adt` macro eliminates all of it.
-
-```typescript
-interface Paid {
-  amount: Money;
-}
-interface Pending {}
-interface Failed {
-  reason: string;
-}
-
-/** @adt */
-type Status = Paid | Pending | Failed;
-```
-
-The macro:
-
-1. **Analyzes distinguishability** -- builds a matrix of which variant pairs can be told apart by field presence alone
-2. **Injects `_tag` only where needed** -- if variants are structurally distinguishable (unique fields), no tag is added
-3. **Generates constructors** -- `Paid(amount)`, `Pending()`, `Failed(reason)`
-4. **Generates type guards** -- `isPaid()` uses `"amount" in value`, `isPending()` uses `!("amount" in value) && !("reason" in value)`
-
-The key insight: most ADTs in practice **are** structurally distinguishable. `@adt` avoids the Haskell/Rust pattern of always adding tags. When tags are genuinely needed (two variants with identical fields), they're injected automatically via intersection types -- the programmer never writes `_tag` by hand.
-
-This composes with `match`:
+A discriminated union needs a constructor per member, and patterns that take the members apart. `@derive(Destructure)` generates both from the type:
 
 ```typescript
+import { type Destructure, match } from "@typesugar/std";
+
+/** @derive(Destructure) */
+type Status =
+  | { kind: "paid"; amount: Money }
+  | { kind: "pending" }
+  | { kind: "failed"; reason: string };
+
 function describe(s: Status): string {
   return match(s)
-    .case({ amount: a })
+    .case(Paid(a))
     .then(`Paid ${a}`)
-    .case({ reason: r })
+    .case(Failed(r))
     .then(`Failed: ${r}`)
     .else("Awaiting payment");
 }
+
+describe(Failed("card declined"));
 ```
 
-No runtime wrapper. No tag boilerplate. Just types and field presence.
+`Failed("card declined")` is the plain object `{ kind: "failed", reason: "card declined" }`, and the patterns compile to checks of `kind` and field reads.
 
 ### Deriving is one annotation away
 

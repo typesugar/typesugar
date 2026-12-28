@@ -163,7 +163,6 @@ import {
   resolveTypeclassNameAt,
   sameTypeclassRef,
   type TypeclassRef,
-  buildInstanceReference,
 } from "./instance-resolver.js";
 import type { WantedArgument } from "./type-arguments.js";
 import { setDerivedCallCheck } from "./derived-call-check.js";
@@ -812,36 +811,6 @@ function instanceVarName(tcName: string, typeName: string): string {
   return `${uncapitalize(tcName)}${capitalize(typeName)}`;
 }
 
-/**
- * Resolve the code-gen reference for a typeclass instance on a field type.
- *
- * The API a derivation — builtin or external — uses to look up field-level
- * instances: the instance resolver's scope search for `typeclass` (by
- * declaration, or by `(module, name)`; PEP-060 item 13) on the field's type,
- * nullish part removed. Undefined when no instance is found: the caller
- * reports the field, rather than emitting an unchecked `Eq.<type>`.
- *
- * @param ctx       - The macro context (provides program, typeChecker, sourceFile)
- * @param typeclass - The typeclass, e.g. `stdTypeclass("Ord")` or a resolved reference
- * @param fieldType - The field's type
- * @returns A code expression string referencing the resolved instance, or undefined
- */
-export function resolveFieldInstance(
-  ctx: MacroContext,
-  typeclass: TypeclassRef,
-  fieldType: ts.Type
-): string | undefined {
-  // Resolve from the non-nullable part: an optional `Point | undefined`
-  // field is served by the `Point` instance (callers guard the nullish case).
-  const resolved = resolveInstance(ctx, typeclass, ctx.typeChecker.getNonNullableType(fieldType));
-  if (resolved && resolved.kind === "resolved") {
-    const ref = buildInstanceReference(ctx, resolved);
-    if (ts.isIdentifier(ref)) return ref.text;
-    return resolved.localName ?? resolved.exportName;
-  }
-  return undefined;
-}
-
 // ============================================================================
 // @typeclass - Attribute Macro
 // ============================================================================
@@ -1127,7 +1096,7 @@ function companionAnnotation(
   if (!host.name || isSyntheticNode(host.name)) return undefined;
   try {
     const checker = ctx.typeChecker;
-    // An annotation the HKT expansion wrote is an object type, never a union.
+    // The checker can't be asked about an annotation that a macro wrote.
     if (!isSyntheticNode(type) && checker.getTypeFromTypeNode(type).isUnion()) return undefined;
     const inside = checker.getSymbolAtLocation(host.name)?.exports;
     const typeLike = ts.SymbolFlags.Type | ts.SymbolFlags.Namespace;
@@ -1358,9 +1327,9 @@ function findCompanionHost(
 //    /** @impl Monad<Option> */
 //    const optionMonad = { pure: ..., flatMap: ... };
 //
-// For HKT typeclasses (Functor, Monad, etc.), the macro automatically
-// generates the concrete expanded type annotation to avoid TypeScript's
-// "Type instantiation is excessively deep" error.
+// For HKT typeclasses (Functor, Monad, etc.), the macro checks the instance
+// against the typeclass's members with the data type written in, as no type
+// function is named that TypeScript could apply.
 //
 // HKT (Higher-Kinded Types) is a feature of the typeclass system that
 // enables typeclasses parameterized by type constructors (F[_]) rather
@@ -1681,7 +1650,7 @@ export const implAttribute = defineAttributeMacro({
 
     // For HKT typeclasses, try implicit resolution then generate expanded type
     let updatedTarget: ts.Node = target;
-    let annotation = decl?.type;
+    const annotation = decl?.type;
     if (isHKTInstance && decl) {
       // Tier 1 implicit resolution: if the type constructor (the first argument, `OptionF` of
       // `MonadError<OptionF, string>`) isn't a known type function, try to resolve it via
@@ -1735,12 +1704,11 @@ export const implAttribute = defineAttributeMacro({
 
       const expandedType =
         expandable && tcRef ? generateHKTExpandedType(ctx, tcRef, typeName) : undefined;
-      if (expandedType) {
-        // An unannotated instance keeps the type of its own initializer and
-        // `satisfies` the expanded type instead of being annotated with it
-        // (turf case study, round 2): as an annotation it dropped every member
-        // the typeclass doesn't declare (`_tag`, `orElse` on fp's
-        // `flatMapOption`) from the instance's type and .d.ts, and the
+      if (expandedType && decl.initializer) {
+        // An instance keeps its own type, and its initializer `satisfies` the
+        // expanded type (turf case study, round 2): as an annotation, that
+        // dropped every member the typeclass doesn't declare (`_tag`, `orElse`
+        // on fp's `flatMapOption`) from the instance's type and .d.ts, and the
         // expansion's check reported them as excess properties. `satisfies`
         // still contextually types unannotated method parameters (and `this`
         // in an object-literal method) and checks the instance's members; the
@@ -1749,28 +1717,20 @@ export const implAttribute = defineAttributeMacro({
         // error at the instance, as it was with the annotation (review 8: an
         // all-optional target reported `mapp` for `map` nowhere, and made
         // `this.map(...)` "possibly undefined"). Erased, like the annotation:
-        // zero-cost. A user's own annotation is replaced as before.
-        const newDecl =
-          !decl.type && decl.initializer
-            ? factory.updateVariableDeclaration(
-                decl,
-                decl.name,
-                decl.exclamationToken,
-                undefined,
-                factory.createSatisfiesExpression(
-                  parenthesizeForSatisfies(factory, decl.initializer),
-                  asOpenSatisfiesTarget(factory, expandedType)
-                )
-              )
-            : factory.updateVariableDeclaration(
-                decl,
-                decl.name,
-                decl.exclamationToken,
-                expandedType,
-                decl.initializer
-              );
-
-        annotation = newDecl.type;
+        // zero-cost.
+        // The user's annotation stays: a function that asks for a `Functor<F>`
+        // finds `F` by `Functor<OptionF>`, also in the `.d.ts`. It can be
+        // another type than the tag's, so it isn't the check.
+        const newDecl = factory.updateVariableDeclaration(
+          decl,
+          decl.name,
+          decl.exclamationToken,
+          decl.type,
+          factory.createSatisfiesExpression(
+            parenthesizeForSatisfies(factory, decl.initializer),
+            asOpenSatisfiesTarget(factory, expandedType)
+          )
+        );
 
         if (ts.isVariableStatement(target)) {
           const newDeclList = factory.updateVariableDeclarationList(target.declarationList, [
@@ -1913,10 +1873,9 @@ export const implAttribute = defineAttributeMacro({
 // This is essential for typeclasses like Functor, Monad, Traverse that
 // abstract over container types.
 //
-// The challenge: TypeScript's type system can't directly express HKT, so we
-// use an encoding (Kind<F, A>) that triggers "Type instantiation is excessively
-// deep" errors. The solution is to expand HKT types to concrete forms at
-// compile time.
+// TypeScript can't express HKT directly, so we encode it as a type function
+// (Kind<F, A>). An instance for a data type, such as Functor<Option>, names no
+// type function: its members are written out with Option<A> for Kind<F, A>.
 // ============================================================================
 
 /**
@@ -3609,9 +3568,8 @@ export function withDeriveMembers(
  *
  * This is the shared logic that both transformers call when @derive(Foo) isn't
  * handled by a registered derive macro.  It calls the
- * GenericDerivation strategy to get a code string, wraps it in a const
- * declaration, converts to a companion namespace (same as builtins), and
- * returns parsed statements.
+ * GenericDerivation strategy to get the instance, as text or as a syntax tree,
+ * and returns the companion namespace that has it (same as builtins).
  *
  * `typeclass` is the typeclass the derive's name resolves to at the
  * annotated declaration (PEP-060 item 13), which picks the strategy;
@@ -3660,10 +3618,15 @@ export function tryExpandGenericDerive(
   // resolve field instances by identity.)
   const isTypeclassValue = (n: ts.Node): n is ts.Identifier =>
     ts.isIdentifier(n) && (n.text === deriveName || n.text === typeclass.name);
-  const hasSelfRef = (function checkSelfRef(n: ts.Node): boolean {
-    if (ts.isPropertyAccessExpression(n) && isTypeclassValue(n.expression)) return true;
-    return ts.forEachChild(n, checkSelfRef) || false;
-  })(expr);
+  const readsTypeclass =
+    !result.hasFileNames &&
+    (function reads(n: ts.Node): boolean {
+      if (ts.isPropertyAccessExpression(n) && isTypeclassValue(n.expression)) return true;
+      return ts.forEachChild(n, reads) || false;
+    })(expr);
+  // A syntax tree has the file's own names, and any member of the namespace, also one that another
+  // derive writes, could shadow one of those.
+  const isHoisted = readsTypeclass || !!result.hasFileNames;
 
   // Don't emit a type annotation (e.g. `Eq<Point>`) — the typeclass name may
   // be a value (frozen object) rather than a generic type. TypeScript infers
@@ -3689,7 +3652,7 @@ export function tryExpandGenericDerive(
   // never ran for type-checking or `typesugar expand`. Dropping it makes the
   // companion form (`TypeName.Eq.equals`) type-check for all three node kinds.
 
-  if (hasSelfRef) {
+  if (readsTypeclass) {
     // The value must be bound in the file, as a VALUE: `import type { Ord }`
     // (enough for the derive to resolve) is erased, so `Ord.number` read
     // through it would throw. Nothing is imported on the strategy's behalf:
@@ -3738,10 +3701,10 @@ export function tryExpandGenericDerive(
 
   if (isMember) {
     // The caller writes it, with the type's other derives.
-  } else if (hasSelfRef) {
+  } else if (isHoisted) {
     // Hoist: const _PointEq = { ... Eq.number ... };
     //        namespace Point { export const Eq = _PointEq; }
-    const hoistedName = `_${typeName}${deriveName}`;
+    const hoistedName = ctx.tryShortName(`_${typeName}${deriveName}`).text;
 
     const hoistedDecl = ts.factory.createVariableStatement(
       undefined,

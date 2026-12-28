@@ -242,6 +242,8 @@ npm install --save-dev ts-patch typescript@6   # it can't patch TypeScript 7
 npx ts-patch install
 ```
 
+Use ts-patch 3.3.0 or later: earlier versions can't patch TypeScript 6.
+
 `ts-patch install` patches `node_modules/typescript`, and a reinstall undoes it, so add
 it to your `prepare` script (`-s` makes it silent on success):
 
@@ -264,6 +266,16 @@ ts-patch also provides `tspc`, a patched `tsc` that doesn't modify
 }
 ```
 
+The `tsc` command skips most JSDoc comments, and so tags such as `/** @derive(Eq) */`. ts-patch makes it read
+them all in a project that has the `transform` plugin. In two cases that comes too late, and the build fails with
+[TS9709](../../errors/TS9709.md):
+
+- you add the plugin to `tsconfig.json` while `--watch` is running: start the watch again;
+- `tsc -b` builds a project without the plugin first: add the plugin to every project of the build.
+
+A `.tsbuildinfo` file keeps the error and the wrong output. With `-b`, build once with `tspc -b --force` after
+either step. Without `-b`, in a project with `incremental` or `composite`, delete the `.tsbuildinfo` file.
+
 If a patched build reports "Transform not found", check with `npx ts-patch check`,
 re-run `npx ts-patch install`, and make sure `@typesugar/transformer` is in
 `node_modules`.
@@ -280,6 +292,10 @@ exist (TS2339). Add std's declarations of these methods to the `types` of the ts
   }
 }
 ```
+
+They have the methods of std's own `Range` too, as in `(1).to(3).toArray()`. An object literal lacks them,
+so `const r: Range = { start: 1, end: 3, stride: 1, inclusive: true }` is an error there: make a range with `to`, `until`
+and `step`.
 
 The declarations are there whatever a file imports, so TypeScript doesn't say when the import of `clamp` is missing.
 typesugar does: each `n.clamp` or `n["clamp"]` that it can't turn into a function call is an error

@@ -23,6 +23,9 @@ import {
   resolveModuleInProgram,
   unresolvedImportRef,
   typeclassPackageOfSpecifier,
+  packageModule,
+  packageNameOfSourceFile,
+  type MacroContext,
   type TypeclassRef,
 } from "@typesugar/core";
 
@@ -155,11 +158,7 @@ export function resolveTypeclassNameAt(
     rest = name.split(".");
     sym = resolveFirstSegment(checker, rest, location);
   }
-  for (const part of rest) {
-    if (sym && sym.flags & ts.SymbolFlags.Alias) sym = checker.getAliasedSymbol(sym);
-    sym = sym?.exports?.get(ts.escapeLeadingUnderscores(part));
-  }
-  const start = sym;
+  const start = memberOf(checker, sym, rest);
   const tc = followTypeclassSymbol(checker, start);
   // An import from a module the host can't resolve: `(module, name)`.
   if (!tc) return unresolvedImportRef(checker, start);
@@ -169,6 +168,47 @@ export function resolveTypeclassNameAt(
   // file names; it counts as unresolved.
   if (isDeclaredOnlyInDefaultLib(tc)) return undefined;
   return { name: typeclassKeyName(checker, start, tc), symbol: tc };
+}
+
+/** The symbol that a name written at `location` means there, `Point` or `Shapes.Point`, a type. */
+export function resolveDottedNameAt(
+  checker: ts.TypeChecker,
+  name: string,
+  location: ts.Node
+): ts.Symbol | undefined {
+  const parts = name.split(".");
+  return memberOf(checker, resolveFirstSegment(checker, parts, location), parts);
+}
+
+/** What `parts` lead to from `symbol`, each an export of the one before it. */
+export function memberOf(
+  checker: ts.TypeChecker,
+  symbol: ts.Symbol | undefined,
+  parts: readonly string[]
+): ts.Symbol | undefined {
+  for (const part of parts) {
+    if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+    symbol = symbol && checker.tryGetMemberInModuleExports(part, symbol);
+  }
+  return symbol;
+}
+
+/**
+ * The typeclass that a derivation strategy names, `(module, name)`, with its declaration: the
+ * lookup of instances needs that to know which are the typeclass's own package's. `key` itself
+ * where the file being expanded can't import the package, or that doesn't export the typeclass,
+ * and in the package itself: its name may lead to its built files, not to the declaration here.
+ */
+export function typeclassOfKey(
+  { typeChecker: checker, program, sourceFile }: MacroContext,
+  key: TypeclassRef & { readonly module: string }
+): TypeclassRef {
+  if (packageNameOfSourceFile(sourceFile) === key.module) return key;
+  const file = packageModule(program, key.module, sourceFile);
+  const module = file && checker.getSymbolAtLocation(file);
+  const exported = module && checker.tryGetMemberInModuleExports(key.name, module);
+  const symbol = followTypeclassSymbol(checker, exported);
+  return symbol ? { name: typeclassKeyName(checker, exported, symbol), symbol } : key;
 }
 
 /**

@@ -30,6 +30,7 @@ import {
   FileBindingCache,
   forEachDescendant,
   isInOptedOutScope,
+  isJavaScript,
   isOptionalLink,
   linkedType,
   type ChainLink,
@@ -79,7 +80,7 @@ import {
   programTypeRewrites,
 } from "./rewriting.js";
 import { encodeMappings, type SourceSegment } from "./source-map-utils.js";
-import { isDirective, isJavaScript } from "./transformer-utils.js";
+import { isDirective } from "./transformer-utils.js";
 import { callsInLoops, ignoredValues, usesWithCalls } from "./untyped-variables.js";
 import { recordWrittenCalls, type WrittenChain } from "./written-calls.js";
 

@@ -8,8 +8,8 @@
  *   `@compiled`/`compileGen()` and `specializeSchema()` macros replace at compile time
  *   (they throw / no-op if the transformer didn't run),
  * - the `@derive` tokens (`EffectSchema`, `EffectEqual`, `EffectHash`),
- * - the instances of std's and fp's typeclasses for Effect's types, and the extension
- *   namespaces, and
+ * - the instances of std's, fp's and collections' typeclasses for Effect's types, and the
+ *   extension namespaces, and
  * - the `FlatMap`/`ParCombine` instances for Effect that power @typesugar/std's
  *   generic `seq:/yield:`/`par:` do-notation (PEP-052: resolved from scope —
  *   bring them in with `import "@typesugar/effect/syntax/do"`).
@@ -201,6 +201,7 @@ export {
 
 export * from "./instances.js";
 export * from "./data-instances.js";
+export * from "./collection-instances.js";
 
 // ============================================================================
 // Extension namespaces (import these to enable .method() syntax on Effect types)

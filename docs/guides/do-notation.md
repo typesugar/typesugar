@@ -414,16 +414,16 @@ loadConfig().then((config) =>
 
 Built-in `FlatMap` instances:
 
-| Type            | Method Used                                                      |
-| --------------- | ---------------------------------------------------------------- |
-| `Array`         | `.flatMap()` / `.map()`                                          |
-| `Promise`       | `.then()`                                                        |
-| `Iterable`      | `flatMapIterable.flatMap(fa, f)` (static; imported for you)      |
-| `AsyncIterable` | `flatMapAsyncIterable.flatMap(fa, f)` (static; imported for you) |
+| Type                       | Method Used                                                      |
+| -------------------------- | ---------------------------------------------------------------- |
+| `Array`, `readonly` or not | `.flatMap()` / `.map()`                                          |
+| `Promise`                  | `.then()`                                                        |
+| `Iterable`                 | `flatMapIterable.flatMap(fa, f)` (static; imported for you)      |
+| `AsyncIterable`            | `flatMapAsyncIterable.flatMap(fa, f)` (static; imported for you) |
 
 From other packages: `Effect` (`Effect.flatMap(fa, f)`) and Effect's `Option`, `Either`, `Stream` and `STM` (static calls on `flatMapEffectOption`, `flatMapEffectEither`, `flatMapEffectStream` and `flatMapEffectSTM`, imported for you), all via `@typesugar/effect/syntax/do`, and the `@typesugar/fp` types `Option`, `Either`, `List` and `IO` (static calls on `flatMapOption`, `flatMapEitherInstance`, `flatMapList` and `flatMapIO`, imported for you).
 
-Plain iterables (`Set`, `Map`, generators) and async iterables have no `.flatMap` method, so the comprehension calls the std instance directly; the result is a lazy iterable.
+Iterables and async iterables have no `.flatMap` method, so the comprehension calls the std instance directly; the result is a lazy iterable. The bind has to be typed `Iterable` or `AsyncIterable`: declare a `Set`, a `Map` or a generator as one (`const tags: Iterable<string> = new Set(…)`).
 
 ### par: (ParCombine typeclass)
 
@@ -431,13 +431,20 @@ Plain iterables (`Set`, `Map`, generators) and async iterables have no `.flatMap
 | -------------------------------- | -------------------------------------------------------------------------------- |
 | `Promise`                        | `Promise.all([...]).then(([a,b,c]) => expr)`                                     |
 | `AsyncIterable`                  | Collect each via async iteration, then `Promise.all`                             |
-| `Array`                          | Cartesian product via `.reduce().map()`                                          |
+| `Array`, `readonly` or not       | Cartesian product: `as.flatMap(a => bs.map(b => expr))`                          |
 | `Iterable`                       | Collect to arrays, then cartesian product                                        |
 | `Effect`                         | `Effect.map(Effect.all([...]), ([a,b,c]) => expr)`                               |
 | fp `Option`/`Either`/`List`/`IO` | Chained through the FlatMap instance: `F.flatMap(fa, a => F.map(fb, b => expr))` |
 | Other                            | `.map().ap()` on the values' own methods                                         |
 
 The `.map().ap()` fallback only works for values that have those methods; a type without `map` is TS9225. A type with no `ParCombine` instance whose FlatMap instance is static style (the fp types, whose erased values have no methods) chains the independent binds through that instance instead. This runs the binds one after another, so it does not accumulate errors: an `Either` `par:` stops at the first `Left`.
+
+In a `.map().ap()` chain, every bind after the first needs a type that typesugar can tell and write in your file. A generic call with a name that an enclosing block binds, and a comprehension, have none before the expansion, so the output is TS7006 under `strict`. State the type of such a bind:
+
+```typescript
+c << (Box.of(x) as Box<number>); // x is bound by the enclosing seq:
+d << (<Box<number>>stored); // a name: TypeScript can't parse `<< (stored as Box<number>)`
+```
 
 ### AsyncIterable with par:
 
@@ -501,7 +508,7 @@ The instance can also be a non-exported local const — it's then in scope for t
 
 The instance is of std's `FlatMap`: import it (`import type { FlatMap } from "@typesugar/std"`) where the instance is declared, because the tag means the `FlatMap` in scope there. A tag whose `FlatMap` is not in scope is reported and the value is not an instance, and an instance of a different typeclass that is also called `FlatMap`, such as one declared in your own module, does not serve do-notation.
 
-The `@impl` type name is matched by brand: for a comprehension over `Task<T>`, the resolver accepts `@impl FlatMap<Task>`, the HKT-tag spelling `@impl FlatMap<TaskF>`, or a bare `/** @impl */` beside the phantom-tag type annotation `FlatMap<_TaskTag>`. If the constant has an annotation, a tag that names an instance [has to agree with it](../errors/TS9012.md): `@impl FlatMap<Task>` does with `FlatMap<TaskF>` and `FlatMap<Task<unknown>>`, and doesn't with `FlatMap<_TaskTag>`.
+For a comprehension over `Task<T>`, the instance is `@impl FlatMap<Task>`, `@impl FlatMap<TaskF>` with a [type function](./typeclasses.md#higher-kinded-types) `TaskF` that makes a `Task`, a tag in the type's own namespace (`FlatMap<Option.OptionTypeLambda>` for Effect's `Option`), or a bare `/** @impl */` beside the annotation `FlatMap<_TaskTag>`. The type is compared by its declaration, so a class of your own that is called `Array` or `Promise` doesn't get the built-in type's instance: `seq:` needs one of its own, and `par:` calls its `.map` and `.ap`. Only for a tag that names no type (`interface TaskF { _tag: "Task" }`) does the name decide. Nor can a bind be compared with such a tag: one that can hold a value your instance can't handle isn't an error, as it is with `@impl FlatMap<Task>` ([TS9235](../errors/TS9235.md)). If the constant has an annotation, a tag that names an instance [has to agree with it](../errors/TS9012.md): `@impl FlatMap<Task>` does with `FlatMap<TaskF>` and `FlatMap<Task<unknown>>`, and doesn't with `FlatMap<_TaskTag>`.
 
 #### Custom Method Names: @do-methods
 
@@ -568,6 +575,10 @@ yield: ({ a, b });
 
 This is how the built-in instances achieve zero-cost output: `par:` over Promise emits `Promise.all([...]).then(...)`, and `par:` over Effect emits `Effect.map(Effect.all([...]), ([a, b]) => ...)`. Types without an `all=` combinator fall back to `.map().ap()` chains.
 
+`all` gets the values of the binds, and so do the functions of a `FlatMap` with `style=static`, so the instance has to be for every type that a bind can have. With `@impl ParCombine<Task>` in `par:`, or `@impl FlatMap<Task>` in `seq:`, a bind typed `Task<number> | Failed` is the error [TS9235](../errors/TS9235.md): declare the instance for the union (`type Loading = Task<number> | Failed`, `@impl ParCombine<Loading>`), or turn a `Failed` into a `Task` in the bind.
+
+An instance with `all=` can be in scope without being used: it is for a tag, such as `ResultF`, and the binds go by the name of an alias, or their alias has a `FlatMap` of its own. The binds are then usually chained, which keeps only the first error. One for `Array`, `Promise`, `Iterable` or `AsyncIterable` isn't used without `all=`: `par:` has its own output for those. The warning [TS9234](../errors/TS9234.md) names the instance and says how to have it used.
+
 ### How It Works Under the Hood
 
 The comprehension macros infer the type constructor ("brand") of the effect expressions, then resolve the `FlatMap`/`ParCombine` instance from scope:
@@ -577,7 +588,7 @@ The comprehension macros infer the type constructor ("brand") of the effect expr
 
 A constant that only has the type, `const flatMapBox: FlatMap<Box<unknown>> = …`, isn't used. If the instance is missing, the error names such a constant, and `typesugar fix` adds the tag.
 
-A local instance wins over an imported one, and an instance whose brand is spelled exactly (`FlatMap<Box>`) wins over the `BoxF`/`_BoxTag` naming conventions. An instance of the brand's name that is declared for another type is passed over: with two libraries' `Option` in one file, each gets its own. When none is left, an instance whose declared type is made of the same classes or interfaces serves the bind: with `@impl FlatMap<Result>` for `type Result<T, E> = Ok<T, E> | Err<T, E>`, a first bind typed `Ok<…>`, `Err<…>`, or an alias of `Result` resolves to it, and an unrelated type that only shares a name doesn't. Two instances at the same level (two local ones, or two imported modules that both provide one) are an error naming both, never a pick by import order. The resolved instance's `@do-methods` metadata drives code emission. If no instance is in scope, the macro reports error TS9225 (`No FlatMap instance for 'X' is in scope`) with a hint naming the import to add. There is no process-global registry — resolution is per-file, driven entirely by what the file imports.
+A local instance wins over an imported one, and an instance whose brand is spelled exactly (`FlatMap<Box>`) wins over the `BoxF`/`_BoxTag` naming conventions. `FlatMap<Lib.Box>`, or `FlatMap<B>` with an `import { Box as B }`, counts the same as `FlatMap<Box>`. An instance of the brand's name that is declared for another type is passed over: with two libraries' `Option` in one file, each gets its own. When none is left, an instance whose declared type is made of the same classes or interfaces serves the bind: with `@impl FlatMap<Result>` for `type Result<T, E> = Ok<T, E> | Err<T, E>`, a first bind typed `Ok<…>`, `Err<…>`, or an alias of `Result` resolves to it, and an unrelated type that only shares a name doesn't. An instance for an alias comes before one that only covers it, also a nearer one. Nor is an alias with a static-style `FlatMap` of its own combined by a `ParCombine` for the one class that all its members are: with `@impl FlatMap<Loaded>` for `type Loaded<A> = Promise<A> | Promise<Failed>`, `par:` chains through it and doesn't call `Promise.all`. Two instances at the same level (two local ones, or two imported modules that both provide one) are an error naming both, never a pick by import order. The resolved instance's `@do-methods` metadata drives code emission. If no instance is in scope, the macro reports error TS9225 (`No FlatMap instance for 'X' is in scope`) with a hint naming the import to add. There is no process-global registry — resolution is per-file, driven entirely by what the file imports.
 
 ## Before/After Comparison
 

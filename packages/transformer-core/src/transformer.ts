@@ -7,7 +7,7 @@
  * Implementation is split across focused modules:
  *   - transformer-utils.ts: pure utility functions
  *   - import-resolution.ts: import tracking, cleanup, and macro resolution
- *   - specialization.ts: auto-specialization and return-type specialization
+ *   - specialization.ts: auto-specialization
  *   - macro-helpers.ts: JSDoc macros, decorator parsing/sorting, derives
  *   - rewriting.ts: extension methods, operators, HKT, tagged templates
  */
@@ -18,7 +18,7 @@ import { removeRequiredGuard } from "./required-guard.js";
 import {
   hasImplicitParams,
   implTagOf,
-  reportHiddenInstance,
+  reportHiddenInstances,
   reportUnfillableDefaults,
   transformImplicitsCall,
   type FillableCall,
@@ -117,7 +117,6 @@ import {
 
 import {
   tryAutoSpecialize as tryAutoSpecializeFn,
-  tryReturnTypeDrivenSpecialize as tryReturnTypeDrivenSpecializeFn,
   isAloneAt,
   tryInlineDerivedInstanceCall as tryInlineDerivedInstanceCallFn,
   eliminateDeadDerivedInstances as eliminateDeadDerivedInstancesFn,
@@ -815,14 +814,6 @@ class MacroTransformer {
       if (hasImplicitParams(node, this.ctx.typeChecker)) {
         return this.visitImplicitParamsFunction(node);
       }
-    }
-
-    if (
-      ts.isIdentifier(node) ||
-      ts.isPropertyAccessExpression(node) ||
-      ts.isExpressionWithTypeArguments(node)
-    ) {
-      reportHiddenInstance(this.ctx, node);
     }
 
     const transformed = this.tryTransform(node);
@@ -1559,6 +1550,7 @@ class MacroTransformer {
       );
       // PEP-066 §6: a label this file's imports give two meanings (TS9227).
       reportLabelImportProblems(this.ctx);
+      reportHiddenInstances(this.ctx);
       reportRetiredDirective(this.ctx);
       reportRetiredImports(this.ctx);
       reportMacroValues(
@@ -1675,16 +1667,6 @@ class MacroTransformer {
         return inlineInput === node
           ? derivedInlineResult
           : preserveSourceMap(derivedInlineResult, node);
-      }
-
-      const returnTypeResult = tryReturnTypeDrivenSpecializeFn(
-        this.ctx,
-        this.verbose,
-        this.specCache,
-        node
-      );
-      if (returnTypeResult !== undefined) {
-        return this.visitRewrittenCall(returnTypeResult, node);
       }
     }
 
@@ -1891,7 +1873,7 @@ class MacroTransformer {
     // @opaque constructor call erasure -- `Some(x)` -> `x`, `None()` -> `null`.
     // Dispatched here (after decorators/labels/JSDoc/tagged-templates/type-refs/
     // extension-method rewriting), matching legacy's position -- NOT earlier,
-    // alongside auto-specialize/derived-inline/return-type-specialize, so that
+    // alongside auto-specialize/derived-inline, so that
     // those checks get first crack at an identifier-callee call expression.
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
       const ctorResult = tryEraseOpaqueConstructorCallFn(

@@ -200,18 +200,19 @@ Point.Eq.equals({ x: 1 }, { x: 1 });
 `,
 };
 
-/** What a derive made reads `Codec` from an import that is made too, or from the file's own. */
+/** What a derive made reads `Get` from an import that is made too, or from the file's own. */
 const IMPORTS = {
-  "meta.ts": using(`import type { Meta } from "@typesugar/sql";
-/** @derive(Meta) */
+  "read.ts": using(`import type { Read } from "@typesugar/sql";
+/** @derive(Read) */
 export interface User { id: number }
-export const /*!TS2322*/a: string = UserMeta;
+export const /*!TS2322*/a: string = User.Read;
 `),
-  "own-import.ts": using(`import type { Codec, Meta } from "@typesugar/sql";
-/** @derive(Meta) */
+  "own-import.ts": using(`import { type Codec, Get } from "@typesugar/sql";
+/** @derive(Codec) */
 export interface User { id: number }
-export const right: Codec<User> = UserMeta;
-export const /*!TS2322*/a: string = UserMeta;
+export const right: Codec<User> = User.Codec;
+export const /*!TS2322*/a: string = User.Codec;
+export const /*!TS2322*/b: string = Get.number;
 `),
 };
 

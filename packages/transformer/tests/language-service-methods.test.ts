@@ -1119,11 +1119,10 @@ export interface §Vec { x: number; y: number }
 export const zero: §Vec = { x: 0, y: 0 };
 `;
 
-/** Variants of an `@adt`, whose generated code has an `isCircle`. */
-const UNION = `export interface §Circle { radius: number }
-export interface Square { side: number }
-/** @adt */
-export type Shape = §Circle | Square;
+/** A type whose generated code has a `BoxF`. */
+const WITH_TYPE_FUNCTION = `/** @hkt */
+export interface §Box<A> { value: A }
+export const one: §Box<number> = { value: 1 };
 `;
 
 /** The turn between two requests, in which a service's programs can be freed. */
@@ -1399,11 +1398,7 @@ export enum §Vec { A }
 export const isVec = typeInfo<§Vec>().name === "Vec";
 `,
     ],
-    [
-      "as part of a generated name",
-      false,
-      `${UNION}export const size = (shape: Shape) => (isCircle(shape) ? shape.radius : shape.side);\n`,
-    ],
+    ["as part of a generated name", false, `${WITH_TYPE_FUNCTION}export type F = BoxF;\n`],
   ])("%s: %s", async (_, isRenamed, main, others = {}) => {
     const marked = Object.entries({ main, ...others }).map(
       ([name, text]) => [path.join(DIR, `${name}.ts`), text] as const
@@ -1436,16 +1431,12 @@ describe("a rename of a type that generated code names", () => {
 
   it.each<[string, string, number | undefined]>([
     ["renames it", "", 4],
-    [
-      "is refused where that package uses a generated name",
-      "export const isRound = (shape: Shape) => isCircle(shape);\n",
-      undefined,
-    ],
+    ["is refused where that package uses a generated name", "export type F = BoxF;\n", undefined],
   ])("in a package linked into node_modules %s", (_, rest, count) => {
-    const main = `import type { Circle } from "@ws/shapes";\nexport const c: Circle = { radius: 1 };\n`;
+    const main = `import type { Box } from "@ws/shapes";\nexport const c: Box<string> = { value: "" };\n`;
     const files = sources(main);
     const shapes = path.join(LINKED, "shapes", "index.ts");
-    files.set(shapes, unmarked(UNION) + rest);
+    files.set(shapes, unmarked(WITH_TYPE_FUNCTION) + rest);
     files.set(
       path.join(LINKED, "shapes", "package.json"),
       '{"name":"@ws/shapes","types":"index.ts"}'
@@ -1454,8 +1445,8 @@ describe("a rename of a type that generated code names", () => {
     const program = languageService.getProgram()!;
     const file = program.getSourceFile(shapes)!;
     expect(program.isSourceFileFromExternalLibrary(file)).toBe(true);
-    expect(file.text).toContain("function isCircle");
-    const position = main.indexOf("Circle }");
+    expect(file.text).toContain("BoxF");
+    const position = main.indexOf("Box }");
     expect(proxy.findRenameLocations(MAIN, position, false, false, {})?.length).toBe(count);
   });
 
@@ -1481,12 +1472,12 @@ describe("a rename of a type that generated code names", () => {
   });
 
   it("is refused where declarations that only an import reaches use a generated name", () => {
-    const main = `import type { Check } from "./hand-written";\n${unmarked(UNION)}export type C = Check;\n`;
+    const main = `import type { Check } from "./hand-written";\n${unmarked(WITH_TYPE_FUNCTION)}export type C = Check;\n`;
     const files = sources(main);
-    files.set(HAND_WRITTEN, `export type Check = typeof import("./main").isCircle;\n`);
+    files.set(HAND_WRITTEN, `export type Check = import("./main").BoxF;\n`);
     const { proxy, languageService } = createPlugin(files);
     expect(languageService.getProgram()!.getSourceFile(HAND_WRITTEN)).toBeDefined();
-    const position = main.indexOf("Circle {");
+    const position = main.indexOf("Box<A>");
     expect(proxy.findRenameLocations(MAIN, position, false, false, {})).toBeUndefined();
   });
 

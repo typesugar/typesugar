@@ -7,18 +7,11 @@
  * - Failure: Request failed with an error
  * - Success: Request succeeded with data
  *
- * This implementation demonstrates PEP-014's auto-tag injection pattern:
+ * Only the variants that need a `_tag` have one:
  * - NotAsked and Loading are EMPTY interfaces (indistinguishable structurally)
  *   → They require `_tag` for discrimination
  * - Failure has `error: E` field, Success has `value: A` field
  *   → They are structurally distinguishable, no `_tag` needed
- *
- * In a full `@adt` macro implementation, the macro would:
- * 1. Analyze variant distinguishability
- * 2. Auto-inject `_tag` only for NotAsked and Loading
- * 3. Leave Failure and Success with field-based discrimination
- *
- * For this manual implementation, we include `_tag` on ambiguous variants only.
  */
 
 import type { TypeFunction } from "@typesugar/type-system";
@@ -111,7 +104,7 @@ export type RemoteData<E, A> = NotAsked | Loading | Failure<E, A> | Success<E, A
 
 /**
  * Type-level function for `RemoteData<E, A>` with E fixed.
- * Apply<RemoteDataF<Error>, User> resolves to RemoteData<Error, User>.
+ * Kind<RemoteDataF<Error>, User> resolves to RemoteData<Error, User>.
  */
 export interface RemoteDataF<E> extends TypeFunction {
   readonly __kind__: unknown;

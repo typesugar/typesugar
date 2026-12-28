@@ -22,7 +22,7 @@ _Implemented_ / _Complete_ / _Done_ (shipped) · _Superseded_ / _Withdrawn_
 | [011](PEP-011-sfinae-diagnostic-resolution.md)          | SFINAE Diagnostic Resolution                                  | Done                                                                         |
 | [012](PEP-012-type-macros.md)                           | Type Macros                                                   | Done                                                                         |
 | [013](PEP-013-interactive-playground.md)                | Interactive Playground                                        | Complete (Wave 8 deferred)                                                   |
-| [014](PEP-014-adt-macro.md)                             | ADT Macro for Zero-Cost Discriminated Unions                  | Done                                                                         |
+| [014](PEP-014-adt-macro.md)                             | ADT Macro for Zero-Cost Discriminated Unions                  | Withdrawn: `@adt` removed 2026-12-28                                         |
 | [015](PEP-015-browser-compatible-transformer-core.md)   | Browser-Compatible Transformer Core                           | Done                                                                         |
 | [016](PEP-016-server-backed-playground.md)              | Server-Backed Playground                                      | Done (superseded by [024](PEP-024-playground-architecture-consolidation.md)) |
 | [017](PEP-017-derive-unification.md)                    | Unify `@derive`/`@deriving` — "Everything is a Typeclass"     | Done                                                                         |
@@ -69,7 +69,7 @@ _Implemented_ / _Complete_ / _Done_ (shipped) · _Superseded_ / _Withdrawn_
 | [059](PEP-059-1.0-readiness.md)                         | 1.0 Readiness — Deep Review Outcome and the Road to 1.0       | Draft (review fixes on `deep-review-1.0`)                                    |
 | [060](PEP-060-architecture-for-1.0.md)                  | Architecture for 1.0 — What to Settle Before the Freeze       | Draft (decisions pending)                                                    |
 | [061](PEP-061-wasm-and-rust-backed-libraries.md)        | WebAssembly Interop and Rust-Backed Libraries                 | Draft (backlog, exploration; use cases 2026-12-06; not a 1.0 item)           |
-| [062](PEP-062-typeclass-dispatch-everywhere.md)         | Typeclass Dispatch Everywhere                                 | Draft (audit + plan; `match()` part in PEP-008 Waves 10–11)                  |
+| [062](PEP-062-typeclass-dispatch-everywhere.md)         | Typeclass Dispatch Everywhere                                 | Draft (`match()` part in PEP-008 Waves 10–11; Wave 4 designed 2026-12-28)    |
 | [063](PEP-063-typed-wrappers-from-interfaces.md)        | Typed Wrappers from Interfaces (around-advice, `forward`)     | Implemented                                                                  |
 | [064](PEP-064-extension-import-opt-in.md)               | Extension Objects Need an Import-Site `@extension` Opt-In     | Implemented (#97, #98)                                                       |
 | [065](PEP-065-match-switch-guards-and-tests.md)         | `match: switch` — Guards, Nested Tests, No Silent Value Cases | Accepted                                                                     |
@@ -84,7 +84,7 @@ _Implemented_ / _Complete_ / _Done_ (shipped) · _Superseded_ / _Withdrawn_
 | [074](PEP-074-copying-generic-functions.md)             | What typesugar Copies When It Specializes a Call              | Accepted; Waves 1 and 2 built (#320, #325)                                   |
 | [075](PEP-075-one-cache.md)                             | One Cache, and One Record of What a Result Depends On         | Implemented (Waves 1-3)                                                      |
 | [076](PEP-076-finding-instances.md)                     | Finding Instances, and the Types They Decide                  | Implemented (Waves 1–4)                                                      |
-| [077](PEP-077-sql-connection.md)                        | sql Runs on the Driver's Own Client                           | Draft                                                                        |
+| [077](PEP-077-sql-connection.md)                        | sql Runs on the Driver's Own Client                           | Implemented (Waves 1–5)                                                      |
 | [078](PEP-078-schemas-of-other-libraries.md)            | One `Schema` Typeclass for Every Validation Library           | Implemented                                                                  |
-| [079](PEP-079-graph-and-collections.md)                 | One Graph API and Collections for Any Library                 | Accepted; Waves 1 and 2 built                                                |
-| [080](PEP-080-desugared-files.md)                       | Desugared Files                                               | Accepted (D1, D2); not built                                                 |
+| [079](PEP-079-graph-and-collections.md)                 | One Graph API and Collections for Any Library                 | Implemented (Waves 1–4)                                                      |
+| [080](PEP-080-desugared-files.md)                       | Desugared Files                                               | Accepted (D1, D2); Wave 1 built                                              |

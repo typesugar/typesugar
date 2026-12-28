@@ -92,6 +92,6 @@ export interface MutableMapLike<M, K, V> extends MapLike<M, K, V> {
 /** A sequence that gives its length, and an element by its index, without a walk. */
 export interface Seq<S, A> {
   length(s: S): number;
-  /** The element at `index`, or `undefined` outside `0` to `length - 1`. */
+  /** The element at `index`, or `undefined` if that isn't a whole number from `0` to `length - 1`. */
   nth(s: S, index: number): A | undefined;
 }

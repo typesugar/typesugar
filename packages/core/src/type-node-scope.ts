@@ -22,6 +22,8 @@ import { symbolOfPrintedName } from "./checker-internals.js";
  * name must at least resolve). `self` is never accepted (`const Cls: typeof
  * Cls` is circular). `ownTypeParameters` resolve first (a function's own type
  * parameters, in scope in its return type though `scope` is outside it).
+ * `hiddenValues` are names that mean another value once the type is written
+ * there (a macro makes them parameters): neither `typeof x` nor `[x]` may read one.
  * Names the type node binds itself (type parameters of a function type,
  * mapped and `infer` types) are not looked up. `import("…")` types are
  * module-qualified and portable-type-node.ts has made them valid already.
@@ -33,6 +35,7 @@ export function isTypeNodeNameableAt(
   options: {
     readonly ownTypeParameters?: ReadonlyMap<string, ts.Symbol>;
     readonly self?: ts.Symbol;
+    readonly hiddenValues?: ReadonlySet<string>;
   } = {}
 ): boolean {
   const bound = new Set<string>();
@@ -73,8 +76,16 @@ export function isTypeNodeNameableAt(
         ok = false;
         return;
       }
+    } else if (ts.isComputedPropertyName(n)) {
+      let key = n.expression;
+      while (ts.isPropertyAccessExpression(key)) key = key.expression;
+      if (ts.isIdentifier(key) && options.hiddenValues?.has(key.text)) {
+        ok = false;
+        return;
+      }
     } else if (ts.isTypeQueryNode(n)) {
       if (
+        options.hiddenValues?.has(leftmostIdentifier(n.exprName).text) ||
         !resolves(leftmostIdentifier(n.exprName), ts.SymbolFlags.Value | ts.SymbolFlags.Namespace)
       ) {
         ok = false;

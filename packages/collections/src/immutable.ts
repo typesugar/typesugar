@@ -11,8 +11,8 @@ import type { PersistentMapLike, PersistentSetLike, MapLike, Seq, SetLike } from
 
 const list: Seq<List<any>, any> = {
   length: (s) => s.size,
-  // `List.get(-1)` counts from the end.
-  nth: (s, index) => (index >= 0 ? s.get(index) : undefined),
+  // `List.get` counts -1 from the end, and cuts off a fraction.
+  nth: (s, index) => (index >= 0 && Number.isInteger(index) ? s.get(index) : undefined),
 };
 
 /** @impl */

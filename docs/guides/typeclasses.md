@@ -238,15 +238,19 @@ You can import `implicit` under another name or re-export it. By itself it only 
 
 - A default that does more than call it (`cfg.show ?? implicit()`), one inside a destructured parameter (`{ S = implicit() }`), and one that an overload or the function's type doesn't show: [TS9016](/errors/TS9016), where the function is declared.
 - `undefined` as the argument for `S`: [TS9017](/errors/TS9017). It is a warning for a value that may be `undefined` (`S?: Show<A>` passed on).
-- The function as a value of a type without `S`, such as `const p: (n: number) => void = print`: [TS9018](/errors/TS9018). Write `(n) => print(n)`.
+- The function as a value of a type without `S`, such as `const p: (n: number) => void = print` or `[1, 2].map(print)`: [TS9018](/errors/TS9018), with the fix `(value) => print(value)`. So is a value that has the function in it: `const table = { print }`, and then `const api: { print: (n: number) => void } = table`.
 
 In these places nothing says so, and a default that is left out throws when it runs:
 
 - `print.apply(…)`, `print.bind(…)()` and a tagged template;
 - what another function makes of `print`, such as `traced(print)`, where that takes any arguments;
+- a value that goes to `any`, `unknown`, `object` or `Function`, or to a type parameter: its type no longer has the function;
 - a method that is called by way of an interface or a type parameter's bound which doesn't show `S`;
+- an overloaded function of which only some overloads have `S`;
+- what `yield*` or `for (value of …)` gives on, and a tuple or a `Set` that is spread into a call;
+- what is deep inside a type that has itself in it, or inside two big generic types;
+- a value with a cast to the function's own type: `x as typeof print`;
 - a value with a `satisfies`, which an async function gives or which goes into a union that has another member;
-- a function inside another value, or in an array that is spread (`[...[print]]`);
 - a default that TS9016 is about, in a package: only the package's own build reports it.
 
 ### Lists of Mixed Types {#mixed-lists}
@@ -345,7 +349,7 @@ interface Order {
 
 The output keeps each instance that is built in a variable, and fills it on first use: `(eqSet_Money ??= eqSet(Money.Eq)).equals(…)`. A file builds each one once.
 
-`summon`, `= implicit()`, an instance's method and the fields of a derived `Eq` or `Clone` use them. An operator doesn't yet, and nor do the fields of other derives.
+`summon`, `= implicit()`, an instance's method and the fields of a derived `Eq` or `Clone`, and of sql's `Read`, `Write` and `Codec`, use them. An operator doesn't yet, and nor do the fields of other derives.
 
 **What can be one.** Each parameter is a typeclass applied to one of the function's own type parameters, the return type is written, and each type parameter is part of the type that it makes an instance for. One that asks for a value, such as `eqBy<A>(key: (a: A) => string)`, can't: typesugar can only pass instances. A tag on a function that can't work is an error, [TS9012](/errors/TS9012), which says why. A generic instance can always be called by hand, `showSet(showNumber)`.
 
@@ -1006,6 +1010,27 @@ const eitherNumberFunctor = {
 ```
 
 `Either<string>` fixes `E = string` and varies `A` — this is the Scala convention (last parameter is the "hole").
+
+### Typeclasses That Extend Yours
+
+If other typeclasses extend a typeclass of yours, let it extend `HigherKinded<F>`. It has no methods, and instances need nothing for it. TypeScript reads `F` from it when a function that asks for your `Functor<F>` is given an instance of a `Monad<F>`:
+
+```typescript
+import type { HigherKinded } from "@typesugar/type-system";
+
+interface Functor<F> extends HigherKinded<F> {
+  map<A, B>(fa: F<A>, f: (a: A) => B): F<B>;
+}
+
+interface Monad<F> extends Functor<F> {
+  pure<A>(a: A): F<A>;
+  flatMap<A, B>(fa: F<A>, f: (a: A) => F<B>): F<B>;
+}
+```
+
+The typeclasses of `@typesugar/fp` extend it.
+
+In a function that is generic in `F`, leave `F` without a bound, or write `F extends TypeFunction`. With a type-level function as the bound (`F extends ArrayF`), TypeScript 5.9 and 6.0 report TS2589.
 
 ### When You Need More Control
 

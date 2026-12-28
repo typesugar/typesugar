@@ -68,6 +68,28 @@ describe("a macro used as a value is an error", () => {
     expect(reportedIn(HEAD + code)).toEqual([name]);
   });
 
+  it("and a function that loses its instance there is TS9018: each place has one of the two", () => {
+    const main = `import { comptime, implicit, type Eq } from "typesugar";
+function same(a: number, E: Eq<number> = implicit()): boolean { return E.equals(a, 1); }
+type F = (a: any) => unknown;
+declare function use(...all: F[]): void;
+use(comptime);
+use(same);
+use(comptime, same);
+export const all: F[] = [same, comptime];
+`;
+    const errors = transformAll({ "main.ts": main }).located["main.ts"];
+    const found = errors.map(({ line, message }) => `${line}: ${/TS\d+/.exec(message)![0]}`);
+    expect(found.sort()).toEqual([
+      "5: TS9236",
+      "6: TS9018",
+      "7: TS9018",
+      "7: TS9236",
+      "8: TS9018",
+      "8: TS9236",
+    ]);
+  });
+
   it("through a file of the project, also under another name", () => {
     const files = {
       "names.ts": `export { is as isA } from "@typesugar/validate";\nexport * as T from "typesugar";\n`,

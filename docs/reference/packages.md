@@ -369,7 +369,7 @@ npm install @typesugar/type-system
 
 ```typescript
 // HKT
-(Kind, _, TypeFunction, ArrayF, PromiseF);
+(Kind, HigherKinded, _, TypeFunction, ArrayF, PromiseF);
 
 // Newtype
 (Newtype, wrap, unwrap, newtypeCtor);
@@ -652,7 +652,7 @@ npm install @typesugar/collections
 (getOrElse, mapValues, filterEntries);
 ```
 
-The functions and the constructors find their instances: `union(a, b)`, `new HashSet<Point>()`. The instances for native collections, `HashSet` and `HashMap` come with the package. For those of [Immutable.js](https://immutable-js.com), write `import "@typesugar/collections/immutable";`. The [README](https://github.com/typesugar/typesugar/tree/main/packages/collections#instances) lists them.
+The functions and the constructors find their instances: `union(a, b)`, `new HashSet<Point>()`. The instances for native collections, `HashSet` and `HashMap` come with the package. For those of [Immutable.js](https://immutable-js.com), write `import "@typesugar/collections/immutable";`, and for Effect's, `import "@typesugar/effect";`. The [README](https://github.com/typesugar/typesugar/tree/main/packages/collections#instances) lists them.
 
 **Inspired by:** Scala collections, Haskell Data.Set/Data.Map, Rust std::collections
 
@@ -728,6 +728,7 @@ resolveLayer<R>(); // implicit wiring from the layer consts in scope
 // Typeclass instances
 (effectFunctor, effectMonad); // and more, for @typesugar/fp's typeclasses
 (numericEffectBigDecimal, ordEffectDuration, eqEffectDateTime); // and more, for std's operators
+(effectSetLike, effectMapLike, chunkSeqOf); // and more, for @typesugar/collections' functions
 // "@typesugar/effect/syntax/do": seq: and par: over Effect; seq: over Option, Either, Stream and STM
 ```
 

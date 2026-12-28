@@ -1,6 +1,6 @@
 # PEP-079: One Graph API and Collections for Any Library
 
-**Status:** Accepted. Dean [decided](#needing-the-transformer) the one open question on 2026-12-27
+**Status:** Implemented (Waves 1–4, December 2026)
 **Date:** 2026-12-27
 **Author:** Claude (with Dean Povey)
 **Related:** [PEP-073](PEP-073-generic-instances.md) (generic instances), [PEP-076](PEP-076-finding-instances.md) (finding instances), [PEP-077](PEP-077-sql-connection.md) and [PEP-078](PEP-078-schemas-of-other-libraries.md) (the same question for `sql` and `validate`), [PEP-070](PEP-070-one-form-per-feature.md) (one spelling per job)
@@ -196,6 +196,7 @@ Effect has a package of its own, `@typesugar/effect`, so instances for its `Hash
 | `@typesugar/graph/graphology`      | `Graph`, `DirectedGraph`, `UndirectedGraph` and the three `Multi…` classes                   |
 | `@typesugar/collections/immutable` | `List`, `Set`, `OrderedSet`, `Map`, `OrderedMap`, and `MapOf`, the type of `Map({ ann: 3 })` |
 | `@typesugar/collections`           | Arrays, strings, `Set`, `Map`, their read-only forms, `HashSet`, `HashMap`                   |
+| `@typesugar/effect`                | Effect's `HashSet`, `HashMap` and `Chunk`                                                    |
 
 `MapOf` has a `MapLike` and no `PersistentMapLike`. Its type lists the keys the map has, so a `remove` that returned the same type would let `get` of the removed key compile as a value that is never `undefined`.
 

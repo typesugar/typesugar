@@ -293,6 +293,24 @@ export function writtenType(
   return write(UseAliasDefinedOutsideCurrentScope) ?? write();
 }
 
+/** A type that generated code has to name. */
+export interface TypeForCode {
+  readonly type: ts.Type;
+  /** It as the code can write it, `any` if it can't: a new node each time. */
+  readonly typeNode: () => ts.TypeNode;
+}
+
+/** `type` for code that is written in or next to `within`. */
+export function typeForCode(
+  ctx: MacroContext,
+  type: ts.Type,
+  within: ts.Node = ctx.sourceFile
+): TypeForCode {
+  const typeNode = (): ts.TypeNode =>
+    writtenType(ctx, type, within) ?? ctx.factory.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword);
+  return { type, typeNode };
+}
+
 /** Has the checker written `any` for a part that would go on without end? */
 function isCutShort(node: ts.Node): boolean {
   const isElided = ts.getSyntheticLeadingComments(node)?.some((c) => c.text.includes("elided"));

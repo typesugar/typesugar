@@ -31,7 +31,7 @@ compiler.
 | [TS9015](./TS9015.md) | Warning | ``The type of this call has `unknown` in it, as typesugar couldn't pass `{instance}` before TypeScript checked it`` |
 | [TS9016](./TS9016.md) | Error | ``No call can fill in `{name}`, so its default `implicit()` throws`` |
 | [TS9017](./TS9017.md) | Error | ``{value} is passed for `{name}`, and its default `implicit()` then throws`` |
-| [TS9018](./TS9018.md) | Error | `` `{function}` needs `{name}`, and is used here without it `` |
+| [TS9018](./TS9018.md) | Error | `` `{function}` loses its instance `{name}` here. A call of it would throw `` |
 | [TS9050](./TS9050.md) | Error | `` Conflicting instance of `{typeclass}` for type `{type}` `` |
 | [TS9051](./TS9051.md) | Warning | ``Instance of `{typeclass}` for `{type}` shadows imported instance`` |
 | [TS9052](./TS9052.md) | Error | `{count} instances fit {typeclass}<{type}> equally well` |
@@ -72,12 +72,14 @@ compiler.
 | [TS9225](./TS9225.md) | Error | `No {typeclass} instance for '{brand}' is in scope` |
 | [TS9226](./TS9226.md) | Error | `Non-exhaustive match — missing {what}: {missing}` |
 | [TS9227](./TS9227.md) | Error | `{message}` |
-| [TS9228](./TS9228.md) | Error | `'{member}' of {kind} type '{type}' was not erased, and the value it is read from has no '{member}' at run time` |
+| [TS9228](./TS9228.md) | Error | `'{member}' of @opaque type '{type}' was not erased, and the value it is read from has no '{member}' at run time` |
 | [TS9229](./TS9229.md) | Error | `'{label}:' cannot be used as a value here: {why}` |
-| [TS9230](./TS9230.md) | Error | `A value of {kind} type '{type}' has no '{member}' at run time, {consequence}` |
+| [TS9230](./TS9230.md) | Error | `A value of @opaque type '{type}' has no '{member}' at run time, {consequence}` |
 | [TS9231](./TS9231.md) | Warning | `'{name}' in this pattern is a new name that matches any value, not the constant '{name}'` |
 | [TS9232](./TS9232.md) | Error | `{form} was removed: {instead}` |
 | [TS9233](./TS9233.md) | Error | `This ?. can't be kept: {why}` |
+| [TS9234](./TS9234.md) | Warning | `This par: doesn't use the ParCombine instance '{instance}', which may be meant for its binds` |
+| [TS9235](./TS9235.md) | Error | `The {typeclass} instance '{instance}' isn't for every value of this bind: it doesn't take {types}` |
 | [TS9236](./TS9236.md) | Error | `'{name}' isn't expanded here: it only works {where}` |
 
 ## Derive
@@ -133,6 +135,7 @@ compiler.
 | [TS9705](./TS9705.md) | Warning | ``This file uses typesugar but has no `import "typesugar/required";`, so a build that skips the transformer would not fail`` |
 | [TS9707](./TS9707.md) | Error | `` macro package '{package}' can't be used: the definition of {macros}, there or in a package that it loads, has no `module`. Add the package that exports it, as in `module: "my-macros"` `` |
 | [TS9708](./TS9708.md) | Warning | `'{package}' comes with version {imported} of @typesugar/macros here, but the typesugar that runs is version {running}, and it runs its own macros` |
+| [TS9709](./TS9709.md) | Error | `` TypeScript skipped {tag} here{others}, so typesugar can't see it. Build with `typesugar build` `` |
 
 ## Internal
 

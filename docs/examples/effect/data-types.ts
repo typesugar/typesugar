@@ -1,5 +1,5 @@
 //! Effect's Data Types
-//! + < and === on BigDecimal and Duration, and seq: over Option and STM
+//! + < and === on BigDecimal and Duration, seq: over Option and STM, and union on HashSet
 
 import "typesugar/required";
 import "@typesugar/std/syntax/eq/ops";
@@ -8,7 +8,8 @@ import "@typesugar/std/syntax/numeric/ops";
 import "@typesugar/std/syntax/semigroup/ops";
 import "@typesugar/effect/syntax/do";
 import "@typesugar/effect";
-import { BigDecimal, Duration, Effect, Option, STM, TRef } from "effect";
+import { filterEntries, union } from "@typesugar/collections";
+import { BigDecimal, Duration, Effect, HashMap, HashSet, Option, STM, TRef } from "effect";
 
 // ============================================================================
 // Operators: each one calls Effect's own function
@@ -65,3 +66,16 @@ const program = Effect.gen(function* () {
 });
 
 console.log("moved:", Effect.runSync(program));
+
+// ============================================================================
+// The functions of @typesugar/collections, on Effect's collections
+// ============================================================================
+
+const tags = union(HashSet.make("effect", "types"), HashSet.make("types", "macros"));
+// 👀 the SetLike instance for HashSet is filled in: union(…, …, effectSetLike())
+
+console.log("tags:", [...tags].sort());
+
+const scores = HashMap.make(["ann", 3], ["bob", 5]);
+
+console.log("above 4:", [...filterEntries(scores, (name, score) => score > 4)]);

@@ -6,31 +6,9 @@
  * (`mustExpand`), so that using it as a value is an error (TS9236).
  */
 
-import * as fs from "fs";
-import * as path from "path";
 import { describe, expect, it } from "vitest";
 import { globalRegistry } from "@typesugar/core";
-
-const packages = path.join(__dirname, "../packages");
-
-/** The file that each package's `typesugar.macros` names, as `import` finds it. */
-const entries = fs.readdirSync(packages).flatMap((name): [string, string][] => {
-  const dir = path.join(packages, name);
-  const file = path.join(dir, "package.json");
-  if (!fs.existsSync(file)) return [];
-  const { typesugar, exports } = JSON.parse(fs.readFileSync(file, "utf-8"));
-  // A facade names another package, which is in the list itself.
-  if (!typesugar?.macros?.startsWith(".")) return [];
-  const entry = exports[typesugar.macros];
-  return [[name, path.join(dir, entry.import?.default ?? entry)]];
-});
-
-/** The file that `import module` runs. */
-function runtimeOf(module: string): string {
-  const dir = path.join(packages, module.replace("@typesugar/", ""));
-  const { exports } = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf-8"));
-  return path.join(dir, exports["."].import.default);
-}
+import { macroEntries as entries, runtimeOf } from "./helpers/macro-entries.js";
 
 /** The macros that can also be used as a value: the function does the same job when it runs. */
 const WORK_AT_RUN_TIME = [

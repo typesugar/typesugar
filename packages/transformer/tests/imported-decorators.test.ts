@@ -52,7 +52,7 @@ function transform(files: Record<string, string>, paths: Record<string, string[]
   return { code, errors: diagnostics.map((d) => d.message), fixes };
 }
 
-const NAMES = ["adt", "extension", "hkt", "opaque", "typeclass", "derive"];
+const NAMES = ["extension", "hkt", "opaque", "typeclass", "derive"];
 const uses = NAMES.map((n) => `@${n}\nexport class ${n}Class {\n}`).join("\n");
 const own = (declare: string) => NAMES.map((n) => `${declare} ${n}: any;`).join("\n");
 

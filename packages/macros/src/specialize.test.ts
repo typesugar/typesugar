@@ -1,11 +1,8 @@
 /**
- * Tests for specialize.ts — Specialization cache, result algebras,
- * instance method registry, and inline failure classification
+ * Tests for specialize.ts — Specialization cache, instance method registry, and inline failure classification
  *
  * Covers:
  * - SpecializationCache: key computation, name generation, caching, hoisting
- * - Result algebra registry: registration, lookup (built-in algebras
- *   themselves now live with their owning packages — see PEP-055 Phase D)
  * - Instance method registry: AST registration, lookup
  * - Inline failure classification: all failure reasons
  */
@@ -15,10 +12,6 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { stripPositions } from "@typesugar/core";
 import {
   SpecializationCache,
-  registerResultAlgebra,
-  getResultAlgebras,
-  getResultSources,
-  registerResultSource,
   registerInstanceMethodsFromAST,
   getInstanceMethodsForDeclaration,
   getPrimitiveIntrinsicMethods,
@@ -132,97 +125,6 @@ describe("SpecializationCache", () => {
       expect(cache.size).toBe(0);
       expect(cache.has("key1")).toBe(false);
       expect(cache.getHoistedDeclarations()).toHaveLength(0);
-    });
-  });
-});
-
-// ============================================================================
-// Result Algebras
-// ============================================================================
-
-// The built-in Option/Either/Promise algebras no longer live in this
-// package (PEP-055 Phase D relocation): `optionResultAlgebra`/
-// `eitherResultAlgebra` are tested in `packages/fp/src/macros.test.ts`,
-// `promiseResultAlgebra` in `packages/std/tests/result-algebra.test.ts`.
-// This file only tests the registry mechanism itself, which stays here.
-describe("Result algebra registry", () => {
-  it("registerResultAlgebra adds an algebra to getResultAlgebras", () => {
-    registerResultAlgebra({
-      name: "TestAlgebra",
-      targetTypes: [{ module: "test-lib", name: "TestType" }],
-      rewriteOk: (_ctx, value) => value,
-      rewriteErr: (_ctx, error) => error,
-      preservesError: true,
-    });
-
-    const algebra = getResultAlgebras().find((a) => a.name === "TestAlgebra");
-    expect(algebra!.targetTypes).toEqual([{ module: "test-lib", name: "TestType" }]);
-  });
-
-  it("algebras are keyed by the declarations they target, not by name", () => {
-    const base = {
-      rewriteOk: (_ctx: unknown, value: ts.Expression) => value,
-      rewriteErr: (_ctx: unknown, error: ts.Expression) => error,
-      preservesError: false,
-    };
-    // Same name, different targets: two algebras.
-    registerResultAlgebra({
-      ...base,
-      name: "Twice",
-      targetTypes: [{ module: "lib-a", name: "T" }],
-    });
-    registerResultAlgebra({
-      ...base,
-      name: "Twice",
-      targetTypes: [{ module: "lib-b", name: "T" }],
-    });
-    expect(getResultAlgebras().filter((a) => a.name === "Twice")).toHaveLength(2);
-
-    // Same targets (in any order): the later registration replaces the earlier.
-    registerResultAlgebra({
-      ...base,
-      name: "First",
-      targetTypes: [{ module: "lib-c", name: "X" }, { global: "Y" }],
-    });
-    registerResultAlgebra({
-      ...base,
-      name: "Second",
-      targetTypes: [{ global: "Y" }, { module: "lib-c", name: "X" }],
-    });
-    const forC = getResultAlgebras().filter((a) =>
-      a.targetTypes.some((t) => "module" in t && t.module === "lib-c")
-    );
-    expect(forC.map((a) => a.name)).toEqual(["Second"]);
-  });
-
-  it("sources are keyed by their Result type's declaration, not by name", () => {
-    const mk = (module: string) => ({
-      name: "SameName",
-      type: { module, name: "Result" },
-      ok: [{ module, name: "ok" }],
-      err: [{ module, name: "err" }],
-    });
-    registerResultSource(mk("lib-d"));
-    registerResultSource(mk("lib-e"));
-    registerResultSource(mk("lib-e"));
-    const same = getResultSources().filter((s) => s.name === "SameName");
-    expect(same.map((s) => (s.type as { module: string }).module).sort()).toEqual([
-      "lib-d",
-      "lib-e",
-    ]);
-  });
-
-  it("registerResultSource adds a source to getResultSources", () => {
-    registerResultSource({
-      name: "TestResult",
-      type: { module: "test-lib", name: "Result" },
-      ok: [{ module: "test-lib", name: "Result.ok" }],
-      err: [{ module: "test-lib", name: "Result.err" }],
-    });
-
-    expect(getResultSources().find((s) => s.name === "TestResult")!.type).toEqual({
-      module: "test-lib",
-      name: "Result",
     });
   });
 });
