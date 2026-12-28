@@ -84,7 +84,7 @@ export type Validated<E, A> = Valid<A, E> | Invalid<E, A>;
 
 /**
  * Type-level function for `Validated<E, A>` with E fixed.
- * Apply<ValidatedF<string[]>, number> resolves to Validated<string[], number>.
+ * Kind<ValidatedF<string[]>, number> resolves to Validated<string[], number>.
  */
 export interface ValidatedF<E> extends TypeFunction {
   readonly __kind__: unknown;

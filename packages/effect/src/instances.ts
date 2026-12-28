@@ -5,10 +5,11 @@
  * declarations by module and drops the imports that only a tag reads, so a tag
  * finds a type such as `ChunkF` only when both end up in one bundle.
  *
- * Each of fp's instances is written on the real types, as TypeScript doesn't compute
- * `Kind<F, A>`. Its `@impl` tag says which typeclass of fp's it is an instance
- * of, and that is what `summon<Monad<EffectOptionF>>()` reads. The tag names fp
- * by module: a file that uses one of its typeclasses imports it anyway.
+ * An instance of one of fp's typeclasses has no annotation, as this package
+ * doesn't depend on fp. TypeScript takes it for a `Monad<EffectOptionF>` by its
+ * members. Its `@impl` tag says which typeclass of fp's it is an instance of, and
+ * that is what `summon<Monad<EffectOptionF>>()` reads. The tag names fp by
+ * module: a file that uses one of its typeclasses imports it anyway.
  *
  * The functions for `Effect` and `Either` have no `@impl` tag, so nothing finds them:
  * call them by hand, with the error type: `effectMonad<HttpError>()`.

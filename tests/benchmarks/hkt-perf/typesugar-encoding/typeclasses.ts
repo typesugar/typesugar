@@ -1,27 +1,22 @@
-/**
- * Typeclasses using typesugar HKT encoding with Apply<>
- *
- * Note: In real typesugar usage, the preprocessor rewrites
- * Apply<OptionF, A> → Option<A> before type-checking.
- */
+/** Typeclasses over a type constructor, with typesugar's encoding. */
 
-import type { TypeFunction, Apply, OptionF, ArrayF, EitherF, Option, Either } from "./hkt";
+import type { HigherKinded, Kind, OptionF, ArrayF, EitherF, Option, Either } from "./hkt";
 import { Some, None, Left, Right } from "./hkt";
 
-// Functor typeclass - uses Apply<> to get concrete types
-export interface Functor<F extends TypeFunction> {
-  readonly map: <A, B>(fa: Apply<F, A>, f: (a: A) => B) => Apply<F, B>;
+// Functor typeclass
+export interface Functor<F> extends HigherKinded<F> {
+  readonly map: <A, B>(fa: Kind<F, A>, f: (a: A) => B) => Kind<F, B>;
 }
 
 // Applicative typeclass
-export interface Applicative<F extends TypeFunction> extends Functor<F> {
-  readonly pure: <A>(a: A) => Apply<F, A>;
-  readonly ap: <A, B>(fab: Apply<F, (a: A) => B>, fa: Apply<F, A>) => Apply<F, B>;
+export interface Applicative<F> extends Functor<F> {
+  readonly pure: <A>(a: A) => Kind<F, A>;
+  readonly ap: <A, B>(fab: Kind<F, (a: A) => B>, fa: Kind<F, A>) => Kind<F, B>;
 }
 
 // Monad typeclass
-export interface Monad<F extends TypeFunction> extends Applicative<F> {
-  readonly flatMap: <A, B>(fa: Apply<F, A>, f: (a: A) => Apply<F, B>) => Apply<F, B>;
+export interface Monad<F> extends Applicative<F> {
+  readonly flatMap: <A, B>(fa: Kind<F, A>, f: (a: A) => Kind<F, B>) => Kind<F, B>;
 }
 
 // ============================================================================

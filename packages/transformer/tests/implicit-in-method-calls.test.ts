@@ -1858,3 +1858,126 @@ export function same<A>(self: A, other: A, E: Eq<A> = implicit()): boolean { ret
     }
   });
 });
+
+describe("a function that a JavaScript comment types", () => {
+  const transformed = (files: Record<string, string>, name: string) => {
+    const all = transformAll({ "ops.ts": OPS, ...files }, undefined, { allowJs: true });
+    return { code: all.code[name], errors: transformErrors(all) };
+  };
+  const callback = (params: string) =>
+    `/** @callback Cb\n * @this {void}\n${params} * @returns {string} */\n`;
+
+  it.each([
+    ["without parameter names", "/** @param {function(string): string} cb */"],
+    ["with a `@this`", `${callback(" * @param {string} a\n")}/** @param {Cb} cb */`],
+    [
+      "with an instance",
+      `/** @param {function(string, import("typesugar").Implicit<{}>): string} cb */`,
+    ],
+  ])("has its calls left as written: %s", (_, comment) => {
+    // Without the import, no call in the file could have an implicit parameter to look for.
+    const old = `import "./ops.js";
+${comment}
+export function old(cb) { return cb("", {}); }\n`;
+    expect(transformed({ "old.js": old }, "old.js")).toEqual({ code: old, errors: {} });
+  });
+
+  it("has its calls left as written after `extend()`", () => {
+    const files = {
+      "near.js": `/** @type {function(number, number): boolean} */
+export const near = (a, b) => Math.abs(a - b) < 1;\n`,
+      "main.ts": `import { extend } from "typesugar";
+import { near } from "./near.js";
+const n: number = 3;
+export const y = extend(n).near(4);\n`,
+    };
+    const { code, errors } = transformed(files, "main.ts");
+    expect(errors).toEqual({});
+    expect(code).toContain("near(n, 4)");
+  });
+
+  const errorsOf = (comment: string) => {
+    const show = `import { implicit } from "typesugar";
+${comment}
+export const show = (a, S = implicit()) => S.show(a);\n`;
+    return transformed({ "show.js": show }, "show.js").errors;
+  };
+  const SHOW = `import("typesugar").Show<number>`;
+  const IMPLICIT = `import("typesugar").Implicit<${SHOW}>`;
+  const ofCallback = (params: string) =>
+    `${callback(` * @param {number} a\n${params}`)}/** @type {Cb} */`;
+
+  it.each([
+    ["without parameter names", "/** @type {function(number): string} */"],
+    ["with a `@this`", ofCallback("")],
+    ["that may be left out", `/** @type {function(number, ${IMPLICIT}=): string} */`],
+    ["that may be left out of a callback", ofCallback(` * @param {${IMPLICIT}} [S]\n`)],
+    ["that is the rest", `/** @type {function(number, ...${SHOW}): string} */`],
+    ["that is the rest of a callback", ofCallback(` * @param {...${SHOW}} S\n`)],
+  ])("can't have an instance filled in, as the comment doesn't show it: %s", (_, comment) => {
+    const { "show.js": errors, ...others } = errorsOf(comment);
+    expect(others).toEqual({});
+    expect(errors).toEqual([expect.stringContaining("Calls see the type of its place")]);
+    expect(errors[0]).toContain(
+      "Write that type as in TypeScript, and add it: (…, S?: Implicit<…>) => …"
+    );
+  });
+
+  it.each([
+    ["without parameter names", `/** @type {function(number, ${SHOW}): string} */`],
+    ["in a callback", ofCallback(` * @param {${SHOW}} S\n`)],
+    ["as in TypeScript", `/** @type {(a: number, S?: ${IMPLICIT}) => string} */`],
+  ])("is right where the comment has the instance: %s", (_, comment) =>
+    expect(errorsOf(comment)).toEqual({})
+  );
+
+  const oneOf = (name: string, a: string, instance: string) =>
+    `/** @callback ${name}\n * @param {${a}} a\n * @param {${SHOW}} ${instance}\n * @returns {string} */\n`;
+  const ofUnion = (instance: string) =>
+    `${oneOf("A", "number", instance)}${oneOf("B", '1|"x"', instance)}/** @type {A|B} */`;
+
+  it("has to show the instance in a union of callbacks too", () => {
+    expect(errorsOf(ofUnion("S"))).toEqual({});
+    expect(errorsOf(ofUnion("[S]"))).toEqual({ "show.js": [expect.stringContaining("[TS9016]")] });
+  });
+
+  it("has to show it in each member of a union, as a value is called as one once it is narrowed", () => {
+    const other = `/** @param {number} a\n * @param {${SHOW}} [S]\n * @returns {string} */
+function other(a, S) { return ""; }\n`;
+    const optional = `${other}${oneOf("B", '1|"x"', "S")}/** @type {typeof other|B} */`;
+    const untyped = `function other(a, S) { return ""; }
+/** @callback A\n * @param {number} a\n * @returns {string} */
+/** @type {typeof other | A} */`;
+    for (const comment of [optional, untyped]) {
+      expect(errorsOf(comment)).toEqual({ "show.js": [expect.stringContaining("[TS9016]")] });
+    }
+  });
+
+  it("doesn't have it in a union whose other member has a rest", () => {
+    const one = "/** @callback A\n * @param {number} a\n * @returns {string} */\n";
+    const rest = `${one}/** @type {A | ((a: 1|"x", ...rest: any[]) => string)} */`;
+    expect(errorsOf(rest)).toEqual({ "show.js": [expect.stringContaining("[TS9016]")] });
+  });
+
+  it.each([
+    ["a rest", "function(number, ...*): string", undefined],
+    ["nothing but a rest", "function(...*): string", undefined],
+    ["the instance", `function(number, ${SHOW}): string`, undefined],
+    [
+      "an instance that may be left out",
+      `function(number, ${SHOW}=): string`,
+      "(arg1) => show(arg1)",
+    ],
+    ["no instance", "function(number): string", "(arg1) => show(arg1)"],
+  ])("a function with an instance is passed where a comment has %s", (_, type, help) => {
+    const text = `import { implicit } from "typesugar";
+/** @param {number} a
+ * @param {${SHOW}} S */
+function show(a, S = implicit()) { return S.show(a); }
+/** @param {${type}} cb */
+export function register(cb) { return cb; }
+export const passed = register(show);\n`;
+    const { errors } = transformed({ "show.js": text }, "show.js");
+    expect(errors).toEqual(help ? { "show.js": [expect.stringContaining(help)] } : {});
+  });
+});

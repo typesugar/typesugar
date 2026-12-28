@@ -184,7 +184,7 @@ function dump() {}`,
   });
 
   it("leaves the tag of a macro that isn't loaded alone, whatever is in it", () => {
-    expect(errors(`/** @schema(DB) */\ninterface Db {}`, true)).toEqual([]);
+    expect(errors(`/** @contract(DB) */\nfunction f() {}`, true)).toEqual([]);
   });
 
   it("reports a variable, whichever way the condition goes", () => {

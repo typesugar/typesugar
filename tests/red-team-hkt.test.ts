@@ -1,9 +1,8 @@
 /**
  * Red Team Tests for HKT (Higher-Kinded Types) Encoding
  *
- * Attack surface: The encoding `Kind<F, A> = F & { readonly __kind__: A }`
- * uses phantom kind markers. Type-level functions define `_: T<this["__kind__"]>`.
- * The preprocessor resolves known type functions; `Apply<F, A>` does eager resolution.
+ * Attack surface: `Kind<F, A>` is a conditional type that TypeScript works out once it knows `F`.
+ * A type-level function extends `TypeFunction` and defines `_: T<this["__kind__"]>`.
  */
 import { describe, it, expect } from "vitest";
 import type {
@@ -34,7 +33,7 @@ describe("HKT Encoding Edge Cases", () => {
     it("Phantom type-level function ignoring the type argument", () => {
       // A "type-level function" that ignores its argument is unsound
       // This should NOT be allowed but TypeScript accepts it
-      interface PhantomF {
+      interface PhantomF extends TypeFunction {
         _: string; // Always string, ignores this["__kind__"]
       }
 
@@ -59,7 +58,7 @@ describe("HKT Encoding Edge Cases", () => {
 
     it("Partially phantom type-level function", () => {
       // Uses _ but in a way that loses information
-      interface PartiallyPhantomF {
+      interface PartiallyPhantomF extends TypeFunction {
         _: Array<string>; // Always Array<string>, not Array<this["__kind__"]>
       }
 
@@ -72,31 +71,11 @@ describe("HKT Encoding Edge Cases", () => {
   });
 
   // ==========================================================================
-  // Attack 2: Intersection type edge cases
+  // Attack 2: Union and conditional type functions
   // ==========================================================================
-  describe("Intersection type edge cases", () => {
-    it("What happens when F has a conflicting _ property?", () => {
-      // The HKT encoding is: Kind<F, A> = F & { readonly __kind__: A }
-      // Apply<F, A> resolves via (F & { readonly __kind__: A })["_"]
-      // What if F already has a _ property that conflicts?
-
-      interface ConflictingF {
-        _: string; // Static _ property, doesn't use this["__kind__"]
-      }
-
-      // Apply<ConflictingF, number> resolves _ with __kind__ set to number
-      // But _ is just `string`, so result is always string regardless of A
-
-      type Result = Kind<ConflictingF, number>;
-      // Result is `never` because string & number = never
-
-      // This silently produces `never` instead of a type error!
-      const x: Result = undefined as never; // Can only assign never
-      expect(true).toBe(true); // Type-level test
-    });
-
+  describe("Union and conditional type functions", () => {
     it("HKT with union types produces unexpected results", () => {
-      interface UnionF {
+      interface UnionF extends TypeFunction {
         _: this["__kind__"] | string; // Always includes string
       }
 
@@ -112,7 +91,7 @@ describe("HKT Encoding Edge Cases", () => {
 
     it("HKT with conditional types", () => {
       // What if the type-level function uses conditional types?
-      interface ConditionalF {
+      interface ConditionalF extends TypeFunction {
         _: this["__kind__"] extends string ? string[] : number[];
       }
 
@@ -197,7 +176,7 @@ describe("HKT Encoding Edge Cases", () => {
   describe("Recursive type-level function edge cases", () => {
     it("Self-referential type-level function", () => {
       // A type-level function that references itself
-      interface RecursiveF {
+      interface RecursiveF extends TypeFunction {
         _: [this["__kind__"], RecursiveF]; // Infinite type!
       }
 
@@ -213,10 +192,10 @@ describe("HKT Encoding Edge Cases", () => {
     });
 
     it("Mutually recursive type-level functions", () => {
-      interface FooF {
+      interface FooF extends TypeFunction {
         _: { foo: Kind<BarF, this["__kind__"]> };
       }
-      interface BarF {
+      interface BarF extends TypeFunction {
         _: { bar: Kind<FooF, this["__kind__"]> };
       }
 
@@ -341,7 +320,7 @@ describe("HKT with Typeclasses - Runtime Safety", () => {
 
   it("UNSOUND: Phantom type functor allows type mismatch", () => {
     // A "phantom" type-level function that doesn't use its argument
-    interface PhantomF {
+    interface PhantomF extends TypeFunction {
       _: string;
     }
 

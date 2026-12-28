@@ -83,40 +83,82 @@ import {
 // JSDoc macro tags
 // ---------------------------------------------------------------------------
 
-// The built-in JSDoc tags that dispatch the attribute macro of the same name.
-// `derive`/`deriving` have no registered attribute macro (PEP-032 deleted it):
-// both dispatchers special-case them (see tryExpandJSDocMacros below and
-// tryExpandAttributeMacros in transformer.ts).
-export const JSDOC_MACRO_TAGS: ReadonlySet<string> = new Set([
-  "typeclass",
-  "impl",
-  "instance",
-  "derive",
-  "deriving",
-  "extension",
-  "reflect",
-  "hkt",
-  // Function-only attribute macro (docs review B#4): `/** @tailrec */` on a
-  // function declaration was silently ignored. On a non-function target the
-  // macro itself reports that it only applies to functions.
-  "tailrec",
-  // @typesugar/sql's schema attribute macro: `/** @schema("users") */` was
-  // silently ignored while the decorator form reached the macro.
-  "schema",
-  // @typesugar/contracts' function attribute macro (docs guides-b #4):
-  // `/** @contract */ function f() { requires: ... }` was silently ignored.
-  "contract",
-]);
+/** How typesugar uses a JSDoc tag. */
+interface TagUse {
+  /** The tag runs the attribute macro of its name, also in a file that doesn't import it. */
+  readonly runs?: true;
+  /**
+   * Does the tag say something to a reader in another file, by that reader's own rule? It then
+   * counts in every file, because its own file can't tell who reads it. Unset: no other file does.
+   */
+  readonly declares?: (tag: ts.JSDocTag) => boolean;
+  /**
+   * Its package is optional, and the tag is an ordinary word of documentation too
+   * (`@contract see docs/contracts.md`): someone else's while no macro of that name is registered.
+   */
+  readonly isOptional?: true;
+}
+
+const always = (): boolean => true;
+const hasArguments = (tag: ts.JSDocTag): boolean => readJSDocTagArguments(tag).written;
 
 /**
- * Built-in tags whose macro comes from an optional package (@typesugar/sql,
- * @typesugar/contracts), and are also ordinary documentation words
- * (`@schema https://...`, `@contract`). When no macro of that name is
- * registered -- the package is not installed or loaded -- the tag is someone
- * else's documentation and is left alone silently, not reported as an
- * unknown macro tag.
+ * The JSDoc tags that typesugar reads. A tag of an attribute macro that a file has to import is
+ * here only if another file reads it.
+ *
+ * Add a tag here when you write code that reads it: a build that skipped it says so for the
+ * tags in this list (TS9709), and is silently wrong for any other. `tests/tags-of-packages.test.ts`
+ * finds one that a package of ours ships in its `.d.ts` files. No test finds one that code reads
+ * and no package of ours ships.
  */
-const OPTIONAL_PACKAGE_JSDOC_TAGS: ReadonlySet<string> = new Set(["schema", "contract"]);
+export const TYPESUGAR_TAGS: ReadonlyMap<string, TagUse> = new Map<string, TagUse>([
+  ["typeclass", { runs: true, declares: always }],
+  ["impl", { runs: true, declares: always }],
+  ["instance", { runs: true }],
+  // These two have no attribute macro: both dispatchers special-case them.
+  ["derive", { runs: true, declares: always }],
+  ["deriving", { runs: true, declares: always }],
+  ["extension", { runs: true }],
+  ["reflect", { runs: true }],
+  ["hkt", { runs: true }],
+  ["tailrec", { runs: true }],
+  ["contract", { runs: true, isOptional: true }],
+
+  ["opaque", { declares: always }],
+  ["opaque-identity", { declares: always }],
+  ["syntax-labels", { declares: always }],
+  ["syntax-methods", { declares: always }],
+  ["syntax-operators", { declares: always }],
+  ["op", { declares: always }],
+  ["do-methods", { declares: always }],
+  ["do-instance-module", { declares: always }],
+  ["destructure", { declares: always }],
+  // A name, not a sentence. sql has the reader, and this package can't import sql.
+  ["column", { declares: (tag) => /^(\(.*\)|\S+)$/.test(textBesideTag(tag)) }],
+  ["refinement", { declares: always }],
+  ["widens", { declares: always }],
+  ["decidable", { declares: always }],
+  ["effect", { declares: hasArguments, isOptional: true }],
+  ["pure", { declares: always, isOptional: true }],
+  ["contractRequires", { declares: always }],
+  ["contractEnsures", { declares: always }],
+  ["contractStatus", { declares: always }],
+  ["service", { declares: always, isOptional: true }],
+  // `@since 1.4` is documentation.
+  ["since", { declares: hasArguments, isOptional: true }],
+  ["removed", { declares: hasArguments, isOptional: true }],
+  ["renamed", { declares: hasArguments, isOptional: true }],
+  ["defaultValue", { declares: hasArguments, isOptional: true }],
+]);
+
+/** Those that run the attribute macro of the same name ({@link TagUse.runs}). */
+export const JSDOC_MACRO_TAGS: ReadonlySet<string> = new Set(
+  [...TYPESUGAR_TAGS].flatMap(([name, { runs }]) => (runs ? [name] : []))
+);
+
+/** Is a tag called `name` of a package that isn't loaded, and so someone else's? */
+export const isOfMissingPackage = (name: string): boolean =>
+  !!TYPESUGAR_TAGS.get(name)?.isOptional && !isMacroNameRegistered(name, "attribute");
 
 /** The SourceFile a (parsed) node belongs to, or undefined for a synthetic node. */
 function sourceFileOf(node: ts.Node): ts.SourceFile | undefined {
@@ -173,6 +215,12 @@ function hasLabeledBlock(node: ts.Node): boolean {
     ts.isBlock(body) &&
     body.statements.some((s) => ts.isLabeledStatement(s) && ts.isBlock(s.statement))
   );
+}
+
+/** Does `tag` of `node` run a macro, or get a message that it can't? */
+export function isMacroTag(tag: ts.JSDocTag, node: ts.Node): boolean {
+  const name = jsDocTagMacroName(tag, node);
+  return name !== undefined && !isOfMissingPackage(name) && isJSDocTagAtLineStart(tag);
 }
 
 /** Does a tag called `name` run a macro in the file `sf`? See {@link jsDocTagMacroName}. */
@@ -513,13 +561,7 @@ export function jsDocSources(
       macro = lookupMacroByName(ctx.sourceFile, macroName, "attribute") as
         | AttributeMacro
         | undefined;
-      if (
-        !macro &&
-        !(
-          OPTIONAL_PACKAGE_JSDOC_TAGS.has(macroName) &&
-          !isMacroNameRegistered(macroName, "attribute")
-        )
-      ) {
+      if (!macro && !isOfMissingPackage(macroName)) {
         ctx.reportWarning(tag, `Unknown JSDoc macro tag @${tag.tagName.text}`);
       }
       if (macro && decorators.some((d) => d.macro === macro)) {

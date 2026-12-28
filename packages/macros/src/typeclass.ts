@@ -1096,7 +1096,7 @@ function companionAnnotation(
   if (!host.name || isSyntheticNode(host.name)) return undefined;
   try {
     const checker = ctx.typeChecker;
-    // An annotation the HKT expansion wrote is an object type, never a union.
+    // The checker can't be asked about an annotation that a macro wrote.
     if (!isSyntheticNode(type) && checker.getTypeFromTypeNode(type).isUnion()) return undefined;
     const inside = checker.getSymbolAtLocation(host.name)?.exports;
     const typeLike = ts.SymbolFlags.Type | ts.SymbolFlags.Namespace;
@@ -1327,9 +1327,9 @@ function findCompanionHost(
 //    /** @impl Monad<Option> */
 //    const optionMonad = { pure: ..., flatMap: ... };
 //
-// For HKT typeclasses (Functor, Monad, etc.), the macro automatically
-// generates the concrete expanded type annotation to avoid TypeScript's
-// "Type instantiation is excessively deep" error.
+// For HKT typeclasses (Functor, Monad, etc.), the macro checks the instance
+// against the typeclass's members with the data type written in, as no type
+// function is named that TypeScript could apply.
 //
 // HKT (Higher-Kinded Types) is a feature of the typeclass system that
 // enables typeclasses parameterized by type constructors (F[_]) rather
@@ -1650,7 +1650,7 @@ export const implAttribute = defineAttributeMacro({
 
     // For HKT typeclasses, try implicit resolution then generate expanded type
     let updatedTarget: ts.Node = target;
-    let annotation = decl?.type;
+    const annotation = decl?.type;
     if (isHKTInstance && decl) {
       // Tier 1 implicit resolution: if the type constructor (the first argument, `OptionF` of
       // `MonadError<OptionF, string>`) isn't a known type function, try to resolve it via
@@ -1704,12 +1704,11 @@ export const implAttribute = defineAttributeMacro({
 
       const expandedType =
         expandable && tcRef ? generateHKTExpandedType(ctx, tcRef, typeName) : undefined;
-      if (expandedType) {
-        // An unannotated instance keeps the type of its own initializer and
-        // `satisfies` the expanded type instead of being annotated with it
-        // (turf case study, round 2): as an annotation it dropped every member
-        // the typeclass doesn't declare (`_tag`, `orElse` on fp's
-        // `flatMapOption`) from the instance's type and .d.ts, and the
+      if (expandedType && decl.initializer) {
+        // An instance keeps its own type, and its initializer `satisfies` the
+        // expanded type (turf case study, round 2): as an annotation, that
+        // dropped every member the typeclass doesn't declare (`_tag`, `orElse`
+        // on fp's `flatMapOption`) from the instance's type and .d.ts, and the
         // expansion's check reported them as excess properties. `satisfies`
         // still contextually types unannotated method parameters (and `this`
         // in an object-literal method) and checks the instance's members; the
@@ -1718,28 +1717,20 @@ export const implAttribute = defineAttributeMacro({
         // error at the instance, as it was with the annotation (review 8: an
         // all-optional target reported `mapp` for `map` nowhere, and made
         // `this.map(...)` "possibly undefined"). Erased, like the annotation:
-        // zero-cost. A user's own annotation is replaced as before.
-        const newDecl =
-          !decl.type && decl.initializer
-            ? factory.updateVariableDeclaration(
-                decl,
-                decl.name,
-                decl.exclamationToken,
-                undefined,
-                factory.createSatisfiesExpression(
-                  parenthesizeForSatisfies(factory, decl.initializer),
-                  asOpenSatisfiesTarget(factory, expandedType)
-                )
-              )
-            : factory.updateVariableDeclaration(
-                decl,
-                decl.name,
-                decl.exclamationToken,
-                expandedType,
-                decl.initializer
-              );
-
-        annotation = newDecl.type;
+        // zero-cost.
+        // The user's annotation stays: a function that asks for a `Functor<F>`
+        // finds `F` by `Functor<OptionF>`, also in the `.d.ts`. It can be
+        // another type than the tag's, so it isn't the check.
+        const newDecl = factory.updateVariableDeclaration(
+          decl,
+          decl.name,
+          decl.exclamationToken,
+          decl.type,
+          factory.createSatisfiesExpression(
+            parenthesizeForSatisfies(factory, decl.initializer),
+            asOpenSatisfiesTarget(factory, expandedType)
+          )
+        );
 
         if (ts.isVariableStatement(target)) {
           const newDeclList = factory.updateVariableDeclarationList(target.declarationList, [
@@ -1882,10 +1873,9 @@ export const implAttribute = defineAttributeMacro({
 // This is essential for typeclasses like Functor, Monad, Traverse that
 // abstract over container types.
 //
-// The challenge: TypeScript's type system can't directly express HKT, so we
-// use an encoding (Kind<F, A>) that triggers "Type instantiation is excessively
-// deep" errors. The solution is to expand HKT types to concrete forms at
-// compile time.
+// TypeScript can't express HKT directly, so we encode it as a type function
+// (Kind<F, A>). An instance for a data type, such as Functor<Option>, names no
+// type function: its members are written out with Option<A> for Kind<F, A>.
 // ============================================================================
 
 /**

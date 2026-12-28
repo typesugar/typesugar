@@ -296,8 +296,9 @@ unknown)` makes a typo `user.info()` become `info(user)`. This is the decided de
   with TS2339, so the failure is loud, not a silent change of meaning.
 - **The `dist/` `.d.ts` path still needs no marker**, since the tag is at the import; this
   is the point of the design.
-- **Hosts that skip JSDoc.** A host that parses with `jsDocParsingMode` set to skip
-  comments that don't affect type errors (ts-patch's `tspc` with TypeScript 5.3+ may) would
-  not see the tag. Not yet checked; if so, the call fails with TS2339 (loud).
+- **Hosts that skip JSDoc.** The `tsc` command parses only the JSDoc comments that have `@see`
+  or `@link`, so under ts-patch's `tspc` the tag was not seen. `@typesugar/transformer`'s
+  package.json now asks ts-patch to parse all JSDoc (`tsp.tscOptions.parseAllJsDoc`). Where a
+  host has still skipped the tag, the build fails with TS9709.
 - **`import x = require(...)` with the tag** is not an opt-in (only `ImportDeclaration`s
   are read) and gets no warning.

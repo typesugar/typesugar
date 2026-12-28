@@ -1,38 +1,22 @@
 /**
- * typesugar HKT Encoding: Phantom Intersection with Apply
- *
- * Kind<F, A> = F & { __kind__: A }
- * Apply<F, A> = extracts the concrete type
- *
- * Key insight: This encoding is designed for preprocessing.
- * The preprocessor rewrites Kind<OptionF, number> → Option<number>
- * So at type-check time, there's no HKT overhead.
- *
- * For benchmarking WITHOUT preprocessing, we use Apply<> explicitly.
+ * The benchmark's data types, with typesugar's own encoding: `Kind<F, A>` from
+ * `@typesugar/type-system`, read from its source.
  */
 
-// Core encoding
-export interface TypeFunction {
-  readonly _: unknown;
-}
+import type {
+  ArrayF,
+  HigherKinded,
+  Kind,
+  TypeFunction,
+} from "../../../../packages/type-system/src/hkt";
+export type { ArrayF, HigherKinded, Kind };
 
-export type Kind<F extends TypeFunction, A> = F & { readonly __kind__: A };
-
-// Apply extracts the concrete type from a type function
-// This is what the preprocessor does automatically
-export type Apply<F extends TypeFunction, A> = (F & { readonly __kind__: A })["_"];
-
-// Type-level functions for common types
 export interface OptionF extends TypeFunction {
-  readonly _: Option<this extends { __kind__: infer A } ? A : unknown>;
-}
-
-export interface ArrayF extends TypeFunction {
-  readonly _: Array<this extends { __kind__: infer A } ? A : unknown>;
+  readonly _: Option<this["__kind__"]>;
 }
 
 export interface EitherF<E> extends TypeFunction {
-  readonly _: Either<E, this extends { __kind__: infer A } ? A : unknown>;
+  readonly _: Either<E, this["__kind__"]>;
 }
 
 // Data types
