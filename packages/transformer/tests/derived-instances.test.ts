@@ -110,16 +110,16 @@ describe("derived<TC<T>>() in an instances file, used from another file", () => 
       expect(inst).not.toMatch(/\bderived\b/);
       expect(inst).not.toContain(`from "typesugar"`);
       expect(inst).toMatch(
-        /export const cloneFeature: Clone<Feature> = \(\(\) => \{ const cloneGeometry = /
+        /export const cloneFeature: Clone<Feature> = \(\(\) => \{ function cloneGeometry\(/
       );
-      expect(count(inst, /const cloneGeometry = /g)).toBe(1);
+      expect(count(inst, /function cloneGeometry\(/g)).toBe(1);
       // The supplied Clone<GeoJsonProperties> composes in.
       expect(inst).toContain("properties: cloneProperties.clone(a.properties)");
       // Eq on Point (F12): Position (number[]) and BBox compare element by element.
       // The declaration keeps the instance type (`: Eq<Point>`), as written or
       // from the type argument.
       expect(inst).toContain(
-        "export const eqPoint: Eq<Point> = { equals: (a: Point, b: Point): boolean =>"
+        "export const eqPoint: Eq<Point> = { equals(a: Point, b: Point): boolean {"
       );
       expect(inst).toContain(
         "a.coordinates.length === b.coordinates.length && a.coordinates.findIndex("
