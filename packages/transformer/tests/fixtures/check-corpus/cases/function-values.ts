@@ -79,6 +79,7 @@ export const filtered = [1, 2].filter(/*!TS9018*/isLabelled);
 export const changed: F = /*!TS9018*/changing;
 export const parameter = (f: typeof labelOf): F => /*!TS9018*/f;
 export const method: F = /*!TS9018*/new Db(1).name;
+export const withThis: F = /*!TS9018*/new Db(1).shown;
 export const classValue: new (n: number) => Db = /*!TS9018*/Db;
 
 // The function is already in a value.

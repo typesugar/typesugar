@@ -20,7 +20,8 @@ const IMPORTS = `import { Db, type F, fmtNum, labelOf, pipe } from "./lib.js"; v
 
 /** The one message for `use`, by lines without their margin. */
 function linesOf(use: string, name = "main.ts"): string[] {
-  const files = { "lib.ts": LIB, [name]: IMPORTS + use };
+  const imports = name.endsWith(".js") ? IMPORTS.replace("type F, ", "") : IMPORTS;
+  const files = { "lib.ts": LIB, [name]: imports + use };
   const options = { allowJs: true, checkJs: true };
   const [error, ...more] = transformAll(files, [name], options).located[name];
   expect(more).toEqual([]);
@@ -73,6 +74,17 @@ describe("a function used as a value", () => {
     ],
   ])("writes a function that calls it: %s", (_, use, arrow) => {
     expect(helpOf(use)).toBe(`Write a function that calls it: ${arrow}`);
+  });
+
+  it("writes no types in JavaScript", () => {
+    const helps = (use: string) =>
+      linesOf(use, "main.js").find((line) => line.startsWith("= help: "));
+    expect(helps("/** @type {(a: number) => string} */ const f = labelOf; void f;")).toBe(
+      "= help: Write a function that calls it: (a) => labelOf(a)"
+    );
+    expect(helps("pipe(fmtNum, (s) => s.length);")).toBe(
+      "= help: Write a function that calls it: (a) => fmtNum(a)"
+    );
   });
 
   it("asks for the type where nothing says it", () => {
