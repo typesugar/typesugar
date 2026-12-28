@@ -1007,6 +1007,27 @@ const eitherNumberFunctor = {
 
 `Either<string>` fixes `E = string` and varies `A` — this is the Scala convention (last parameter is the "hole").
 
+### Typeclasses That Extend Yours
+
+If other typeclasses extend a typeclass of yours, let it extend `HigherKinded<F>`. It has no methods, and instances need nothing for it. TypeScript reads `F` from it when a function that asks for your `Functor<F>` is given an instance of a `Monad<F>`:
+
+```typescript
+import type { HigherKinded } from "@typesugar/type-system";
+
+interface Functor<F> extends HigherKinded<F> {
+  map<A, B>(fa: F<A>, f: (a: A) => B): F<B>;
+}
+
+interface Monad<F> extends Functor<F> {
+  pure<A>(a: A): F<A>;
+  flatMap<A, B>(fa: F<A>, f: (a: A) => F<B>): F<B>;
+}
+```
+
+The typeclasses of `@typesugar/fp` extend it.
+
+In a function that is generic in `F`, leave `F` without a bound, or write `F extends TypeFunction`. With a type-level function as the bound (`F extends ArrayF`), TypeScript 5.9 and 6.0 report TS2589.
+
 ### When You Need More Control
 
 For types you don't own or edge cases where implicit resolution can't work, typesugar offers explicit tiers:

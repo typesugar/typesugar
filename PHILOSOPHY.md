@@ -115,15 +115,23 @@ The transformer rewrites `F<A>` to `Kind<F, A>` -- the internal encoding. Users 
 
 ### The encoding underneath
 
-The encoding has evolved through three generations, each fighting TypeScript less:
+The encoding has evolved through four generations, each fighting TypeScript less:
 
 1. **URI branding** (fp-ts style) -- Registry interfaces, module augmentation, `as unknown as` casts everywhere. Complex and fragile.
 
 2. **Indexed access** -- `type Kind<F, A> = (F & { readonly _: A })["_"]`. Simpler, but forced TypeScript to eagerly compute result types. Slow on large codebases.
 
-3. **Phantom kind markers** (current) -- `type Kind<F, A> = F & { readonly __kind__: A }`. Just an intersection type. No computation, no recursion, no registry. TypeScript stores it lazily.
+3. **Phantom kind markers** -- `type Kind<F, A> = F & { readonly __kind__: A }`. Just an intersection type, which nothing computed. Cheap, but TypeScript refused every real value: `Kind<OptionF, number>` wasn't an `Option<number>`.
 
-The current encoding is the simplest possible: an intersection type that tags the type constructor with its argument. Nothing computes it: `Apply<F, A>` gives the concrete type where one is needed (`Apply<OptionF, number>` is `Option<number>`), and `@impl` expands an instance's own signatures.
+4. **A conditional type** (current) -- open while `F` is a type parameter, and the data type once `F` is known:
+
+   ```typescript
+   type Kind<F, A> = [F] extends [TypeFunction]
+     ? (F & { readonly __kind__: A })["_"]
+     : F & { readonly __kind__: A };
+   ```
+
+So generic code is checked against an open `Kind<F, A>`, and a call with a known `F` gets `Option<number>`, with no registry and no casts.
 
 ### The tier system
 

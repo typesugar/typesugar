@@ -1,72 +1,61 @@
-/**
- * Type-checking benchmark for typesugar HKT encoding
- *
- * Uses Apply<F, A> to get concrete types from type functions.
- * In production, the preprocessor rewrites this automatically.
- */
+/** Type-checking benchmark for typesugar's HKT encoding. */
 
-import type { TypeFunction, Apply, OptionF, ArrayF, EitherF, Option, Either } from "./hkt";
+import type { Kind, OptionF, ArrayF, EitherF, Option, Either } from "./hkt";
 import { Some, None, Left, Right } from "./hkt";
 import type { Functor, Monad, Applicative } from "./typeclasses";
 import { optionMonad, arrayMonad, eitherMonad } from "./typeclasses";
 
 // ============================================================================
-// 1. Concrete Type Applications via Apply<>
+// 1. Concrete Type Applications
 // ============================================================================
 
-type ConcreteOption = Apply<OptionF, number>;
-type ConcreteArray = Apply<ArrayF, string>;
-type ConcreteEither = Apply<EitherF<Error>, boolean>;
-type NestedOption = Apply<OptionF, Apply<OptionF, number>>;
-type NestedArray = Apply<ArrayF, Apply<OptionF, string>>;
+type ConcreteOption = Kind<OptionF, number>;
+type ConcreteArray = Kind<ArrayF, string>;
+type ConcreteEither = Kind<EitherF<Error>, boolean>;
+type NestedOption = Kind<OptionF, Kind<OptionF, number>>;
+type NestedArray = Kind<ArrayF, Kind<OptionF, string>>;
 
 // Deeply nested types
-type Deep1 = Apply<OptionF, Apply<ArrayF, Apply<EitherF<string>, number>>>;
-type Deep2 = Apply<ArrayF, Apply<OptionF, Apply<ArrayF, Apply<OptionF, boolean>>>>;
-type Deep3 = Apply<EitherF<Error>, Apply<OptionF, Apply<ArrayF, Apply<EitherF<string>, number>>>>;
+type Deep1 = Kind<OptionF, Kind<ArrayF, Kind<EitherF<string>, number>>>;
+type Deep2 = Kind<ArrayF, Kind<OptionF, Kind<ArrayF, Kind<OptionF, boolean>>>>;
+type Deep3 = Kind<EitherF<Error>, Kind<OptionF, Kind<ArrayF, Kind<EitherF<string>, number>>>>;
 
 // ============================================================================
 // 2. Generic Function Definitions
 // ============================================================================
 
-function map<F extends TypeFunction>(
-  F: Functor<F>
-): <A, B>(fa: Apply<F, A>, f: (a: A) => B) => Apply<F, B> {
+function map<F>(F: Functor<F>): <A, B>(fa: Kind<F, A>, f: (a: A) => B) => Kind<F, B> {
   return (fa, f) => F.map(fa, f);
 }
 
-function flatMap<F extends TypeFunction>(
-  F: Monad<F>
-): <A, B>(fa: Apply<F, A>, f: (a: A) => Apply<F, B>) => Apply<F, B> {
+function flatMap<F>(F: Monad<F>): <A, B>(fa: Kind<F, A>, f: (a: A) => Kind<F, B>) => Kind<F, B> {
   return (fa, f) => F.flatMap(fa, f);
 }
 
-function pure<F extends TypeFunction>(F: Monad<F>): <A>(a: A) => Apply<F, A> {
+function pure<F>(F: Monad<F>): <A>(a: A) => Kind<F, A> {
   return (a) => F.pure(a);
 }
 
-function ap<F extends TypeFunction>(
-  F: Applicative<F>
-): <A, B>(fab: Apply<F, (a: A) => B>, fa: Apply<F, A>) => Apply<F, B> {
+function ap<F>(F: Applicative<F>): <A, B>(fab: Kind<F, (a: A) => B>, fa: Kind<F, A>) => Kind<F, B> {
   return (fab, fa) => F.ap(fab, fa);
 }
 
 // Derived operations
-function map2<F extends TypeFunction>(F: Applicative<F>) {
-  return <A, B, C>(fa: Apply<F, A>, fb: Apply<F, B>, f: (a: A, b: B) => C): Apply<F, C> =>
+function map2<F>(F: Applicative<F>) {
+  return <A, B, C>(fa: Kind<F, A>, fb: Kind<F, B>, f: (a: A, b: B) => C): Kind<F, C> =>
     F.ap(
       F.map(fa, (a: A) => (b: B) => f(a, b)),
       fb
     );
 }
 
-function map3<F extends TypeFunction>(F: Applicative<F>) {
+function map3<F>(F: Applicative<F>) {
   return <A, B, C, D>(
-    fa: Apply<F, A>,
-    fb: Apply<F, B>,
-    fc: Apply<F, C>,
+    fa: Kind<F, A>,
+    fb: Kind<F, B>,
+    fc: Kind<F, C>,
     f: (a: A, b: B, c: C) => D
-  ): Apply<F, D> =>
+  ): Kind<F, D> =>
     F.ap(
       F.ap(
         F.map(fa, (a: A) => (b: B) => (c: C) => f(a, b, c)),
@@ -111,27 +100,27 @@ function pipeline3<E>(M: Monad<EitherF<E>>) {
 // 4. Complex Type Compositions
 // ============================================================================
 
-type OptionT<F extends TypeFunction, A> = Apply<F, Option<A>>;
-type EitherT<F extends TypeFunction, E, A> = Apply<F, Either<E, A>>;
+type OptionT<F, A> = Kind<F, Option<A>>;
+type EitherT<F, E, A> = Kind<F, Either<E, A>>;
 
-function liftOptionT<F extends TypeFunction>(F: Functor<F>): <A>(fa: Apply<F, A>) => OptionT<F, A> {
+function liftOptionT<F>(F: Functor<F>): <A>(fa: Kind<F, A>) => OptionT<F, A> {
   return (fa) => F.map(fa, Some);
 }
 
-function mapOptionT<F extends TypeFunction>(F: Functor<F>) {
+function mapOptionT<F>(F: Functor<F>) {
   return <A, B>(fa: OptionT<F, A>, f: (a: A) => B): OptionT<F, B> =>
     F.map(fa, (opt) => (opt._tag === "Some" ? Some(f(opt.value)) : None));
 }
 
-type Kleisli<F extends TypeFunction, A, B> = (a: A) => Apply<F, B>;
+type Kleisli<F, A, B> = (a: A) => Kind<F, B>;
 
-function compose<F extends TypeFunction>(M: Monad<F>) {
+function compose<F>(M: Monad<F>) {
   return <A, B, C>(f: Kleisli<F, A, B>, g: Kleisli<F, B, C>): Kleisli<F, A, C> =>
     (a) =>
       M.flatMap(f(a), g);
 }
 
-function identity<F extends TypeFunction>(M: Monad<F>): <A>() => Kleisli<F, A, A> {
+function identity<F>(M: Monad<F>): <A>() => Kleisli<F, A, A> {
   return () => (a) => M.pure(a);
 }
 
@@ -139,7 +128,7 @@ function identity<F extends TypeFunction>(M: Monad<F>): <A>() => Kleisli<F, A, A
 // 5. Type-Level Computation
 // ============================================================================
 
-type ElementOf<F extends TypeFunction, T> = T extends Apply<F, infer A> ? A : never;
+type ElementOf<F, T> = T extends Kind<F, infer A> ? A : never;
 
 // ============================================================================
 // 6. Usage at concrete types

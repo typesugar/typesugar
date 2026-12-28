@@ -163,7 +163,7 @@ describe("Applicative", () => {
     const c: Case = { instance: errors, values: [Valid(1), Invalid(["a"]), Invalid(["b", "c"])] };
     const failing = [Invalid(["f"]), Valid((n: number) => n + 1)];
     const inputs = { ...inputsFor(c), ff: failing, fab: failing, fbc: failing };
-    expect(broken(applicativeLaws(errors as never, structural as never), inputs)).toEqual([]);
+    expect(broken(applicativeLaws(errors, structural), inputs)).toEqual([]);
   });
 
   it("Validated reports the errors of both sides", () => {
@@ -217,19 +217,19 @@ describe("Traverse, Foldable and Alternative laws", () => {
   it("sequence, into Option and IO", () => {
     const { IO } = fp;
     const options = { fga: [[], [1, 2], [1, null]], f: functions };
-    const intoOption = sequenceLaws(I.arrayTraverse as never, I.optionMonad as never, structural);
+    const intoOption = sequenceLaws(I.arrayTraverse, I.optionMonad, structural);
     expect(broken(intoOption, options)).toEqual([]);
 
     const programs = { fga: [[IO.pure(1), IO.pure(2)], [IO.raiseError(new Error("e"))]], f: functions }; // prettier-ignore
     const eq = sameRuns((io) => fp.runIOSync(IO.attempt(io)));
-    const intoIO = sequenceLaws(I.arrayTraverse as never, I.ioMonad as never, eq);
+    const intoIO = sequenceLaws(I.arrayTraverse, I.ioMonad, eq);
     expect(broken(intoIO, programs)).toEqual([]);
   });
 
   it("Alternative: Array", () => {
     const some = [[], [1], [2, 3]];
     const fs = [[], functions];
-    const laws = alternativeLaws(I.arrayAlternative as never, structural as never);
+    const laws = alternativeLaws(I.arrayAlternative, structural);
     const inputs = inputsFor({ instance: I.arrayMonad, values: some });
     const combined = laws.filter((l) => !/absorption|distributivity/.test(l.name));
     const c = { ...inputs, x: some, y: some, z: some, fM: [(n: number) => [n, n]], gM: [() => []] };
@@ -250,7 +250,7 @@ describe("the laws reject", () => {
       ap: <A, B>(fab: ((a: A) => B)[], fa: A[]) => flatMap(fa, (a) => map(fab, (f) => f(a))),
     };
     const inputs = { ...inputsFor({ instance, values: [[1, 2]] }), fab: [functions], fM: [(n: number) => [n]], gM: [(n: number) => [n]] }; // prettier-ignore
-    const failures = broken(monadLaws(instance as never, structural as never), inputs);
+    const failures = broken(monadLaws(instance, structural), inputs);
     expect(names(failures)).toEqual(["ap via flatMap"]);
   });
 
@@ -259,15 +259,15 @@ describe("the laws reject", () => {
       ...I.arrayTraverse,
       map: <A, B>(fa: A[], f: (a: A) => B) => fa.slice(1).map(f),
     };
-    const laws = sequenceLaws(dropsFirst as never, I.optionMonad as never, structural);
+    const laws = sequenceLaws(dropsFirst, I.optionMonad, structural);
     expect(broken(laws, { fga: [[1, 2]], f: functions })).not.toEqual([]);
   });
 
   it("a Monad that overflows the stack when a program recurses through flatMap", () => {
     const run = sameRuns((io) => fp.runIOSync(io));
     const inputs = { a: [1, 2] };
-    expect(broken(monadStackSafetyLaws(I.ioMonad as never, run, 100_000), inputs)).toEqual([]);
-    const option = monadStackSafetyLaws(I.optionMonad as never, structural, 100_000);
+    expect(broken(monadStackSafetyLaws(I.ioMonad, run, 100_000), inputs)).toEqual([]);
+    const option = monadStackSafetyLaws(I.optionMonad, structural, 100_000);
     expect(broken(option, inputs)).toHaveLength(2);
   });
 });

@@ -369,7 +369,7 @@ npm install @typesugar/type-system
 
 ```typescript
 // HKT
-(Kind, _, TypeFunction, ArrayF, PromiseF);
+(Kind, HigherKinded, _, TypeFunction, ArrayF, PromiseF);
 
 // Newtype
 (Newtype, wrap, unwrap, newtypeCtor);
