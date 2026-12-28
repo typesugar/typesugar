@@ -1,18 +1,16 @@
 /**
  * Generator Overhead Example — With @typesugar/effect
  *
- * The same business logic as before.ts, but using @compiled and @fused
- * to eliminate generator and pipeline overhead.
+ * The same business logic as before.ts, but using @compiled
+ * to eliminate generator overhead.
  *
  * Key optimizations:
  * - @compiled transforms Effect.gen → direct flatMap chains (no iterator)
- * - @fused combines consecutive map/flatMap calls (fewer Effect objects)
  * - compileGen() for expression-level generator elimination
- * - fusePipeline() for expression-level pipeline fusion
  */
 
 import { Effect, pipe } from "effect";
-import { compiled, fused, compileGen, fusePipeline } from "@typesugar/effect";
+import { compiled, compileGen } from "@typesugar/effect";
 
 // ============================================================================
 // Domain Types (same as before)
@@ -189,58 +187,9 @@ class PaymentService {
 //   );
 // }
 
-// ============================================================================
-// Pipeline-Heavy Code — @fused Eliminates Intermediates
-// ============================================================================
-
-// @fused combines consecutive map calls into a single map
-class UserTransformService {
-  /** @fused */
-  static transformUserData(userId: string) {
-    return pipe(
-      UserService.findById(userId),
-      Effect.map((user) => ({ ...user, displayName: user.name.toUpperCase() })),
-      Effect.map((user) => ({
-        ...user,
-        initials: user.name
-          .split(" ")
-          .map((n) => n[0])
-          .join(""),
-      })),
-      Effect.map((user) => ({ ...user, slug: user.name.toLowerCase().replace(/\s+/g, "-") })),
-      Effect.flatMap((user) =>
-        AccountService.findByUserId(user.id).pipe(Effect.map((account) => ({ user, account })))
-      )
-    );
-  }
-}
-// Compiles to (map∘map∘map fusion):
-//
-// static transformUserData(userId: string) {
-//   return pipe(
-//     UserService.findById(userId),
-//     Effect.map((user) => {
-//       const u1 = { ...user, displayName: user.name.toUpperCase() };
-//       const u2 = { ...u1, initials: u1.name.split(" ").map(n => n[0]).join("") };
-//       return { ...u2, slug: u2.name.toLowerCase().replace(/\s+/g, "-") };
-//     }),
-//     Effect.flatMap((user) =>
-//       Effect.map(
-//         AccountService.findByUserId(user.id),
-//         (account) => ({ user, account })
-//       )
-//     )
-//   );
-// }
-//
-// 4 Effect objects → 2 Effect objects!
-
-// Combining @compiled and @fused for maximum optimization
+// A step can be a pipeline of its own
 class ProfileService {
-  /**
-   * @compiled
-   * @fused
-   */
+  /** @compiled */
   static fullUserProfile(userId: string) {
     return Effect.gen(function* () {
       const user = yield* UserService.findById(userId);
@@ -263,15 +212,13 @@ class ProfileService {
     });
   }
 }
-// First @compiled transforms generator → flatMap chain
-// Then @fused fuses the inner pipe's consecutive maps
-// Result: minimal allocations, maximum performance
+// @compiled transforms generator → flatMap chain, and leaves the inner pipe as it is
 
 // ============================================================================
-// Expression-Level Macros — compileGen() and fusePipeline()
+// Expression-Level Macro — compileGen()
 // ============================================================================
 
-// For cases where you can't use decorators, use expression macros
+// For an expression that is no function, method or const of its own
 
 // compileGen() for inline generator compilation
 const inlineCompiled = compileGen(
@@ -283,28 +230,13 @@ const inlineCompiled = compileGen(
 );
 // Same transformation as @compiled, but inline
 
-// fusePipeline() for inline pipeline fusion
-const inlineFused = fusePipeline(
-  pipe(
-    Effect.succeed(10),
-    Effect.map((x) => x + 1),
-    Effect.map((x) => x * 2),
-    Effect.map((x) => String(x))
-  )
-);
-// Compiles to:
-// Effect.map(Effect.succeed(10), (x) => String((x + 1) * 2))
-
 // ============================================================================
 // Hot Path Example — Maximum Optimization
 // ============================================================================
 
 // The same hot path as before, but with @compiled
 class RequestHandler {
-  /**
-   * @compiled
-   * @fused
-   */
+  /** @compiled */
   static validateAndProcessRequest(requestData: {
     userId: string;
     action: string;
@@ -406,7 +338,7 @@ async function benchmarkComparison(iterations: number): Promise<void> {
 // That's 30-40% faster for generator-heavy code!
 
 // ============================================================================
-// Summary: Fusion Rules Applied
+// Summary: Rules Applied
 // ============================================================================
 
 // @compiled applies these transformations:
@@ -423,29 +355,13 @@ async function benchmarkComparison(iterations: number): Promise<void> {
 //    yield* a; yield* b; return f(b);
 //    → flatMap(a, () => map(b, (b) => f(b)))
 
-// @fused applies these transformations:
-//
-// 1. map∘map fusion:
-//    Effect.map(Effect.map(x, f), g)
-//    → Effect.map(x, (v) => g(f(v)))
-//
-// 2. flatMap identity:
-//    Effect.flatMap(Effect.succeed(x), f)
-//    → f(x)
-//
-// 3. map-flatMap fusion:
-//    Effect.flatMap(Effect.map(x, f), g)
-//    → Effect.flatMap(x, (v) => g(f(v)))
-
 export {
   ConfigService,
   UserAccountService,
   PaymentService,
-  UserTransformService,
   ProfileService,
   RequestHandler,
   inlineCompiled,
-  inlineFused,
   benchmarkComparison,
 };
 
@@ -457,7 +373,6 @@ export {
 // |---------------------------|--------------------|--------------------|
 // | Iterator allocations      | 1 per Effect.gen   | 0                  |
 // | .next() calls             | N per yields       | 0                  |
-// | Intermediate Effects      | N per map/flatMap  | Fused (fewer)      |
 // | Code style                | Generator syntax   | Same generator syntax! |
 // | Type safety               | Full               | Full               |
 //

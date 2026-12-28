@@ -17,8 +17,8 @@
  * `ts.Program`, so watch/LSP rebuilds invalidate naturally), exactly like the
  * typeclass op-index. This can only see providers whose declaration files are
  * REACHABLE in the program — a package nothing imports is invisible, which is
- * why the hint keeps a small static fallback table for the well-known brands
- * (see KNOWN_DO_INSTANCE_MODULES): the split-package case (the `Effect` TYPE
+ * why the hint keeps a small table by the package that declares the type
+ * (std's DO_INSTANCE_MODULES): the split-package case (the `Effect` TYPE
  * comes from `effect`, the instances from `@typesugar/effect`) means a file
  * can reference the brand without anything pulling the provider's `.d.ts`
  * into the program.
@@ -27,59 +27,46 @@
  */
 
 import * as ts from "typescript";
-import { brandMatchesForType } from "./instance-resolver.js";
-import { instanceScanner } from "./instance-scanner.js";
-import { STD_FLATMAP, STD_PAR_COMBINE, isSameTypeclass } from "./typeclass-identity.js";
+import { baseTypeName, brandMatchesForType, instanceCoversType } from "./instance-resolver.js";
+import { instanceScanner, isAutomatic, type ScannedInstance } from "./instance-scanner.js";
+import { STD_FLATMAP, STD_PAR_COMBINE } from "./typeclass-identity.js";
 
-const indexCache = new WeakMap<ts.Program, Map<string, string>>();
+const indexCache = new WeakMap<ts.Program, readonly ScannedInstance[]>();
 
-/** The type that std's `FlatMap` or `ParCombine` instance in `stmt` is for, as declared: `EffectF`. */
-function brandOf(program: ts.Program, stmt: ts.Statement): string | undefined {
-  if (!ts.isVariableStatement(stmt)) return undefined;
-  const checker = program.getTypeChecker();
-  return stmt.declarationList.declarations
-    .flatMap((decl) => instanceScanner.scanValueDeclaration(checker, decl, undefined, program))
-    .find((i) => isSameTypeclass(i, STD_FLATMAP) || isSameTypeclass(i, STD_PAR_COMBINE))
-    ?.forTypeString;
-}
-
-/**
- * Map from declared type-constructor name (as the instance says it, in its `@impl` tag or
- * the type beside it, e.g. "Effect", "OptionF") to the declared activation-module specifier.
- */
-function buildIndex(program: ts.Program): Map<string, string> {
+/** The do-notation instances of the program that name a module to import them from. */
+function instancesWithModule(program: ts.Program): readonly ScannedInstance[] {
   const cached = indexCache.get(program);
   if (cached) return cached;
-
-  const index = new Map<string, string>();
-  for (const sourceFile of program.getSourceFiles()) {
-    if (program.isSourceFileDefaultLibrary(sourceFile)) continue;
-    // Cheap text pre-filter — most files carry no tag.
-    if (!sourceFile.text.includes("@do-instance-module")) continue;
-
-    for (const stmt of sourceFile.statements) {
-      const tag = ts.getJSDocTags(stmt).find((t) => t.tagName.text === "do-instance-module");
-      const moduleSpecifier = ts.getTextOfJSDocComment(tag?.comment)?.trim();
-      const brand = moduleSpecifier ? brandOf(program, stmt) : undefined;
-      if (moduleSpecifier && brand && !index.has(brand)) index.set(brand, moduleSpecifier);
-    }
-  }
-
-  indexCache.set(program, index);
-  return index;
+  const checker = program.getTypeChecker();
+  const found = program
+    .getSourceFiles()
+    // By text first: most files carry no tag.
+    .filter((file) => file.text.includes("@do-instance-module"))
+    .flatMap((file) =>
+      [STD_FLATMAP, STD_PAR_COMBINE].flatMap((typeclass) =>
+        instanceScanner.scanLocalFile(checker, file, program, undefined, typeclass)
+      )
+    )
+    // To import one without a tag brings nothing.
+    .filter((inst) => inst.homeModule && isAutomatic(inst));
+  indexCache.set(program, found);
+  return found;
 }
 
 /**
- * The activation-module specifier a provider declared for `brand`'s
- * do-notation instances, if its declaration is reachable in the program.
- * Brand matching follows the resolver's conventions (`B`, `BF`, `_BTag`).
+ * The module that a provider names for `brand`'s do-notation instances, if its declaration is
+ * reachable in the program. As in the resolver, it is an instance that covers the bind's `type`,
+ * or one of the brand's name (`B`, `BF`, `_BTag`) that can't be compared with it.
  */
-export function getDoInstanceModule(program: ts.Program, brand: string): string | undefined {
-  const index = buildIndex(program);
-  const exact = index.get(brand);
-  if (exact) return exact;
-  for (const [forTypeName, specifier] of index) {
-    if (brandMatchesForType(forTypeName, brand)) return specifier;
-  }
-  return undefined;
+export function getDoInstanceModule(
+  program: ts.Program,
+  brand: string,
+  type?: ts.Type
+): string | undefined {
+  const checker = program.getTypeChecker();
+  return instancesWithModule(program).find(
+    (inst) =>
+      (type && instanceCoversType(checker, inst, type, brand)) ??
+      brandMatchesForType(baseTypeName(inst.forTypeString), brand)
+  )?.homeModule;
 }
