@@ -861,8 +861,6 @@ export namespace Write {
   export function tuple<T extends readonly unknown[]>(
     ...writes: { [K in keyof T]: Write<T[K]> }
   ): Write<T> {
-    // Generic over the instances' value types, not over `Write<unknown>[]`:
-    // Write is contravariant, so `Write<User>` is not a `Write<unknown>`.
     const ws = writes as readonly Write<unknown>[];
     return {
       columns: ws.flatMap((w) => w.columns),

@@ -18,7 +18,7 @@
 
 **An instance of your own for a field that worked before is used now.** With a tagged `Get<string>` in the file, each `string` field goes through it.
 
-`Write`'s `write` is a method in its type now, `write(value: A)`, so that a class that derives it can extend one that does. An object with `write: (value) => …` is still a `Write`.
+`Write`'s `write` is a method in its type now, `write(value: A)`, so that a class that derives it can extend one that does. An object with `write: (value) => …` is still a `Write`. As with std's typeclasses, a `Write<User>` now passes for a `Write` of a type with fewer fields. In a function of your own such as `save<A>(write: Write<A>, value: A)`, write `value: NoInfer<A>`, or a value that lacks a field is no longer an error; `valuesTyped` and `valuesManyTyped` do.
 
 These are refused now (TS9106):
 

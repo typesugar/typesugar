@@ -80,6 +80,19 @@ describe("@derive(Read, Write, Codec)", () => {
     expect(typecheck(code)).toEqual([]);
   });
 
+  it("gives an error for a value that lacks a field", () => {
+    const errors = typecheck(`
+      import { type Write, valuesManyTyped, valuesTyped } from "@typesugar/sql";
+      interface User { id: number; name: string }
+      declare const write: Write<User>;
+      const partial = { id: 1 };
+      const more = { id: 1, name: "a", more: true };
+      export const wrong = [valuesTyped(write, partial), valuesManyTyped(write, [partial])];
+      export const right = [valuesTyped(write, more), valuesManyTyped(write, [more])];
+    `);
+    expect(errors).toEqual([expect.stringMatching(/^TS2345/), expect.stringMatching(/^TS2741/)]);
+  });
+
   it("leaves a tag alone in a file that doesn't import its name", () => {
     const { code, errors } = expand(`
       import { sql } from "@typesugar/sql";
