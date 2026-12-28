@@ -1963,17 +1963,16 @@ function other(a, S) { return ""; }\n`;
     ["a rest", "function(number, ...*): string", undefined],
     ["nothing but a rest", "function(...*): string", undefined],
     ["the instance", `function(number, ${SHOW}): string`, undefined],
-    [
-      "an instance that may be left out",
-      `function(number, ${SHOW}=): string`,
-      "(arg1) => show(arg1)",
-    ],
-    ["no instance", "function(number): string", "(arg1) => show(arg1)"],
+    ["an instance that may be left out", `function(number, ${SHOW}=): string`, "(a) => show(a)"],
+    ["no instance", "function(number): string", "(a) => show(a)"],
+    ["a callback with the instance", "WithShow", undefined],
+    ["a callback whose instance may be left out", "MayHaveShow", "(a) => show(a)"],
   ])("a function with an instance is passed where a comment has %s", (_, type, help) => {
     const text = `import { implicit } from "typesugar";
 /** @param {number} a
  * @param {${SHOW}} S */
 function show(a, S = implicit()) { return S.show(a); }
+${oneOf("WithShow", "number", "S")}${oneOf("MayHaveShow", "number", "[S]")}
 /** @param {${type}} cb */
 export function register(cb) { return cb; }
 export const passed = register(show);\n`;

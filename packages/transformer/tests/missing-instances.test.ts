@@ -346,7 +346,7 @@ use({ list: [{ g: (a) => a.length }, { g: make }], get: () => ({ g: (a: string) 
     expect(more).toEqual([]);
     expect(error.text).toBe(text);
     expect(error.message).toContain(
-      `[TS9018] \`${text}\` needs \`N\`, and is used here without it`
+      `[TS9018] \`${text}\` loses its instance \`N\` here. A call of it would throw`
     );
     expect(error.message).toContain(`= help: Write a function that calls it: (a) => ${text}(a)`);
   });
@@ -373,7 +373,7 @@ use({ list: [{ g: (a) => a.length }, { g: make }], get: () => ({ g: (a: string) 
     };
     const [error, ...more] = transformAll(files, ["main.ts"]).located["main.ts"];
     expect(more).toEqual([]);
-    expect(error.message).toContain("[TS9018] `make` needs `N`");
+    expect(error.message).toContain("[TS9018] `make` loses its instance `N`");
   });
   it("an attribute in JSX", () => {
     const main = `${MAKE}declare global { namespace JSX { interface IntrinsicElements { row: { size(a: string): number } } } }
@@ -401,7 +401,7 @@ make(Names<string>);`;
     expect(more).toEqual([]);
     expect(error.text).toBe("Names<string>");
     expect(error.message).toContain(
-      "[TS9018] `Names<string>` needs `N`, and is used here without it"
+      "[TS9018] `Names<string>` loses its instance `N` here. A call of it would throw"
     );
     expect(error.message).toContain(
       "= help: Pass a class that extends it: class extends Names<string> { constructor() { super(); } }"

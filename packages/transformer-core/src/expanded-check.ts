@@ -70,6 +70,8 @@ import {
   writeOf,
   type RawSourceMap,
   keepFor,
+  VALUE_ERROR_CODES,
+  valueReportedAt,
 } from "@typesugar/core";
 import { copyCompilerOptions } from "./compiler-options.js";
 import { decodeSourceMap } from "./source-map-utils.js";
@@ -767,6 +769,24 @@ export function checkExpandedProgram(
     list.push([d.start, d.start + Math.max(d.length ?? 0, 1)]);
     macroErrors.set(k, list);
   }
+  const hasMacroError = (k: string, at: (start: number, end: number) => boolean): boolean =>
+    macroErrors.get(k)?.some(([start, end]) => at(start, end)) ?? false;
+  /** Is TypeScript's error `code` at `start` of `aFile` about a value that a macro has an error about? */
+  const isAboutMacroError = (
+    code: number,
+    k: string,
+    aFile: ts.SourceFile,
+    start: number,
+    end: number
+  ): boolean => {
+    if (!macroErrors.has(k) || !VALUE_ERROR_CODES.includes(code)) return false;
+    // TypeScript marks only the word `return`.
+    const node = nodesAt(aFile, start).find(
+      (n) => n.getStart(aFile) === start && (n.end === end || ts.isReturnStatement(n))
+    );
+    const value = node && valueReportedAt(node);
+    return !!value && hasMacroError(k, (s, e) => s === value.getStart(aFile) && e === value.end);
+  };
 
   // --- Policy 8: discarded code -------------------------------------------
   // An identifier the user wrote: the text as written has the same name at
@@ -973,15 +993,19 @@ export function checkExpandedProgram(
       aDiag = result;
     } else {
       aDiag = { ...d, file: aFile, start: placed.start, length: placed.length };
-      // Policy 3: cascades.
-      if (placed.generated && placed.origin) {
-        const errs = macroErrors.get(k);
-        const o = placed.origin;
-        if (errs?.some(([s, e]) => s < o.end && o.start < e)) {
-          dropped.push({ diagnostic: aDiag, reason: "cascade" });
-          markDirective(atWritten(d, aFile, placed.start, placed.length));
-          continue;
-        }
+      // Policy 3: cascades. In code that a macro made, an error anywhere in the same invocation.
+      // In code as written, one about the very same value: `[1, 2].map(labelOf)`.
+      const o = placed.generated ? placed.origin : undefined;
+      const end = placed.start + placed.length;
+      const isCascade = o
+        ? hasMacroError(k, (s, e) => s < o.end && o.start < e)
+        : isAboutMacroError(d.code, k, aFile, placed.start, end);
+      if (isCascade) {
+        dropped.push({ diagnostic: aDiag, reason: "cascade" });
+        markDirective(atWritten(d, aFile, placed.start, placed.length));
+        continue;
+      }
+      if (o) {
         // Policy 8's twin: A already reports this error in the discarded code
         // of the same invocation.
         if (

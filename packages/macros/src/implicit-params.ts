@@ -174,6 +174,23 @@ export function hasImplicitParams(
   return valueParameters(decl).some((param) => isImplicitParameter(param, checker));
 }
 
+/** Can a call leave out the parameter that `d` declares, with nothing to fill it in? */
+export function canBeLeftOut(checker: ts.TypeChecker, d: ts.Declaration): boolean {
+  if (ts.isJSDocParameterTag(d)) {
+    const type = d.typeExpression?.type;
+    return d.isBracketed || (!!type && ts.isJSDocOptionalType(type)) || isRest(d);
+  }
+  if (!ts.isParameter(d)) return false;
+  return (isRest(d) || checker.isOptionalParameter(d)) && !isImplicitParameter(d, checker);
+}
+
+/** Does `d` declare a rest parameter: `...r: T[]`, or `...T` in a comment? */
+function isRest(d: ts.Declaration): boolean {
+  if (!ts.isParameter(d) && !ts.isJSDocParameterTag(d)) return false;
+  const type = ts.isParameter(d) ? d.type : d.typeExpression?.type;
+  return (ts.isParameter(d) && !!d.dotDotDotToken) || (!!type && ts.isJSDocVariadicType(type));
+}
+
 /** Has the function with `signature` any? */
 export function takesInstance(
   { program, typeChecker }: Pick<MacroContext, "program" | "typeChecker">,

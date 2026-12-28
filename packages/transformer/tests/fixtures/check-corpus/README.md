@@ -72,6 +72,7 @@ outside the CLI.
 | `extension-methods.ts`   | none; TypeScript is given the function calls (helper module `logger.ts`) | `check-build-agreement.test.ts` |
 | `extension-objects.ts`   | none; the same                                             | new (PEP-070)                           |
 | `deciding-instances.ts`  | DecidingInstance; types that only an instance says         | new (PEP-076)                           |
+| `function-values.ts`     | HiddenInstance; functions that lose an instance as a value | new (PEP-080)                           |
 | `typeclass-methods.ts`   | ExtensionMethodCall, ExtensionImport; calls that TypeScript can't be given as function calls | new |
 | `derive-companion.ts`    | none; checked with the companions in the program           | new                                     |
 | `operators.ts`           | OperatorOverload, RewrittenOperatorResult                  | `operator-check-diagnostics.test.ts`    |

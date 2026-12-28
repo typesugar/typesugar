@@ -16,6 +16,7 @@ import {
 } from "@typesugar/core";
 import {
   createDecidingInstanceRule,
+  createHiddenInstanceRule,
   createDerivedDeclarationReferenceRule,
   createExtensionMethodCallRule,
   createJSDocDeriveImportRule,
@@ -99,6 +100,9 @@ export function registerAllDiagnosticSuppressionRules(
   if (registerDiagnosticSuppressionRuleOnce(createDecidingInstanceRule())) {
     registered.push("DecidingInstance");
   }
+  if (registerDiagnosticSuppressionRuleOnce(createHiddenInstanceRule())) {
+    registered.push("HiddenInstance");
+  }
 
   return registered;
 }
@@ -122,4 +126,5 @@ export const ALL_DIAGNOSTIC_SUPPRESSION_RULE_NAMES = [
   "ExtensionImport",
   "LabelImport",
   "DecidingInstance",
+  "HiddenInstance",
 ] as const;

@@ -655,7 +655,7 @@ export const TS9018: DiagnosticDescriptor = {
   code: 9018,
   severity: "error",
   category: DiagnosticCategory.TypeclassResolution,
-  messageTemplate: "`{function}` needs `{name}`, and is used here without it",
+  messageTemplate: "`{function}` loses its instance `{name}` here. A call of it would throw",
   explanation: `typesugar fills in a parameter with \`= implicit()\` at each call of the function.
 Here the function goes into a place whose type doesn't have that parameter, and a call
 of what is in that place leaves it out:
@@ -665,7 +665,15 @@ of what is in that place leaves it out:
 
 Write a function that calls it. The instance is filled in there:
 
-  const make = (pool: Pool): Transactor => fromPool(pool);
+  const make: (pool: Pool) => Transactor = (pool) => fromPool(pool);
+
+It is the same for a function inside another value. Write the function where it is put in:
+
+  const table = { make: fromPool };
+  const api: { make: (pool: Pool) => Transactor } = table; // the error is here
+
+What takes a function can compare it with another one. For a listener that is removed
+again, write one function with a name, and pass it both times.
 
 For a class, write one that extends it, with a constructor that calls \`super()\`.`,
   seeAlso: "https://typesugar.org/errors/TS9018",
