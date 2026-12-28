@@ -16,7 +16,7 @@ import {
   type MacroContext,
 } from "@typesugar/core";
 import { insideImplicitType, isImplicitParameter } from "./implicit-names.js";
-import { takesInstance, valueParameters } from "./implicit-params.js";
+import { canBeLeftOut, takesInstance, valueParameters } from "./implicit-params.js";
 import { isTypeReference } from "./same-type.js";
 
 /** How to get from a value to what is in it. */
@@ -249,12 +249,9 @@ export function findLostInstance(
     for (const [index, param] of valueParameters(own.getDeclaration()).entries()) {
       if (!isImplicitParameter(param, checker)) continue;
       const decl = isRest(place, index) ? undefined : place.parameters[index]?.valueDeclaration;
-      const optional = decl && ts.isParameter(decl) && (decl.questionToken || decl.initializer);
-      const given = optional ? undefined : passedAt(checker, place, index);
-      const isKept = given
-        ? hasMembersOf(given, typeOf(own.parameters[index]))
-        : // One that a call in the place gets an instance for.
-          !!optional && isImplicitParameter(decl, checker);
+      const isLeftOut = !!decl && canBeLeftOut(checker, decl);
+      const given = isLeftOut ? undefined : passedAt(checker, place, index);
+      const isKept = !!given && hasMembersOf(given, typeOf(own.parameters[index]));
       if (!isKept) return { signature: own, index, param, passesOther: !!given };
     }
     return undefined;
