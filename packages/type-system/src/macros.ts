@@ -161,6 +161,7 @@ export const newtypeCtorMacro = defineExpressionMacro({
 export const existentialAttribute = defineAttributeMacro({
   name: "existential",
   module: TYPE_SYSTEM_MODULE,
+  mustExpand: true,
   description: "Generate existential type wrappers for a parameterized interface",
   validTargets: ["interface"] as AttributeTarget[],
   form: "tag",
@@ -1180,6 +1181,7 @@ export const isOddTypeMacro = defineTypeMacro({
 export const phantomAttribute = defineAttributeMacro({
   name: "phantom",
   module: TYPE_SYSTEM_MODULE,
+  mustExpand: true,
   description: "Add phantom type state tracking to a class for type-safe state machines",
   validTargets: ["class"] as AttributeTarget[],
   form: "tag",
@@ -1310,6 +1312,7 @@ export const stateMachineMacro = defineExpressionMacro({
 export const pureAttribute = defineAttributeMacro({
   name: "pure",
   module: TYPE_SYSTEM_MODULE,
+  mustExpand: true,
   description:
     "Mark a function as pure (no side effects). Compile error if it calls effectful functions " +
     "or writes to anything but its own variables and the objects it creates.",
@@ -1486,6 +1489,7 @@ function textOf(node: ts.Node): string {
 export const effectAttribute = defineAttributeMacro({
   name: "effect",
   module: TYPE_SYSTEM_MODULE,
+  mustExpand: true,
   description: "Declare the side effects of a function. Enables compile-time effect checking.",
   validTargets: ["function", "method"] as AttributeTarget[],
   form: "tag",
