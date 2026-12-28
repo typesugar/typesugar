@@ -983,9 +983,12 @@ function instanceFor(
   try {
     const types = typesWanted(ctx.typeChecker, wanted[0]);
     // Has TypeScript compared the other types with the instance, which is in the call, and refused it?
-    const isInCall = decidingArguments(callExpr).length > 0;
-    const isRefused = isInCall && isRefusedCall(ctx.program, callExpr);
-    const find = isInCall && !isRefused ? findDeciding : findForArguments;
+    // What it says is about another type where a comprehension binds a name that hides a variable.
+    const isCompared =
+      decidingArguments(callExpr).length > 0 &&
+      !new BindingTypes(ctx.program).hidingNameIn(writtenArguments(callExpr));
+    const isRefused = isCompared && isRefusedCall(ctx.typeChecker, callExpr);
+    const find = isCompared && !isRefused ? findDeciding : findForArguments;
     const again = () => find(ctx, typeclass, wanted, types, callExpr, { target });
     const result = again();
     const found = result.kind === "found" ? result.found : undefined;
