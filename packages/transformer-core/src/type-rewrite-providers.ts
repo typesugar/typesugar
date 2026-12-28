@@ -56,10 +56,11 @@ import { jsDocTagMacroName } from "./macro-helpers.js";
 // Project sources: @opaque interfaces and @adt type aliases
 // ---------------------------------------------------------------------------
 
-/** Opt-out scopes per file, built once per program. */
+/** See {@link scopeFor}. */
 const scopesByProgram = new WeakMap<ts.Program, WeakMap<ts.SourceFile, ResolutionScopeTracker>>();
 
-function scopeFor(sourceFile: ts.SourceFile, program: ts.Program): ResolutionScopeTracker {
+/** What `sourceFile` imports and opts out of, found once for each program. */
+export function scopeFor(sourceFile: ts.SourceFile, program: ts.Program): ResolutionScopeTracker {
   let byFile = scopesByProgram.get(program);
   if (!byFile) {
     byFile = new WeakMap();

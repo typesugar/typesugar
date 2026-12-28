@@ -153,6 +153,7 @@ export { isMacroModuleSpecifier, resolveSymbolToMacro } from "./import-resolutio
 // of keeping a clone.
 export {
   JSDOC_MACRO_TAGS,
+  TYPESUGAR_TAGS,
   isJSDocMacroTargetNode,
   hasJSDocMacroTags,
   isJSDocTagAtLineStart,

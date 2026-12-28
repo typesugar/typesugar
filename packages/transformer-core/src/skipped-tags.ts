@@ -9,31 +9,15 @@
 import * as ts from "typescript";
 import {
   forEachDescendant,
-  globalResolutionScope,
+  isDeriveName,
+  isInOptedOutScope,
   isJSDocTagAtLineStart,
   mayHaveTag,
   mentions,
-  scanImportsForScope,
 } from "@typesugar/core";
-import { isMacroTag } from "./macro-helpers.js";
-
-/**
- * Tags that say what a declaration is to the files that use it, as a package's `.d.ts` has them.
- * No other tool has these words, except `impl`, which has a type after it here.
- */
-const DECLARATION_TAGS: ReadonlySet<string> = new Set([
-  "typeclass",
-  "impl",
-  "opaque",
-  "syntax-labels",
-  "syntax-methods",
-  "syntax-operators",
-]);
-
-const isDeclarationTag = (tag: ts.JSDocTag): boolean =>
-  DECLARATION_TAGS.has(tag.tagName.text) &&
-  isJSDocTagAtLineStart(tag) &&
-  (tag.tagName.text !== "impl" || !!ts.getTextOfJSDocComment(tag.comment)?.includes("<"));
+import { isMacroTag, isOfMissingPackage, TYPESUGAR_TAGS } from "./macro-helpers.js";
+import { isMacroNameRegistered } from "./import-resolution.js";
+import { scopeFor } from "./type-rewrite-providers.js";
 
 /** The first such tag in each file of `program` that has one: the project's own files first. */
 export function skippedTags(program: ts.Program): { file: ts.SourceFile; tag: ts.JSDocTag }[] {
@@ -56,7 +40,7 @@ function wasParsedInPart(file: ts.SourceFile): boolean {
 /** Parses `file` again with all its JSDoc, to compare. The tag is a node of that copy. */
 function firstSkippedTag(file: ts.SourceFile, program: ts.Program): ts.JSDocTag | undefined {
   const mayHaveOne = file.isDeclarationFile
-    ? [...DECLARATION_TAGS].some((name) => mayHaveTag(file, `@${name}`))
+    ? [...TYPESUGAR_TAGS.keys()].some((name) => mayHaveTag(file, `@${name}`))
     : mentions(file, "@");
   if (!mayHaveOne) return undefined;
   const parsed = new Set<number>();
@@ -64,20 +48,41 @@ function firstSkippedTag(file: ts.SourceFile, program: ts.Program): ts.JSDocTag 
     for (const comment of jsDocOf(node)) parsed.add(comment.pos);
   });
   const whole = ts.createSourceFile(file.fileName, file.text, file.languageVersion, true);
+  const isRead = (tag: ts.JSDocTag, node: ts.Node): boolean => {
+    // The macro of a tag that is a macro's own runs only where the file imports it.
+    const isMacros = !file.isDeclarationFile && isMacroNameRegistered(nameOf(tag), "attribute");
+    const isOurs =
+      (!file.isDeclarationFile && isMacroTag(tag, node)) || (!isMacros && declaresSomething(tag));
+    return isOurs && !isOptedOut(tag, node);
+  };
+  const isOptedOut = (tag: ts.JSDocTag, node: ts.Node): boolean => {
+    const scope = scopeFor(file, program);
+    return (
+      isInOptedOutScope(whole, node, scope, "macros") ||
+      (isDeriveName(nameOf(tag)) && isInOptedOutScope(whole, node, scope, "derive"))
+    );
+  };
   let first: ts.JSDocTag | undefined;
   forEachDescendant(whole, (node) => {
     if (first) return false;
     // TypeScript reads only the last comment above a declaration.
     const comment = jsDocOf(node).at(-1);
-    if (!comment || parsed.has(comment.pos)) return;
-    first = comment.tags?.find(
-      (tag) => isDeclarationTag(tag) || (!file.isDeclarationFile && isMacroTag(tag, node))
-    );
+    if (comment && !parsed.has(comment.pos)) first = comment.tags?.find((tag) => isRead(tag, node));
   });
-  if (!first) return undefined;
-  scanImportsForScope(file, globalResolutionScope, program);
-  return globalResolutionScope.getScope(file.fileName).optedOut ? undefined : first;
+  return first;
 }
+
+/** Does `tag` say something about its declaration to the files that use it? */
+function declaresSomething(tag: ts.JSDocTag): boolean {
+  const text = ts.getTextOfJSDocComment(tag.comment)?.trim() ?? "";
+  return (
+    !!TYPESUGAR_TAGS.get(nameOf(tag))?.declares?.test(text) &&
+    !isOfMissingPackage(nameOf(tag)) &&
+    isJSDocTagAtLineStart(tag)
+  );
+}
+
+const nameOf = (tag: ts.JSDocTag): string => tag.tagName.text;
 
 const jsDocOf = (node: ts.Node): readonly ts.JSDoc[] =>
   (node as { jsDoc?: readonly ts.JSDoc[] }).jsDoc ?? [];
