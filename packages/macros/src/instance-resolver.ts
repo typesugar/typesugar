@@ -24,6 +24,7 @@ import type { MacroContext } from "@typesugar/core";
 import {
   getOrCreateWeak,
   isSyntheticNode,
+  noteUsedBinding,
   packageNameOfSourceFile,
   packageNameOfSpecifier,
   packageModule,
@@ -2044,16 +2045,19 @@ export function buildInstanceReference(
   ctx: Pick<MacroContext, "factory" | "ensureImport" | "typeChecker" | "sourceFile">,
   resolved: ResolvedInstance
 ): ts.Expression {
-  const f = ctx.factory;
+  const ofFile = (name: string): ts.Expression => {
+    noteUsedBinding(ctx.sourceFile, name.split(".")[0]);
+    return buildDottedReference(ctx.factory, name);
+  };
   if (resolved.source === "explicit-import" && resolved.localName && !resolved.typeOnlyImport) {
-    return buildDottedReference(f, resolved.localName);
+    return ofFile(resolved.localName);
   }
   if (resolved.source !== "local-scope" && resolved.importSpecifier) {
     return buildImportedReference(ctx, resolved.exportName, resolved.importSpecifier);
   }
   return isCompanionOfBlock(resolved)
     ? buildCompanionReference(ctx, resolved, undefined)
-    : buildDottedReference(f, resolved.exportName);
+    : ofFile(resolved.exportName);
 }
 
 /** Is it the companion of a type that a function or a namespace of the file declares? */

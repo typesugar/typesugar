@@ -27,7 +27,8 @@
  *    is computed on the text as written. A directive that accepted a macro's
  *    error (core's `acceptsError`) is used, in every file.
  * 5. Unused bindings: B's unused-binding errors are dropped for a binding the
- *    source as written uses (resolved through A's checker), and for one that
+ *    source as written uses (resolved through A's checker), for one that a macro
+ *    says it uses (core's `noteUsedBinding`), and for one that
  *    the source doesn't have, a macro's own: B can have the macro's call where
  *    the JavaScript has its expansion (core's `checkAsWritten`).
  * 6. Syntax errors come from A; a file with one gets no B diagnostics. Where
@@ -61,6 +62,7 @@ import {
   isOwnSourceFile,
   isSyntheticNode,
   isUnchecked,
+  isUsedByMacro,
   type Keep,
   lineCoveredBy,
   parseAsWritten,
@@ -1518,7 +1520,8 @@ function bindingsAsWritten(
   const unused: ts.Identifier[] = [];
   for (const n of names) {
     if (isSyntheticNode(n)) return { used: "none", unused: names };
-    if (isImportUsedByJSDocTag(n, checker)) continue;
+    // An instance that a macro inlined is used, though neither text says so.
+    if (isImportUsedByJSDocTag(n, checker) || isUsedByMacro(n)) continue;
     const s = checker.getSymbolAtLocation(n);
     if (s) pending.set(s, n);
     else unused.push(n);

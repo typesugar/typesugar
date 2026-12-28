@@ -24,6 +24,9 @@ const DECLARED_NEVER_READ = 6133;
 const ALL_IMPORTS_UNUSED = 6192;
 /** "'X' is declared but never used." */
 const DECLARED_NEVER_USED = 6196;
+/** "All variables are unused." */
+const ALL_VARIABLES_UNUSED = 6199;
+const UNUSED = [DECLARED_NEVER_READ, ALL_IMPORTS_UNUSED, DECLARED_NEVER_USED, ALL_VARIABLES_UNUSED];
 
 /**
  * A `before` transformer, placed after the macro transformer: records, for
@@ -65,9 +68,9 @@ export function withoutUsedByMacros(
 
 /**
  * `diagnostics` without the unused-import errors for bindings in
- * `referenced`. A TS6192 whose declaration has some referenced bindings and
- * some not becomes one TS6133 per binding nothing uses, as TypeScript reports
- * a declaration with only some bindings unused.
+ * `referenced`. A TS6192 or a TS6199 whose declaration has some referenced
+ * bindings and some not becomes one TS6133 per binding nothing uses, as
+ * TypeScript reports a declaration with only some bindings unused.
  */
 function withoutMacroReferencedImports(
   diagnostics: readonly ts.Diagnostic[],
@@ -77,30 +80,17 @@ function withoutMacroReferencedImports(
   const out: ts.Diagnostic[] = [];
   for (const d of diagnostics) {
     const names = d.file && referenced.get(path.resolve(d.file.fileName));
-    if (
-      !names ||
-      d.start === undefined ||
-      (d.code !== DECLARED_NEVER_READ &&
-        d.code !== DECLARED_NEVER_USED &&
-        d.code !== ALL_IMPORTS_UNUSED)
-    ) {
+    if (!names || d.start === undefined || !UNUSED.includes(d.code)) {
       out.push(d);
       continue;
     }
-    const bindings = importBindingsAt(
-      d.file!,
-      d.file!.statements,
-      d.start,
-      d.code === ALL_IMPORTS_UNUSED
-    );
-    if (!bindings) {
-      const declared = declaredNameAt(d.file!, d.start);
-      if (!declared || !names.has(declared)) out.push(d);
-      continue;
-    }
+    const isWhole = d.code === ALL_IMPORTS_UNUSED || d.code === ALL_VARIABLES_UNUSED;
+    const bindings =
+      importBindingsAt(d.file!, d.file!.statements, d.start, isWhole) ??
+      declaredNamesIn(d.file!, d.start, d.start + (d.length ?? 0));
     const unused = bindings.filter((b) => !names.has(b.text) && !names.has(b));
     if (unused.length === bindings.length) out.push(d);
-    else if (d.code === ALL_IMPORTS_UNUSED) {
+    else if (isWhole) {
       for (const b of unused) out.push(declaredNeverRead(d, b));
     }
   }
@@ -147,13 +137,18 @@ function importBindingsAt(
   return undefined;
 }
 
-/** The name of the variable at `start`, if `file` declares it at its top level. */
-function declaredNameAt(file: ts.SourceFile, start: number): string | undefined {
-  const variables = file.statements
-    .filter(ts.isVariableStatement)
-    .flatMap(({ declarationList }) => [...declarationList.declarations]);
-  const { name } = variables.find((v) => v.name.getStart(file) === start) ?? {};
-  return name && ts.isIdentifier(name) ? name.text : undefined;
+/** The names of the variables and functions that `file` declares at its top level, from `start` to `end`. */
+function declaredNamesIn(file: ts.SourceFile, start: number, end: number): ts.Identifier[] {
+  const declared = file.statements.flatMap((stmt): readonly ts.NamedDeclaration[] =>
+    ts.isVariableStatement(stmt)
+      ? stmt.declarationList.declarations
+      : ts.isFunctionDeclaration(stmt)
+        ? [stmt]
+        : []
+  );
+  return declared
+    .flatMap(({ name }) => (name && ts.isIdentifier(name) ? [name] : []))
+    .filter((name) => name.getStart(file) >= start && name.end <= end);
 }
 
 function declaredNeverRead(from: ts.Diagnostic, name: ts.Identifier): ts.Diagnostic {

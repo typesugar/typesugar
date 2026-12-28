@@ -6,7 +6,8 @@
  * The record is per `SourceFile`, as in `expected-errors.ts`.
  */
 
-import type * as ts from "typescript";
+import * as ts from "typescript";
+import { namesDeclaredBy } from "./diagnostic-data.js";
 import { sharedAcrossBuilds } from "./shared-state.js";
 
 const usedBindings = sharedAcrossBuilds("usedBindings@1", () => {
@@ -22,6 +23,14 @@ export function noteUsedBinding(file: ts.SourceFile, name: string): void {
 /** The top-level names of `file` that macros have referred to. */
 export function usedBindingsIn(file: ts.SourceFile): ReadonlySet<string> {
   return usedBindings.get(file) ?? new Set();
+}
+
+/** Is `name` the one that its file binds at its top level, and that a macro has referred to? */
+export function isUsedByMacro(name: ts.Identifier): boolean {
+  const file = name.getSourceFile();
+  if (!usedBindingsIn(file).has(name.text)) return false;
+  const statement = ts.findAncestor(name, ts.isStatement);
+  return statement?.parent === file && namesDeclaredBy(statement).includes(name.text);
 }
 
 /** `file` is about to be expanded again. */

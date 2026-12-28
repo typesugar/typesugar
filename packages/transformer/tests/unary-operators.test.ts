@@ -10,6 +10,7 @@ import {
   hasBuild,
   linkPackagesWith7,
   tempFolder,
+  UNGUARDED,
 } from "./cli-project.js";
 import { mainOf } from "./external-types-harness.js";
 
@@ -179,20 +180,82 @@ console.log(JSON.stringify(p === q));
     CLI_TIMEOUT
   );
 
-  it(
-    "nor is an instance that the file declares, but one that nothing uses is",
-    async () => {
+  it.each(checkers)(
+    "nor one that only `= implicit()` needs, with $name",
+    async ({ make, checker }) => {
       const files = {
-        "main.ts": `${GUARD}${NUM}/** @impl */ const spare: Num<Date> = {} as Num<Date>;
+        "main.ts": `${GUARD}import { implicit, type Eq } from "typesugar";
+import { eqPoint, Point } from "./point.js";
+import { unread } from "./point.js";
+const same = (p: Point, E: Eq<Point> = implicit()): boolean => E.equals(p, p);
+console.log(same(new Point(1)));
+`,
+        "point.ts": POINT,
+      };
+      const settings = {
+        options: { noUnusedLocals: true },
+        pkg: { typesugar: { checker } },
+      };
+      const { output } = await make(`implicit-${checker}`, files, settings).cli("check");
+      expect(output).not.toContain("eqPoint");
+      expect(output).toMatch(/TS6133: 'unread'/);
+    },
+    CLI_TIMEOUT
+  );
+
+  it.each(checkers)(
+    "nor are instances that the file declares, but one that nothing uses is, with $name",
+    async ({ make, checker }) => {
+      const files = {
+        "main.ts": `${GUARD}${NUM}import { summon, type Eq } from "typesugar";
+/** @impl */ const spare: Num<Date> = {} as Num<Date>;
 const plain = 1;
-console.log(-a);
+console.log(-a, -b);
+class C { #n = 1; get n() { return this.#n; } }
+/** @impl */ const eqC: Eq<C> = { equals: (x, y) => x.n === y.n, notEquals: (x, y) => x.n !== y.n },
+  beside = 2;
+/** @derive(Eq) */ export interface Hold { c: C }
+class Box<A> { #n = 1; constructor(readonly of: A) {} get n() { return this.#n; } }
+/** @impl */ function eqBox<A>(E: Eq<A>): Eq<Box<A>> {
+  return { equals: (x, y) => E.equals(x.of, y.of), notEquals: (x, y) => E.notEquals(x.of, y.of) };
+}
+console.log(summon<Eq<Box<number>>>().equals(new Box(1), new Box(1)));
+{
+  const num = 1;
+}
 `,
       };
-      const settings = { options: { noUnusedLocals: true } };
-      const { output } = await project("declared", files, settings).cli("check");
-      expect(output).not.toMatch(/'num'/);
-      expect(output).toMatch(/TS6133: 'spare'/);
-      expect(output).toMatch(/TS6133: 'plain'/);
+      const settings = {
+        options: { noUnusedLocals: true },
+        pkg: { typesugar: { checker } },
+      };
+      const { output } = await make(`declared-${checker}`, files, settings).cli("check");
+      const unused = [...output.matchAll(/\((\d+),\d+\): error TS6\d+: '?(\w+)/g)];
+      const lines = files["main.ts"].split("\n");
+      expect(unused.map(([, line, name]) => `${name}: ${lines[Number(line) - 1].trim()}`)).toEqual([
+        "spare: /** @impl */ const spare: Num<Date> = {} as Num<Date>;",
+        "plain: const plain = 1;",
+        "beside: beside = 2;",
+        "num: const num = 1;",
+      ]);
+    },
+    CLI_TIMEOUT
+  );
+
+  it(
+    "in watch, one that stops being used is",
+    async () => {
+      const files = { "main.ts": USES, "point.ts": POINT };
+      const settings = { options: { noUnusedLocals: true }, pkg: UNGUARDED };
+      const dir = project("watched", files, settings);
+      const watch = dir.watch();
+      try {
+        await watch.finds(["main.ts(4,1) TS6133"]);
+        dir.write("main.ts", USES.replace("p === q", "p.x === q.x"));
+        await watch.finds(["main.ts(3,10) TS6133", "main.ts(4,1) TS6133"]);
+      } finally {
+        watch.stop();
+      }
     },
     CLI_TIMEOUT
   );
