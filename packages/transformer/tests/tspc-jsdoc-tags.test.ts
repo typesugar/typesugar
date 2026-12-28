@@ -82,8 +82,8 @@ describe.skipIf(!hasBuild || !fs.existsSync(tspc))(
     // One of our own: each process of the suite that patches TypeScript writes to it.
     const env = { ...process.env, TSP_CACHE_DIR: tempFolder("ts-patch") };
 
-    function project(name: string, options: object) {
-      const made = makeProject(name, TEXTS, { options });
+    function project(name: string, options: object, texts: Record<string, string> = TEXTS) {
+      const made = makeProject(name, texts, { options });
       made.write("read.mjs", READ);
       const config = { type: "module", typesugar: { requiredGuard: "off" } };
       made.write("package.json", JSON.stringify(config));
@@ -94,7 +94,7 @@ describe.skipIf(!hasBuild || !fs.existsSync(tspc))(
           )
         );
       const results = async () => JSON.parse(await node("read.mjs"));
-      return { ...made, results, compile: (...args: string[]) => node(tspc, ...args) };
+      return { ...made, node, results, compile: (...args: string[]) => node(tspc, ...args) };
     }
 
     /** `next()` is what the watch prints until it waits for a change. */
@@ -145,6 +145,38 @@ describe.skipIf(!hasBuild || !fs.existsSync(tspc))(
       } finally {
         watch.stop();
       }
+    });
+
+    it.each([
+      [
+        "an `@extension` function",
+        `import "typesugar";
+declare global { interface Number { twice(): number } }
+/** @extension */
+function twice(n: number) { return n * 2; }
+export const result = ((n: number) => n.twice())(4);
+`,
+        8,
+      ],
+      [
+        "an `@impl` instance",
+        `import "typesugar";
+/** @typeclass */
+interface Tag<A> { tag(a: A): string }
+type Entries = Record<string, () => string>;
+/** @impl Tag<Entries> */
+const tagEntries: Tag<Entries> = { tag: () => "instance" };
+const read = (entries: Entries) => [entries.tag(), entries.load()];
+export const result = read({ tag: () => "entry", load: () => "entry" });
+`,
+        ["instance", "entry"],
+      ],
+    ])("are read of %s in the file that uses it", async (name, text, expected) => {
+      const own = { "own.ts": text };
+      const { compile, node } = project(name.replace(/\W+/g, "-"), { plugins }, own);
+      expect(await compile("-p", ".")).toBe("");
+      const read = `import("./out/own.js").then((m) => console.log(JSON.stringify(m.result)))`;
+      expect(JSON.parse(await node("--input-type=module", "-e", read))).toEqual(expected);
     });
 
     it("are an error in a watch that read the files before it had the plugin", async () => {
