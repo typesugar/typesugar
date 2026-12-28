@@ -68,7 +68,8 @@ describe("summon<Functor<F>>() for a bare type constructor (C#6)", () => {
       HKT_PRELUDE + `console.log(summon<Functor<Array>>().map([1, 2, 3], (x) => x * 2));\n`
     );
     expect(r.errors.join("\n")).toContain("TS9001");
-    expect(r.errors.join("\n")).toContain("Functor<Array>");
+    expect(r.errors.join("\n")).toContain("No instance found for `Functor<Array>`");
+    expect(r.errors.join("\n")).toContain("Declare one: /** @impl Functor<Array> */ const functor");
     expect(r.code).not.toContain("optionFunctor.map([1, 2, 3]");
   });
 
@@ -98,7 +99,7 @@ function print<A>(value: A, S: Show<A> = summon<Show<A>>()): void {
 `);
     const msg = r.errors.join("\n");
     expect(msg).toContain("TS9001");
-    expect(msg).toContain("type parameter");
+    expect(msg).toContain("`A` can be any type here, so only the caller can have the instance");
     expect(msg).toContain("= implicit()");
   });
 });

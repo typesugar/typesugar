@@ -36,7 +36,7 @@ import {
   mayHaveMethod,
   type CalledExtension,
 } from "./extension-imports.js";
-import type { InstanceType } from "./generic-instance.js";
+import { type InstanceType, soughtText } from "./generic-instance.js";
 import {
   fitsBetter,
   fittingFor,
@@ -58,7 +58,6 @@ import {
   listed,
   oldPackageOf,
   placeOf,
-  soughtText,
 } from "./instance-messages.js";
 import {
   brandMatchesForType,

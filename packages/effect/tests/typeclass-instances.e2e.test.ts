@@ -214,9 +214,10 @@ describe("fp's typeclasses", () => {
   it("summon finds Effect's Option and Chunk", () => {
     const m = run(`
 import { summon } from "@typesugar/typeclass";
-import type { Foldable, Functor, Monad } from "@typesugar/fp";
+import type { Foldable, Functor, Monad, MonadError } from "@typesugar/fp";
 import { type ChunkF, type EffectOptionF, effectOptionMonad } from "@typesugar/effect";
 export const monad = summon<Monad<EffectOptionF>>();
+export const monadError = summon<MonadError<EffectOptionF, undefined>>();
 export const functor = summon<Functor<ChunkF>>();
 export const foldable = summon<Foldable<ChunkF>>();
 export const same = effectOptionMonad;
@@ -224,6 +225,9 @@ export const same = effectOptionMonad;
     expect(m.monad).toBe(m.same);
     expect(m.monad.flatMap(Option.some(1), (n: number) => Option.some(n + 1))).toEqual(
       Option.some(2)
+    );
+    expect(m.monadError.handleErrorWith(Option.none(), () => Option.some(1))).toEqual(
+      Option.some(1)
     );
     expect(m.functor.map(Chunk.make(1, 2), (n: number) => n * 2)).toEqual(Chunk.make(2, 4));
     expect(m.foldable.foldRight(Chunk.make("a", "b"), "", (a: string, b: string) => b + a)).toBe(
