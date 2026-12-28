@@ -84,3 +84,56 @@ export function macroOriginOf(node: ts.Node): MacroOrigin | undefined {
   }
   return undefined;
 }
+
+/** Where what a derive made would stand in the source, had someone written it by hand. */
+export interface DerivedPlace {
+  /** Below the type, or before the `}` of a class in a function, which gets static members. */
+  readonly at: number;
+  /** The name of the type. An `export { Point as default }` has none. */
+  readonly name?: ts.TextSpan;
+  /** The words of the source that it stands for: the `export default` of the type. */
+  readonly without?: readonly ts.TextSpan[];
+}
+
+const derived = new WeakMap<ts.Node, DerivedPlace>();
+
+/** Note that the derives on `declaration` made `nodes`: statements, or members of the class. */
+export function markDerived(nodes: readonly ts.Node[], declaration: ts.DeclarationStatement): void {
+  // One that a macro made isn't in the source.
+  if (isSyntheticNode(declaration) || !declaration.parent) return;
+  const { name = declaration, end } = declaration;
+  const start = name.getStart();
+  for (const node of nodes) {
+    const at = ts.isClassElement(node) ? end - 1 : end;
+    derived.set(node, { at, name: { start, length: name.end - start } });
+  }
+}
+
+/**
+ * Note that `statement`, `export { Point as default }`, stands for the `export default` of
+ * `declarations`, which are all of `Point`.
+ */
+export function markSeparateDefault(
+  statement: ts.ExportDeclaration,
+  declarations: readonly ts.Statement[]
+): void {
+  const written = declarations.flatMap((d) => ts.getParseTreeNode(d, ts.isStatement) ?? []);
+  if (written.length === 0) return;
+  const { ExportKeyword, DefaultKeyword } = ts.SyntaxKind;
+  const words = written
+    .flatMap((d) => (ts.canHaveModifiers(d) ? (d.modifiers ?? []) : []))
+    .filter(({ kind }) => kind === ExportKeyword || kind === DefaultKeyword);
+  derived.set(statement, {
+    at: written[written.length - 1].end,
+    without: words.map((word) => ({ start: word.getStart(), length: word.end - word.getStart() })),
+  });
+}
+
+/** The place of a node that a derive made, or of an update of one. */
+export function derivedPlaceOf(node: ts.Node): DerivedPlace | undefined {
+  for (let n: ts.Node | undefined = node; n; n = (n as { original?: ts.Node }).original) {
+    const place = derived.get(n);
+    if (place) return place;
+  }
+  return undefined;
+}

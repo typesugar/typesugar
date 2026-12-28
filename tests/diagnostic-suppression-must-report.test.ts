@@ -182,6 +182,40 @@ export const bad = 1 + p;
     expect(kept.map(lineOf)).toEqual(["export const bad = 1 + p;"]);
   });
 
+  it("reports a comparison without overlap that isn't rewritten", () => {
+    const { raw, kept } = runRule(
+      createOperatorOverloadRule(),
+      {
+        "/test.ts": `
+/** @typeclass */
+interface Same<A> {
+  /** @op === */ same(a: A, b: A): boolean;
+}
+type Card = { kind: "card" };
+type Cash = { kind: "cash" };
+/** @impl Same<Card | Cash> */
+const samePayment: Same<Card | Cash> = { same: (a, b) => a.kind === b.kind };
+/** @derive(Same) */
+interface User { id: number }
+declare const user: User;
+const card: Card | Cash = { kind: "card" };
+const cash: Card | Cash = { kind: "cash" };
+export const rewritten = card === cash;
+export const otherType = card === 1;
+export const otherOfDerived = user === "one";
+export const primitive = "a".length === "a";
+`,
+      },
+      2367
+    );
+    expect(raw.length).toBe(4);
+    expect(kept.map(lineOf)).toEqual([
+      "export const otherType = card === 1;",
+      'export const otherOfDerived = user === "one";',
+      'export const primitive = "a".length === "a";',
+    ]);
+  });
+
   it("suppresses nothing when the caller does not pass the program", () => {
     clearDiagnosticSuppressionRules();
     registerDiagnosticSuppressionRule(createOperatorOverloadRule());

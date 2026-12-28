@@ -27,6 +27,7 @@ import {
   resolveModuleInProgram,
   sameTypeclassRef,
   startWithAttachedComments,
+  namesDeclaredBy,
   topLevelNames,
   usesOfImport,
   type DiagnosticFix,
@@ -430,8 +431,7 @@ export function declareInstanceFix(
   while (at < statements.length && isPreamble(statements[at])) at++;
   statements.forEach((stmt, i) => {
     if (ts.isImportDeclaration(stmt)) return;
-    const names = topLevelNames({ statements: [stmt] } as unknown as ts.SourceFile);
-    if (refersTo(expression, names)) at = Math.max(at, i + 1);
+    if (refersTo(expression, new Set(namesDeclaredBy(stmt)))) at = Math.max(at, i + 1);
   });
   // Used while the module loads, above what the instance is made from.
   if (used < at && !isInert(ctx, statements[used])) return undefined;

@@ -1,6 +1,14 @@
 import { describe, it, expect } from "vitest";
-import { eqNumber, eqString, hashNumber, hashString, ordNumber } from "@typesugar/std";
 import {
+  eqNumber,
+  eqString,
+  hashNumber,
+  hashString,
+  monoidNumber,
+  ordNumber,
+} from "@typesugar/std";
+import {
+  generic,
   addEdge,
   addNode,
   adjacencyList,
@@ -12,13 +20,10 @@ import {
   detectCycles,
   dfs,
   dijkstra,
-  dijkstraWithG,
   hasCycles,
-  hasCyclesG,
   hasPath,
   inDegree,
   neighbors,
-  numberMonoid,
   outDegree,
   parseStateMachine,
   removeEdge,
@@ -28,33 +33,32 @@ import {
   toGraph,
   toMermaid,
   topoSort,
-  topoSortG,
   transitiveClosure,
   verify,
   weightedGraphLike,
   type Graph,
   type GraphEdge,
   type GraphLike,
-} from "../index.js";
+} from "./on-graph.js";
 
 /** Adjacency map keyed by source: a sink has no entry, so `nodes()` omits it. */
 const adjGraphLike: GraphLike<Map<number, number[]>, number, [number, number]> = {
   nodes: (g) => g.keys(),
   edges: (g) => [...g].flatMap(([s, ts]) => ts.map((t): [number, number] => [s, t])),
-  successors: (g, n) => g.get(n) ?? [],
-  edgeSource: (e) => e[0],
-  edgeTarget: (e) => e[1],
+  successors: (g) => (n) => g.get(n) ?? [],
+  edgeSource: (_g, e) => e[0],
+  edgeTarget: (_g, e) => e[1],
   isDirected: () => true,
 };
 
 describe("nodes that only an edge names", () => {
-  it("topoSortG and hasCyclesG treat a missing sink as a node", () => {
+  it("topoSort and hasCycles treat a missing sink as a node", () => {
     const g = new Map([[1, [2, 3]]]);
-    expect(topoSortG(g, adjGraphLike, eqNumber, hashNumber)).toEqual({
+    expect(generic.topoSort(g, adjGraphLike, eqNumber, hashNumber)).toEqual({
       ok: true,
       order: [1, 2, 3],
     });
-    expect(hasCyclesG(g, adjGraphLike, eqNumber, hashNumber)).toBe(false);
+    expect(generic.hasCycles(g, adjGraphLike, eqNumber, hashNumber)).toBe(false);
   });
 
   it("a cycle among them is found", () => {
@@ -133,17 +137,17 @@ describe("cost: edges are read a fixed number of times, not once per node", () =
   });
 });
 
-it("dijkstraWithG accepts nodes that share a hash", () => {
+it("dijkstra accepts nodes that share a hash", () => {
   const g = addEdge(addEdge(createDigraph([], []), "a", "b", undefined, 2), "b", "c", undefined, 3);
   const sameHash = { hash: () => 0 };
-  const found = dijkstraWithG(
+  const found = generic.dijkstra(
     g,
     "a",
     "c",
-    weightedGraphLike,
+    weightedGraphLike(),
     eqString,
     sameHash,
-    numberMonoid,
+    monoidNumber,
     ordNumber
   );
   expect(found).toEqual({ path: ["a", "b", "c"], weight: 5 });

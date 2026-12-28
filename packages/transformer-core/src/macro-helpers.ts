@@ -52,6 +52,7 @@ import {
   TS9104,
   isJSDocTagAtLineStart,
   jsDocTagPosition,
+  textBesideTag,
   tagsOfEarlierComments,
   deriveTagNames,
   jsDocTagSpelledNames,
@@ -242,15 +243,13 @@ function ignoredTags(node: ts.Node): { tag: ts.JSDocTag; message: string }[] {
     ts.isClassDeclaration(node) ||
     ts.isTypeAliasDeclaration(node);
   const hasList = (tag: ts.JSDocTag): boolean => file.text[tag.tagName.end] === "(";
-  const textBeside = (tag: ts.JSDocTag): string =>
-    /^[^\r\n]*?(?=\s*(?:\*+\/|[\r\n]|$))/.exec(file.text.slice(tag.tagName.end))![0].trim();
   // As a decorator is written: `pure`, `cfgAttr("debug")`, `impl Eq<Point>`.
   const written = (tag: ts.JSDocTag): string => {
     const name = tag.tagName.text;
     if (hasList(tag)) {
       return file.text.slice(tag.tagName.pos, readJSDocTagArguments(tag).end ?? tag.end).trim();
     }
-    return TAGS_WITH_TEXT.has(name) ? `${name} ${textBeside(tag)}` : name;
+    return TAGS_WITH_TEXT.has(name) ? `${name} ${textBesideTag(tag)}` : name;
   };
 
   // What runs on the node: a tag that repeats it misses nothing.
@@ -301,7 +300,7 @@ function ignoredTags(node: ts.Node): { tag: ts.JSDocTag; message: string }[] {
       macro.checkMember !== undefined ||
       (macro.expandsTaggedMembers === true && ts.isClassElement(node));
     // `@effect of the change`, `@pure helpers only below`: that is prose.
-    return runsHere && (hasList(tag) || TAGS_WITH_TEXT.has(name) || textBeside(tag) === "");
+    return runsHere && (hasList(tag) || TAGS_WITH_TEXT.has(name) || textBesideTag(tag) === "");
   };
   // `@cfgAttr("see @effect(io)")`: only text, in the list of the tag before it.
   const isInList = (tag: ts.JSDocTag): boolean =>

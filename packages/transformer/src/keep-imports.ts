@@ -32,27 +32,15 @@
  */
 
 import * as ts from "typescript";
-import { generatedValueNames, isDerivedValueSymbol } from "@typesugar/macros";
-
-interface EmitResolverLike {
-  isReferencedAliasDeclaration(node: ts.Node, checkChildren?: boolean): boolean;
-  isValueAliasDeclaration(node: ts.Node): boolean;
-  getJsxFactoryEntity?(location: ts.Node): ts.EntityName | undefined;
-  getJsxFragmentFactoryEntity?(location: ts.Node): ts.EntityName | undefined;
-}
-
-/** The emit resolver of a `program.emit()` transformation context, if this is one. */
-function emitResolverOf(context: ts.TransformationContext): EmitResolverLike | undefined {
-  const get = (context as unknown as { getEmitResolver?: () => EmitResolverLike }).getEmitResolver;
-  if (typeof get !== "function") return undefined;
-  try {
-    const resolver = get.call(context);
-    return typeof resolver?.isReferencedAliasDeclaration === "function" ? resolver : undefined;
-  } catch {
-    // `ts.transform()` contexts have no resolver (and no elision to undo).
-    return undefined;
-  }
-}
+import {
+  hasExportModifier,
+  isInstantiatedModule,
+  namespaceStatements,
+  preservesConstEnums,
+  symbolReadBy,
+} from "@typesugar/core";
+import { isDerivedValueExport, isDerivedValueName, isDerivedValueSymbol } from "@typesugar/macros";
+import { emitResolverOf, type EmitResolver } from "@typesugar/transformer-core";
 
 /**
  * Import-bound names the expanded code references as values: identifiers the
@@ -61,30 +49,58 @@ function emitResolverOf(context: ts.TransformationContext): EmitResolverLike | u
  * constructor `Point(1, 2)` a `@derive(Destructure)` declares: the checker
  * saw only the interface, so it counted no value reference). Outside type
  * positions, and never a property name or a declaration's own name. A user
- * identifier counts only when it does not resolve to some other declaration
- * (a local that shadows the import).
+ * identifier counts only when it resolves to no declaration (a local that
+ * shadows the import does). `also` are names already known to be needed.
  */
 function expandedValueReferences(
-  sourceFile: ts.SourceFile,
+  statements: readonly ts.Statement[],
   importNames: ReadonlySet<string>,
-  checker: ts.TypeChecker | undefined
+  checker: ts.TypeChecker | undefined,
+  also: Iterable<string> = []
 ): Set<string> {
-  const names = new Set<string>();
+  const names = new Set<string>(also);
+  const aliases: ts.ImportEqualsDeclaration[] = [];
   const visit = (node: ts.Node, parent: ts.Node | undefined): void => {
     if (isTypePosition(node)) return;
-    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) return;
+    if (ts.isImportDeclaration(node)) return;
+    if (ts.isImportEqualsDeclaration(node)) {
+      aliases.push(node);
+      return;
+    }
+    // TypeScript decides whether the source's `export { P }` is of a value or a type. It leaves
+    // out no export that a macro wrote.
+    const exported = exportedLocals(node);
+    if (exported) {
+      const isMade = ts.getParseTreeNode(node) !== node;
+      if (isMade) for (const name of exported) if (importNames.has(name)) names.add(name);
+      return;
+    }
     if (ts.isIdentifier(node)) {
       if (!importNames.has(node.text) || names.has(node.text)) return;
       if (parent && isNameNotReference(node, parent)) return;
-      if (ts.getParseTreeNode(node) !== node || resolvesToImport(node, checker)) {
+      if (ts.getParseTreeNode(node) !== node || readsUnknownValue(node, checker)) {
         names.add(node.text);
       }
       return;
     }
     ts.forEachChild(node, (child) => visit(child, node));
   };
-  for (const stmt of sourceFile.statements) visit(stmt, sourceFile);
+  for (const stmt of statements) visit(stmt, undefined);
+  // `import Item = Shop.Item` needs `Shop` if `Item` is needed.
+  for (const { name, moduleReference: from } of aliases.reverse()) {
+    if (!names.has(name.text) || ts.isExternalModuleReference(from)) continue;
+    const { text: first } = firstName(from);
+    if (importNames.has(first)) names.add(first);
+  }
   return names;
+}
+
+/** The names of the file that `export { a, b as c }` exports, for one of those. */
+function exportedLocals(node: ts.Node): string[] | undefined {
+  if (!ts.isExportDeclaration(node)) return undefined;
+  const { exportClause: clause, moduleSpecifier } = node;
+  if (moduleSpecifier || node.isTypeOnly || !clause || !ts.isNamedExports(clause)) return [];
+  return clause.elements.filter((e) => !e.isTypeOnly).map((e) => (e.propertyName ?? e.name).text);
 }
 
 /**
@@ -99,24 +115,49 @@ export function isTypePosition(node: ts.Node): boolean {
 }
 
 /**
- * Does the user's identifier refer to the file's import of that name (or to
- * nothing the checker knows)? No symbol has to count: a user call of a
- * derived constructor (`Point(1, 2)` where the import is the interface) has
- * none, because the checker never saw the generated value. Names that are
- * never references are excluded before this, by `isNameNotReference`.
+ * Does the user's identifier, or what is read from an import with it, have a
+ * value that the checker doesn't know? A user call of a derived constructor
+ * (`Point(1, 2)` where the import is the interface) has no symbol, because the
+ * checker never saw the generated value. Where every name has one, TypeScript
+ * decided itself: it keeps the import, or needs none (`Shop.Kind.A` of a `const
+ * enum`, which it writes in place; `Shop.Item.Eq` beside it needs the import).
+ * Names that are never references are excluded before this, by
+ * `isNameNotReference`.
  */
-function resolvesToImport(id: ts.Identifier, checker: ts.TypeChecker | undefined): boolean {
+function readsUnknownValue(id: ts.Identifier, checker: ts.TypeChecker | undefined): boolean {
   if (!checker) return false;
-  let symbol: ts.Symbol | undefined;
   try {
-    symbol = checker.getSymbolAtLocation(id);
+    const symbol = symbolReadBy(checker, id);
+    if (!symbol) return true;
+    // A local that has the name of the import.
+    if (!(symbol.flags & ts.SymbolFlags.Alias)) return false;
+    // `import Item = Shop.Item`, which is a variable now: TypeScript writes no such alias.
+    if (ts.isQualifiedName(id.parent) || ts.isImportEqualsDeclaration(id.parent)) return true;
+    let read: ts.Expression = id;
+    while (ts.isPropertyAccessExpression(read.parent) && read.parent.expression === read) {
+      read = read.parent;
+      if (!checker.getSymbolAtLocation(read)) return true;
+    }
+    // `Object.keys(Shop)`, where TypeScript sees only a `const enum` in `Shop`.
+    if (read !== id) return isDerivedValueName(checker, read);
+    return isDerivedValueSymbol(checker, symbol) || isAliasOfUnknown(checker, symbol);
   } catch {
     return false;
   }
-  if (!symbol) return true;
-  return (symbol.declarations ?? []).some(
-    (d) => ts.isImportSpecifier(d) || ts.isImportClause(d) || ts.isNamespaceImport(d)
-  );
+}
+
+/** `import Circle = Shop.Circle`, a constructor that a derive makes: TypeScript keeps it, not `Shop`. */
+function isAliasOfUnknown(checker: ts.TypeChecker, alias: ts.Symbol): boolean {
+  const made = alias.declarations?.find(ts.isImportEqualsDeclaration);
+  if (!made || ts.isExternalModuleReference(made.moduleReference)) return false;
+  if (checker.getAliasedSymbol(alias).declarations) return false;
+  return checker.getSymbolAtLocation(firstName(made.moduleReference)) !== undefined;
+}
+
+/** The `Shop` of `Shop.Item.Eq`. */
+function firstName(name: ts.EntityName): ts.Identifier {
+  while (ts.isQualifiedName(name)) name = name.left;
+  return name;
 }
 
 export function isNameNotReference(id: ts.Identifier, parent: ts.Node): boolean {
@@ -212,7 +253,7 @@ function remainingValueReferences(
 function jsxFactoryRoots(
   sourceFile: ts.SourceFile,
   written: ts.SourceFile,
-  resolver: EmitResolverLike,
+  resolver: EmitResolver,
   options: ts.CompilerOptions
 ): string[] {
   const hasJsx = (node: ts.Node): boolean =>
@@ -258,7 +299,7 @@ function jsxFactoryRoots(
 function withoutRebuiltTypeOnlySyntax(
   sourceFile: ts.SourceFile,
   factory: ts.NodeFactory,
-  resolver: EmitResolverLike,
+  resolver: EmitResolver,
   options: ts.CompilerOptions
 ): ts.SourceFile {
   const rebuilt = sourceFile.statements.filter(
@@ -335,16 +376,64 @@ function withoutRebuiltTypeOnlySyntax(
 
 /** The names a file's non-type-only import declarations bind. */
 function valueImportNames(sourceFile: ts.SourceFile): Set<string> {
-  const importNames = new Set<string>();
+  return new Set([...valueImports(sourceFile)].map(([name]) => name));
+}
+
+/** Each of them with the node that TypeScript's emit resolver knows it by. */
+function* valueImports(sourceFile: ts.SourceFile): Generator<[string, ts.Node]> {
   for (const stmt of sourceFile.statements) {
+    if (ts.isImportEqualsDeclaration(stmt) && !stmt.isTypeOnly) yield [stmt.name.text, stmt];
     const clause = ts.isImportDeclaration(stmt) ? stmt.importClause : undefined;
     if (!clause || clause.isTypeOnly) continue;
-    if (clause.name) importNames.add(clause.name.text);
+    if (clause.name) yield [clause.name.text, clause];
     const bindings = clause.namedBindings;
-    if (bindings && ts.isNamespaceImport(bindings)) importNames.add(bindings.name.text);
-    else if (bindings) for (const el of bindings.elements) importNames.add(el.name.text);
+    if (bindings && ts.isNamespaceImport(bindings)) yield [bindings.name.text, bindings];
+    else if (bindings) for (const el of bindings.elements) yield [el.name.text, el];
   }
-  return importNames;
+}
+
+/**
+ * What {@link macroReferencedImports} found: the names of the file's imports, and
+ * an alias in a namespace by its identifier (another can have one of that name).
+ */
+export type ReferencedImports = ReadonlySet<string | ts.Identifier>;
+
+/** The aliases of a namespace that its code, or an alias that is used or exported, uses as values. */
+function usedAliasNames(
+  statements: readonly ts.Statement[],
+  checker: ts.TypeChecker | undefined
+): Set<string> {
+  const names = statements.filter(ts.isImportEqualsDeclaration).map(({ name }) => name.text);
+  if (names.length === 0) return new Set();
+  const exported = exportedAliases(statements, checker);
+  return expandedValueReferences(statements, new Set(names), checker, exported);
+}
+
+/** `export import Item = Shop.Item`, whose companion a derive makes. */
+function exportedAliases(
+  statements: readonly ts.Statement[],
+  checker: ts.TypeChecker | undefined
+): string[] {
+  if (!checker) return [];
+  return statements
+    .filter(ts.isImportEqualsDeclaration)
+    .filter((alias) => hasExportModifier(alias) && isDerivedAlias(alias, checker))
+    .map(({ name }) => name.text);
+}
+
+/** The names of the aliases in namespaces that the code beside them uses as values. */
+function* usedAliases(
+  statements: readonly ts.Statement[],
+  checker: ts.TypeChecker | undefined
+): Generator<ts.Identifier> {
+  for (const s of statements) {
+    if (!ts.isModuleDeclaration(s)) continue;
+    const inside = namespaceStatements(s);
+    const aliases = inside.filter(ts.isImportEqualsDeclaration).map(({ name }) => name);
+    const used = usedAliasNames(inside, checker);
+    yield* aliases.filter(({ text }) => used.has(text));
+    yield* usedAliases(inside, checker);
+  }
 }
 
 /**
@@ -358,11 +447,96 @@ function valueImportNames(sourceFile: ts.SourceFile): Set<string> {
 export function macroReferencedImports(
   transformed: ts.SourceFile,
   checker: ts.TypeChecker | undefined
-): Set<string> {
+): ReferencedImports {
   const importNames = valueImportNames(transformed);
-  return importNames.size === 0
-    ? importNames
-    : expandedValueReferences(transformed, importNames, checker);
+  return new Set<string | ts.Identifier>([
+    ...(importNames.size === 0
+      ? importNames
+      : expandedValueReferences(transformed.statements, importNames, checker)),
+    ...usedAliases(transformed.statements, checker),
+  ]);
+}
+
+/**
+ * `namespace Shop { export interface Item { … } }`, whose `Item` a derive gave a
+ * companion. TypeScript emits no namespace that holds only types in the source,
+ * so one that got a value is made anew, which it does emit. The same for an
+ * alias in a namespace, `import Item = Shop.Item`.
+ */
+function withDerivedNamespaces(
+  sourceFile: ts.SourceFile,
+  { factory, getCompilerOptions }: ts.TransformationContext,
+  checker: ts.TypeChecker | undefined
+): ts.SourceFile {
+  const keepsConstEnums = preservesConstEnums(getCompilerOptions());
+  const visit = <S extends ts.Node>(stmt: S): S | ts.ModuleDeclaration => {
+    if (!ts.isModuleDeclaration(stmt)) return stmt;
+    const written = ts.getParseTreeNode(stmt, ts.isModuleDeclaration);
+    const { modifiers, name } = stmt;
+    // Made by a macro.
+    if (!written) return stmt;
+    const body = visitBody(stmt.body);
+    const isKept =
+      isInstantiatedModule(written, keepsConstEnums) || (body === stmt.body && !gotValue(body));
+    if (isKept) return factory.updateModuleDeclaration(stmt, modifiers, name, body);
+    const { Namespace, NestedNamespace } = ts.NodeFlags;
+    const flags = stmt.flags & (Namespace | NestedNamespace);
+    // Its own range, not one for its comments: TypeScript would write them twice.
+    return ts.setTextRange(factory.createModuleDeclaration(modifiers, name, body, flags), stmt);
+  };
+  const visitBody = (body: ts.ModuleDeclaration["body"]): ts.ModuleDeclaration["body"] => {
+    if (body && ts.isModuleBlock(body)) {
+      const { statements } = body;
+      // The namespaces in it first: an alias that is a variable there reads those here.
+      const inside = statements.map((s) => visit(s));
+      const used = usedAliasNames(inside, checker);
+      const made = inside.map((s) =>
+        ts.isImportEqualsDeclaration(s) && used.has(s.name.text) ? aliasVariable(s, factory) : s
+      );
+      return made.every((s, i) => s === statements[i])
+        ? body
+        : factory.updateModuleBlock(body, made);
+    }
+    return body && ts.isModuleDeclaration(body) ? (visit(body) as ts.NamespaceDeclaration) : body;
+  };
+  const statements = ts.visitNodes(sourceFile.statements, visit, ts.isStatement);
+  return factory.updateSourceFile(sourceFile, statements);
+}
+
+/** `import Item = Shop.Item`, whose companion a derive makes. */
+function isDerivedAlias(alias: ts.ImportEqualsDeclaration, checker: ts.TypeChecker): boolean {
+  if (ts.isExternalModuleReference(alias.moduleReference)) return false;
+  const symbol = checker.getSymbolAtLocation(alias.name);
+  return !!symbol && (isDerivedValueSymbol(checker, symbol) || isAliasOfUnknown(checker, symbol));
+}
+
+/** `var Item = Shop.Item;`, as TypeScript writes the alias: it does so only for one that it keeps. */
+function aliasVariable(alias: ts.ImportEqualsDeclaration, factory: ts.NodeFactory): ts.Statement {
+  const asExpression = (name: ts.EntityName): ts.Expression =>
+    ts.isIdentifier(name)
+      ? name
+      : factory.createPropertyAccessExpression(asExpression(name.left), name.right);
+  const value = asExpression(alias.moduleReference as ts.EntityName);
+  const made = factory.createVariableStatement(alias.modifiers, [
+    factory.createVariableDeclaration(alias.name, undefined, undefined, value),
+  ]);
+  return ts.setCommentRange(ts.setSourceMapRange(made, alias), alias);
+}
+
+/** Such a namespace can have the name of a value beside it. */
+export function holdsOnlyTypes(namespace: ts.ModuleDeclaration): boolean {
+  // Asked of the source's node, as the emit does: it sets the parents in a rebuilt one.
+  const node = ts.getParseTreeNode(namespace, ts.isModuleDeclaration);
+  return node !== undefined && !isInstantiatedModule(node, true);
+}
+
+/** Does `body` have a statement that a macro made and that is emitted? */
+function gotValue(body: ts.ModuleDeclaration["body"]): boolean {
+  if (!body) return false;
+  if (!ts.isModuleBlock(body)) return !ts.getParseTreeNode(body);
+  return body.statements.some(
+    (s) => !ts.getParseTreeNode(s) && !ts.isInterfaceDeclaration(s) && !ts.isTypeAliasDeclaration(s)
+  );
 }
 
 export function keepMacroReferencedImports(
@@ -377,29 +551,35 @@ export function keepMacroReferencedImports(
       resolver,
       context.getCompilerOptions()
     );
-    // Nothing is elided under verbatimModuleSyntax. A file the macros left
-    // unchanged is still looked at: `Point(1, 2)` calls a constructor its
-    // import's module declares only once expanded.
-    if (context.getCompilerOptions().verbatimModuleSyntax) return sourceFile;
+    const checker = program?.getTypeChecker();
+    sourceFile = withDerivedNamespaces(sourceFile, context, checker);
     // The file as written, when the macros changed it: only then can a
     // reference the source has be gone from the expansion.
     const written = ts.getParseTreeNode(sourceFile);
     const original =
       written !== sourceFile && written && ts.isSourceFile(written) ? written : undefined;
 
+    // A file the macros left unchanged is still looked at: `Point(1, 2)` calls a constructor its
+    // import's module declares only once expanded.
+    // Nothing is elided under verbatimModuleSyntax.
+    if (context.getCompilerOptions().verbatimModuleSyntax) return sourceFile;
+    const reExports =
+      checker && keepDerivedReExports(sourceFile.statements, context.factory, resolver, checker);
+    if (reExports) sourceFile = context.factory.updateSourceFile(sourceFile, reExports);
     const importNames = valueImportNames(sourceFile);
-    const checker = program?.getTypeChecker();
-    const reExports = checker
-      ? keepDerivedReExports(sourceFile.statements, context.factory, resolver, checker)
-      : undefined;
-    if (reExports) sourceFile = context.factory.updateSourceFile(sourceFile, reExports.statements);
     if (importNames.size === 0) return sourceFile;
-    const generated = expandedValueReferences(sourceFile, importNames, checker);
-    // `import { Vec } from "./vec"; export { Vec };`: the kept export clause
-    // needs its import too.
-    for (const name of reExports?.localNames ?? []) {
-      if (importNames.has(name)) generated.add(name);
-    }
+    const kept = (node: ts.Node): boolean => resolver.isReferencedAliasDeclaration(node);
+    // Only a name that TypeScript leaves out is looked for: each use asks the checker.
+    const imports = [...valueImports(sourceFile)];
+    const leftOut = new Set(imports.filter(([, node]) => !kept(node)).map(([name]) => name));
+    const keptAliases = sourceFile.statements.filter(ts.isImportEqualsDeclaration).filter(kept);
+    const generated =
+      leftOut.size === 0
+        ? leftOut
+        : expandedValueReferences(sourceFile.statements, leftOut, checker, [
+            ...exportedAliases(sourceFile.statements, checker),
+            ...keptAliases.map(({ name }) => name.text),
+          ]);
     // The bindings the expansion no longer references. A binding TypeScript
     // keeps that the source references by name and the expansion doesn't, at
     // all, is dropped, as TypeScript drops one the source uses only as a
@@ -424,7 +604,6 @@ export function keepMacroReferencedImports(
     }
     if (generated.size === 0 && !gone) return sourceFile;
 
-    const kept = (node: ts.Node): boolean => resolver.isReferencedAliasDeclaration(node);
     const factory = context.factory;
     let changed = false;
     const statements: ts.Statement[] = [];
@@ -437,10 +616,17 @@ export function keepMacroReferencedImports(
 
     /** `stmt` as emitted: itself (TypeScript decides), rebuilt, or undefined (no binding left). */
     function rebuildImport(stmt: ts.Statement): ts.Statement | undefined {
-      if (!ts.isImportDeclaration(stmt)) return stmt;
       // Only declarations TypeScript will still elide: its own, unchanged ones.
       // A side-effect import (no clause) is never touched.
       if (ts.getParseTreeNode(stmt) !== stmt) return stmt;
+      if (ts.isImportEqualsDeclaration(stmt)) {
+        const { modifiers, name, moduleReference: from } = stmt;
+        if (stmt.isTypeOnly || !generated.has(name.text) || kept(stmt)) return stmt;
+        if (!ts.isExternalModuleReference(from)) return aliasVariable(stmt, factory);
+        const made = factory.createImportEqualsDeclaration(modifiers, false, name, from);
+        return ts.setCommentRange(ts.setSourceMapRange(made, stmt), stmt);
+      }
+      if (!ts.isImportDeclaration(stmt)) return stmt;
       const clause = stmt.importClause;
       if (!clause || clause.isTypeOnly) return stmt;
       const bindings = clause.namedBindings;
@@ -484,82 +670,55 @@ export function keepMacroReferencedImports(
 }
 
 /**
- * `export { Circle, Point } from "./shapes"`, `export { Vec }`: TypeScript
- * keeps a re-exported name only if it is a value in the source, and the
- * values a derive declares are not, until expansion: `@derive(Destructure)`'s
- * constructors and instances, and the companion `namespace Vec { export const
- * Eq = ... }` that makes an interface with `@derive(Eq)` a value. Keep:
- *
- * - a name the target module's derives declare (`generatedNames`: `Circle`
- *   exists nowhere in the source, so this is the derive's own list of names);
- * - a name that resolves, through any chain of re-exports and imports, to a
- *   type a derive makes a value: by identity, the symbol the checker resolves
- *   the specifier to ({@link isDerivedValueSymbol}).
- *
- * `localNames` are the local bindings a kept `export { Vec }` (no module
- * specifier) refers to, so their imports are kept too.
- */
-/**
  * A re-export's check failed, so it is emitted as TypeScript decides alone:
  * a re-export of a value only `@derive` creates may be dropped. Said once,
  * visibly (CLAUDE.md: a degraded expansion leaves a trace).
  */
-function warnReExport(stmt: ts.ExportDeclaration, what: string, e: unknown): void {
+function warnReExport(stmt: ts.ExportDeclaration, name: ts.ModuleExportName, e: unknown): void {
   console.warn(
-    `[typesugar] emit: could not check ${what} in the re-export ` +
+    `[typesugar] emit: could not check '${name.text}' in the re-export ` +
       `'${stmt.getText()}' (${stmt.getSourceFile().fileName}): ` +
       `${e instanceof Error ? e.message : String(e)}. It is emitted as TypeScript elides it, ` +
       `which may drop a value a derive creates.`
   );
 }
 
+/**
+ * `export { Circle, Point } from "./shapes"`, `export { Vec }`: TypeScript
+ * keeps a re-exported name only if it is a value in the source, and the
+ * values a derive declares are not, until expansion: `@derive(Destructure)`'s
+ * constructors, and the companion `namespace Vec { export const Eq = ... }`
+ * that makes an interface with `@derive(Eq)` a value. Keep a name that
+ * resolves, through any chain of re-exports and imports, to a type a derive
+ * makes a value: by identity, the symbol the checker resolves the specifier
+ * to ({@link isDerivedValueExport}). One that no declaration has, like
+ * `destructureShape`, TypeScript keeps itself.
+ *
+ * The statements with those kept, or undefined if there are none.
+ */
 function keepDerivedReExports(
   statements: readonly ts.Statement[],
   factory: ts.NodeFactory,
-  resolver: EmitResolverLike,
+  resolver: EmitResolver,
   checker: ts.TypeChecker
-): { statements: ts.Statement[]; localNames: Set<string> } | undefined {
+): ts.Statement[] | undefined {
   let changed = false;
-  const localNames = new Set<string>();
   const out = statements.map((stmt) => {
-    if (!ts.isExportDeclaration(stmt) || stmt.isTypeOnly) return stmt;
     if (ts.getParseTreeNode(stmt) !== stmt) return stmt;
+    if (!ts.isExportDeclaration(stmt) || stmt.isTypeOnly) return stmt;
     const clause = stmt.exportClause;
     if (!clause || !ts.isNamedExports(clause)) return stmt;
-    let generatedNames: ReadonlySet<string> = new Set();
-    if (stmt.moduleSpecifier) {
-      try {
-        const target = checker
-          .getSymbolAtLocation(stmt.moduleSpecifier)
-          ?.declarations?.find((d): d is ts.SourceFile => ts.isSourceFile(d));
-        if (target && !target.isDeclarationFile) {
-          generatedNames = generatedValueNames(checker, target, true);
-        }
-      } catch (e) {
-        warnReExport(stmt, "its module's derived values", e);
-        return stmt;
-      }
-    }
     const isDerived = (s: ts.ExportSpecifier): boolean => {
-      const name = s.propertyName ?? s.name;
-      if (ts.isIdentifier(name) && generatedNames.has(name.text)) return true;
       try {
-        const symbol = checker.getExportSpecifierLocalTargetSymbol(s);
-        return symbol !== undefined && isDerivedValueSymbol(checker, symbol);
+        return isDerivedValueExport(checker, s);
       } catch (e) {
-        warnReExport(stmt, `'${name.text}'`, e);
+        warnReExport(stmt, s.propertyName ?? s.name, e);
         return false;
       }
     };
     const kept = (s: ts.ExportSpecifier) => resolver.isValueAliasDeclaration(s);
     const rescued = clause.elements.filter((s) => !s.isTypeOnly && !kept(s) && isDerived(s));
     if (rescued.length === 0) return stmt;
-    if (!stmt.moduleSpecifier) {
-      for (const s of rescued) {
-        const local = s.propertyName ?? s.name;
-        if (ts.isIdentifier(local)) localNames.add(local.text);
-      }
-    }
     changed = true;
     return factory.updateExportDeclaration(
       stmt,
@@ -572,5 +731,5 @@ function keepDerivedReExports(
       stmt.attributes
     );
   });
-  return changed ? { statements: out, localNames } : undefined;
+  return changed ? out : undefined;
 }

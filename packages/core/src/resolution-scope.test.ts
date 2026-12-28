@@ -230,7 +230,6 @@ describe("scanImportsForScope — PEP-052 activation markers", () => {
 
     const [eq] = tracker.getActivatedOperatorSyntax(entryFile.fileName);
     expect(tracker.isOperatorSyntaxActivated(entryFile.fileName, eq)).toBe(false);
-    expect(tracker.isMethodSyntaxActivated(entryFile.fileName, eq)).toBe(false);
   });
 });
 
@@ -253,7 +252,7 @@ describe("scanImportsForScope — PEP-052 Wave 6 operator/method marker fallback
     scanImportsForScope(entryFile, tracker); // no program — checker path can't run at all
 
     expect(tracker.isOperatorSyntaxActivated(entryFile.fileName, STD_EQ)).toBe(true);
-    expect(tracker.isMethodSyntaxActivated(entryFile.fileName, STD_EQ)).toBe(true);
+    expect(activated(tracker, entryFile.fileName, "methods")).toEqual(["Eq@@typesugar/std"]);
     // Another module's `Eq` is not std's.
     expect(
       tracker.isOperatorSyntaxActivated(entryFile.fileName, { module: "other", name: "Eq" })
@@ -273,7 +272,7 @@ describe("scanImportsForScope — PEP-052 Wave 6 operator/method marker fallback
     const tracker = new ResolutionScopeTracker();
     scanImportsForScope(entryFile, tracker);
 
-    expect(tracker.isMethodSyntaxActivated(entryFile.fileName, STD_EQ)).toBe(true);
+    expect(activated(tracker, entryFile.fileName, "methods")).toEqual(["Eq@@typesugar/std"]);
     expect(tracker.isOperatorSyntaxActivated(entryFile.fileName, STD_EQ)).toBe(false);
   });
 

@@ -16,7 +16,6 @@ import {
   fittingFor,
   foundText,
   isDefaultExport,
-  isReadable,
   isTakenApart,
   nameOf,
   type Fitting,
@@ -25,6 +24,7 @@ import {
   type PlacedInstance,
 } from "./instance-lookup.js";
 import { isAutomatic, type ScannedInstance } from "./instance-scanner.js";
+import { isReadable } from "./instance-resolver.js";
 import { supposing, type ImportedName, type Supposed } from "./supposed.js";
 import { isNamedInTag } from "./tag-agreement.js";
 import { isPartOfUnion } from "./type-matching.js";

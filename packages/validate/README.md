@@ -2,7 +2,7 @@
 
 > 📖 **Full documentation:** [Validation guide](https://typesugar.org/guides/validate). The microsite is the canonical reference; this README is a quickstart.
 
-Zero-cost validation macros and a library-agnostic `Schema` typeclass: compile-time type guards, assertions, and validation with rich error accumulation.
+Checks made from your types when the code is compiled: type guards, assertions, and validators that report every problem.
 
 ## Installation
 
@@ -34,7 +34,17 @@ if (isUser(data)) {
 app.post("/users", sValidator("json", validate<User>()), handler); // Hono
 ```
 
+`parse` checks a value with a schema of Zod, Valibot or any other library that implements Standard Schema, or with a type guard:
+
+```typescript
+import { parse } from "@typesugar/validate";
+
+const point = parse(z.object({ x: z.number() }), data); // { x: number }
+const user = parse(isUser, data); // User
+```
+
+For TypeBox, import `@typesugar/validate/typebox`, or `@typesugar/validate/sinclair-typebox` for `@sinclair/typebox`.
+
 ## Documentation
 
 - [Validation guide](https://typesugar.org/guides/validate) — full reference
-- [Specialization guide](https://typesugar.org/guides/specialize) — make `Schema<F>` zero-cost

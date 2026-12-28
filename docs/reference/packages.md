@@ -428,7 +428,7 @@ import { widen, widenTo, VecConstructors, isVec } from "@typesugar/contracts/ref
 
 ### @typesugar/validate {#validate}
 
-Zero-cost validation and schema macros.
+Zero-cost validation macros, and one `parse` for the schemas of every library.
 
 ```bash
 npm install @typesugar/validate
@@ -441,8 +441,12 @@ is<T>(); // type guard
 assert<T>(); // assertion (also exported as assertType<T>())
 validate<T>(); // validation with error accumulation; also a Standard Schema
 formatPath(error.path); // "$.tags[1]"
-nativeSchema; // Schema instance for the native validators
+parse(schema, data); // a schema of Zod, Valibot, …, or a type guard: the value, or throws
+safeParse(schema, data); // the value, or every problem; also parseAsync and safeParseAsync
+type How = Schema<S, A>; // typeclass: how to check with a schema of type S
 ```
+
+Instances for TypeBox: `@typesugar/validate/typebox` for `typebox`, `@typesugar/validate/sinclair-typebox` for `@sinclair/typebox`.
 
 **Inspired by:** Zod, io-ts
 
@@ -587,12 +591,11 @@ digraph`...`; // tagged template
 (stronglyConnectedComponents(), detectCycles());
 (defineStateMachine(), verify());
 
-// GraphLike typeclass
+// The algorithms run on any graph type with an instance of
 (GraphLike, WeightedGraphLike);
-(graphLike, weightedGraphLike);
 
-// Generic algorithms (parameterized over GraphLike + Eq + Hash)
-(topoSortG, hasCyclesG, bfsG, dfsG, reachableG, hasPathG, shortestPathG, dijkstraWithG, sccG);
+// "@typesugar/graph/graphology": the instances for graphology's graphs
+(graphologyLike, graphologyWeighted);
 ```
 
 **Inspired by:** Boost.Graph
