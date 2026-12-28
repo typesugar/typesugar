@@ -81,6 +81,9 @@ have been meant gives a warning there:
 - in a comment above the last one, a macro's tag that starts a line: TypeScript reads only the last
   comment before a declaration. `/** @derive(Eq) */` followed by `/** @codec(2) */` derives nothing, so
   put both tags in one comment;
+- in a comment on the same line as the code before it, such as the `{` of a namespace:
+  `namespace Shop { /** @derive(Eq) */ export interface Item …`. TypeScript doesn't give it to the
+  declaration, so start a new line after the `{`. The `@op` of a typeclass's method is the same;
 - later on a line, a tag that has its arguments in parentheses, for a macro that takes them
   ([below](#arguments-in-a-tag)): after text, `/** Dev only. @cfgAttr("debug") */`, or after another
   tag, `/** @pure @effect("io") */`;
@@ -93,8 +96,6 @@ These never give a warning:
 - a tag without parentheses that has other text after it on its line, for a macro that doesn't read that text:
   `/** @pure helpers only below this line */`;
 - a tag that repeats what runs anyway, from the last comment or from a decorator;
-- a tag in a comment that TypeScript doesn't attach to the declaration, such as one on the line of the
-  `{` before it: `class A { /** @cfgAttr("debug") */ f() {} }`. Start a new line after the `{`;
 - a tag above a `namespace` or an `import`.
 
 An `@example` without a fence ends at the next line-start tag, as in any JSDoc: a ` * @derive(Eq)` line

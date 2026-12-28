@@ -967,6 +967,39 @@ export function tagsOfEarlierComments(node: ts.Node): ts.JSDocTag[] {
   return comments.slice(0, -1).flatMap((comment) => [...(comment.tags ?? [])]);
 }
 
+/** What to say of a tag that {@link tagsAfterOtherCode} gives, after its name. */
+export const IGNORED_AFTER_OTHER_CODE =
+  "is ignored here: TypeScript doesn't read a comment that is on the same line as the code before " +
+  "it. Put the comment on a line of its own.";
+
+/**
+ * The tags of a comment between `node` and what is before it on the same line, such as the `{` of
+ * its namespace: `{ /** @impl *\/ export const x`. TypeScript gives such a comment to nothing, so
+ * `ts.getJSDocTags` leaves these out. They are of a file of their own, where they have the places
+ * that they have in the source.
+ */
+export function tagsAfterOtherCode(node: ts.Node): readonly ts.JSDocTag[] {
+  // One that a macro has made anew is in no file. It was asked about as it was written.
+  const file = node.getSourceFile() as ts.SourceFile | undefined;
+  if (!file || node.pos <= 0 || isSyntheticNode(node)) return [];
+  const { text } = file;
+  const comment = ts.getTrailingCommentRanges(text, node.pos)?.at(-1);
+  if (!comment) return [];
+  const start = node.getStart(file);
+  // `x = 1; /** … */` at the end of a line is about the `x`.
+  const isOfNode = text[node.pos - 1] === "{" || !/[\r\n]/.test(text.slice(comment.end, start));
+  if (!isOfNode) return [];
+  // The comment is the first thing of this text, so it does belong to a statement here.
+  const blank = text.slice(0, node.pos).replace(/[^\r\n]/g, " ");
+  const probe = ts.createSourceFile(
+    file.fileName,
+    `${blank}${text.slice(node.pos, start)}let x;`,
+    file.languageVersion,
+    true
+  );
+  return ts.getJSDocTags(probe.statements[0]);
+}
+
 // =============================================================================
 // deriveTagNames — the derive list of a @derive JSDoc tag
 // =============================================================================

@@ -305,6 +305,8 @@ export {
   mayHaveTag,
   mentions,
   jsDocTagPosition,
+  IGNORED_AFTER_OTHER_CODE,
+  tagsAfterOtherCode,
   tagsOfEarlierComments,
   deriveTagNames,
   parseDeriveList,

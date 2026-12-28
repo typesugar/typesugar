@@ -363,6 +363,33 @@ describe("a macro's tag with arguments after other text on its line", () => {
     }
   });
 
+  describe("in a comment on the same line as the code before it", () => {
+    const IMPORTS = `${SUGAR}import type { Eq } from "@typesugar/std";\n`;
+
+    it.each([
+      ["namespace N { /** @derive(Eq) */ export interface P { x: number } }", "derive"],
+      ["namespace N { /** @impl */ export const e: Eq<object> = {} as any; }", "impl"],
+      ["namespace N { /** @impl */\nexport const e: Eq<object> = {} as any; }", "impl"],
+      ["const a = 1; /** @extension */ function f(n: number) { return n; }", "extension"],
+      ["const a = 1; /** @derive(Eq)\n * About it. */ interface P { x: number }", "derive"],
+      ['class C { /** @cfgAttr("nope") */ f() {} }', "cfgAttr"],
+      ["/** @typeclass */\ninterface Neg<A> { /** @op - */ neg(a: A): A }", "op"],
+    ])("%s is a warning", (code, tag) => {
+      const source = `${IMPORTS}${code}\n`;
+      expect(warnings(source)).toEqual([expect.stringMatching(`^warning @${tag}`)]);
+    });
+
+    it.each([
+      "namespace N {\n/** @derive(Eq) */ export interface P { x: number } }",
+      "const a = 1; /** What @derive(Eq) is. */ interface P { x: number }",
+      // It is about the code before it.
+      "const a = 1; /** @impl */\nconst b = 2;",
+      "/** @typeclass */\ninterface Neg<A> { /** the @op tag */ neg(a: A): A }",
+    ])("%s is none", (code) => {
+      expect(warnings(`${IMPORTS}${code}\n`)).toEqual([]);
+    });
+  });
+
   describe("in a comment above the last one, a tag of any macro", () => {
     const IMPORTS = `${SUGAR}${TYPES}import type { Eq } from "@typesugar/std";\ninterface Show<A> { show(a: A): string }\n`;
     const P = "export interface P { x: number }";

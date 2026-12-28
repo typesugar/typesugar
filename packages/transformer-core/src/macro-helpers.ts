@@ -52,6 +52,8 @@ import {
   TS9104,
   isJSDocTagAtLineStart,
   jsDocTagPosition,
+  IGNORED_AFTER_OTHER_CODE,
+  tagsAfterOtherCode,
   tagsOfEarlierComments,
   deriveTagNames,
   jsDocTagSpelledNames,
@@ -233,7 +235,8 @@ function ignoredTags(node: ts.Node): { tag: ts.JSDocTag; message: string }[] {
   const file = sourceFileOf(node);
   const tags = ts.getJSDocTags(node);
   const above = tagsOfEarlierComments(node);
-  if (!file || tags.length + above.length === 0) return [];
+  const beside = tagsAfterOtherCode(node);
+  if (!file || tags.length + above.length + beside.length === 0) return [];
   const isType =
     ts.isInterfaceDeclaration(node) ||
     ts.isClassDeclaration(node) ||
@@ -328,6 +331,9 @@ function ignoredTags(node: ts.Node): { tag: ts.JSDocTag; message: string }[] {
           `${spelled(tag)} is ignored here: TypeScript reads only the last of the comments ` +
           `above a declaration. Move the tag to that one, or delete it.`,
       })),
+    ...beside
+      .filter((tag) => isJSDocTagAtLineStart(tag) && mayBeMeant(tag, true))
+      .map((tag) => ({ tag, message: `${spelled(tag)} ${IGNORED_AFTER_OTHER_CODE}` })),
   ];
 }
 

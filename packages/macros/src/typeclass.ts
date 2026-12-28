@@ -64,8 +64,11 @@ import {
   defineExpressionMacro,
   deriveMacroAt,
   globalRegistry,
+  IGNORED_AFTER_OTHER_CODE,
+  isJSDocTagAtLineStart,
   rewrittenArgumentCount,
   sourceTextOf,
+  tagsAfterOtherCode,
 } from "@typesugar/core";
 import {
   type DiagnosticFix,
@@ -1019,6 +1022,12 @@ export const typeclassAttribute = defineAttributeMacro({
         "@typeclass interface must have at least one type parameter (e.g., interface Show<A>)"
       );
       return target;
+    }
+
+    for (const tag of target.members.flatMap(tagsAfterOtherCode)) {
+      if (tag.tagName.text === "op" && isJSDocTagAtLineStart(tag)) {
+        ctx.reportWarning(tag, `@op ${IGNORED_AFTER_OTHER_CODE}`);
+      }
     }
 
     const tcName = tcInfo.name;
