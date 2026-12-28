@@ -1573,6 +1573,16 @@ export function f<A>(${params}): string { return S.show(a); }
       `((a: number, S?: Show<number>) => string) | ((a: 1 | "x", S?: Show<number>) => string)`,
       1,
     ],
+    [
+      "that is a union, of which one requires it",
+      `((a: number, S?: Show<number>) => string) | ((a: 1 | "x", S: Show<number>) => string)`,
+      0,
+    ],
+    [
+      "that is a union, of which one requires it in one of its overloads",
+      `((a: number, S?: Show<number>) => string) | { (a: 1 | "x"): string; (a: 1 | "x", S: Show<number>): string }`,
+      1,
+    ],
   ])("a function expression in the place of a type %s", (_, type, count) => {
     const { errors } = transform({
       "main.ts": `${HEAD.replace("{ implicit }", "{ implicit, type Implicit }")}

@@ -13,6 +13,7 @@ import * as ts from "typescript";
 import {
   forEachDescendant,
   getOrCreateWeak,
+  hasRestParameter,
   isSyntheticNode,
   keepFor,
   type MacroContext,
@@ -25,6 +26,7 @@ import {
   isImplicitDefault,
   isImplicitParameter,
   isNamedType,
+  isRequiredArgument,
   unfilledDefault,
 } from "./implicit-names.js";
 import {
@@ -76,7 +78,7 @@ export function reportUnfillableDefaults(ctx: MacroContext, decl: ts.SignatureDe
       }
       const place = placeOf(ctx.typeChecker, decl);
       const hiding = place?.signatures.find((s) => hidesParameter(ctx.typeChecker, s, i));
-      if (place && hiding) {
+      if (place && hiding && !isRequiredByOne(ctx.typeChecker, decl, place.type, i)) {
         const type = ctx.typeChecker.typeToString(place.type);
         const why = `Calls see the type of its place, \`${type}\`, which doesn't show it`;
         const help = isInComment(hiding.getDeclaration())
@@ -91,12 +93,20 @@ export function reportUnfillableDefaults(ctx: MacroContext, decl: ts.SignatureDe
 /** Does `seen`, which is what calls see, leave out that they fill in its parameter `i`? */
 function hidesParameter(checker: ts.TypeChecker, seen: ts.Signature, i: number): boolean {
   // For a union, TypeScript combines signatures, and what it makes has no declaration of its own.
-  const param = seen.parameters[i];
-  const decl = seen.getDeclaration();
-  const same = param?.valueDeclaration ?? valueParameters(decl)[i];
-  if (same) return canBeLeftOut(checker, same);
-  // The parameters of a comment's function aren't among those, but TypeScript says of the one it made.
-  return !param || !isInComment(decl) || !!(param.flags & ts.SymbolFlags.Optional);
+  const same = seen.parameters[i]?.valueDeclaration ?? valueParameters(seen.getDeclaration())[i];
+  return !same || canBeLeftOut(checker, same);
+}
+
+/** Does one member of the union `type` require its parameter `i`? Every call of the union, at `at`, then passes it. */
+function isRequiredByOne(checker: ts.TypeChecker, at: ts.Node, type: ts.Type, i: number): boolean {
+  const requiresIt = ({ parameters }: ts.Signature): boolean => {
+    const d = parameters[i]?.valueDeclaration;
+    if (!d || canBeLeftOut(checker, d)) return false;
+    return !ts.isParameter(d) || isRequiredArgument(checker, at, d, parameters[i]);
+  };
+  const all = checker.getNonNullableType(type);
+  const members = all.isUnion() ? all.types.map((member) => member.getCallSignatures()) : [];
+  return members.some((overloads) => overloads.length > 0 && overloads.every(requiresIt));
 }
 
 /** Can a call leave out the parameter that `d` declares, with nothing to fill it in? */
@@ -164,11 +174,11 @@ export function reportHiddenInstance(ctx: MacroContext, value: ts.Expression): v
   if (calls.length === 0) return;
   const params = valueParameters(signature.getDeclaration());
   const index = params.findIndex((p) => isImplicitParameter(p, checker));
-  const isGiven = ({ parameters }: ts.Signature): boolean => {
-    const declared = parameters.map((p) => p.valueDeclaration);
-    const same = declared[index];
-    const isLeftOut = !!same && canBeLeftOut(checker, same);
-    return declared.some((d) => d && isRest(d)) || (parameters.length > index && !isLeftOut);
+  const isGiven = (call: ts.Signature): boolean => {
+    if (hasRestParameter(call)) return true;
+    const same = call.parameters[index];
+    const d = same?.valueDeclaration;
+    return !!same && !(d && canBeLeftOut(checker, d));
   };
   if (calls.some(isGiven)) return;
   const args = calls[0].parameters.slice(0, index).map(argumentName).join(", ");

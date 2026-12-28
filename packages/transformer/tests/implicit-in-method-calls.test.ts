@@ -1940,6 +1940,21 @@ export const show = (a, S = implicit()) => S.show(a);\n`;
     expect(errorsOf(ofUnion("[S]"))).toEqual({ "show.js": [expect.stringContaining("[TS9016]")] });
   });
 
+  it("has it in a union if one member requires it, which every call then passes", () => {
+    const other = `/** @param {number} a\n * @param {${SHOW}} [S]\n * @returns {string} */
+function other(a, S) { return ""; }\n`;
+    const type = (one: string) =>
+      `${other}${oneOf("B", '1|"x"', one)}/** @type {typeof other|B} */`;
+    expect(errorsOf(type("S"))).toEqual({});
+    expect(errorsOf(type("[S]"))).toEqual({ "show.js": [expect.stringContaining("[TS9016]")] });
+  });
+
+  it("doesn't have it in a union whose other member has a rest", () => {
+    const one = "/** @callback A\n * @param {number} a\n * @returns {string} */\n";
+    const rest = `${one}/** @type {A | ((a: 1|"x", ...rest: any[]) => string)} */`;
+    expect(errorsOf(rest)).toEqual({ "show.js": [expect.stringContaining("[TS9016]")] });
+  });
+
   it.each([
     ["a rest", "function(number, ...*): string", undefined],
     ["nothing but a rest", "function(...*): string", undefined],
