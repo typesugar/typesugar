@@ -41,7 +41,7 @@ import pg from "pg";
 import { sql$, ConnectionIO, Transactor, Read } from "@typesugar/sql";
 import "@typesugar/sql/pg";
 
-// Define your type and derive its row decoder (generates `ReadUser`)
+// Define your type and derive its row decoder, `User.Read`
 /** @derive(Read) */
 interface User {
   id: number;
@@ -55,7 +55,7 @@ const findUser = (userId: number) => sql$<User>`
 `;
 
 // Build a pure database program
-const program = ConnectionIO.query(findUser(1).toQuery(), ReadUser).flatMap((user) =>
+const program = ConnectionIO.query(findUser(1).toQuery(), User.Read).flatMap((user) =>
   user
     ? ConnectionIO.pure(user.name)
     : ConnectionIO.execute(sql$`INSERT INTO users (id) VALUES (${1})`.toUpdate()).map(
@@ -226,7 +226,7 @@ Build the decoder on the query, then run it with `ConnectionIO.query(q)` or
 ```typescript
 const q = sql$<User>`SELECT id, name, email FROM users WHERE id = ${id}`
   .toQuery()
-  .to(ReadUser)
+  .to(User.Read)
   .map((u) => u.name.toUpperCase())
   .unique();
 
@@ -298,11 +298,11 @@ const inClause = inListTyped("id", [1, 2, 3]);
 // TypedFragment<number[], void>
 
 // Type-safe VALUES clause for INSERT
-const values = valuesTyped(UserWrite, { name: "Alice", email: "alice@example.com" });
+const values = valuesTyped(NewUser.Write, { name: "Alice", email: "alice@example.com" });
 // SQL: "($1, $2)"
 
 // Batch INSERT with multiple rows
-const batchValues = valuesManyTyped(UserWrite, [
+const batchValues = valuesManyTyped(NewUser.Write, [
   { name: "Alice", email: "alice@example.com" },
   { name: "Bob", email: "bob@example.com" },
 ]);
@@ -311,7 +311,7 @@ const batchValues = valuesManyTyped(UserWrite, [
 // Type-safe SET clause for UPDATE — only the fields present in the partial value
 // are written. Needs a Write with per-field metadata: @derive(Write), deriveWrite(),
 // or Write.make(columns, extractors, fields).
-const setClause = setTyped(UserWrite, { name: "Bob" });
+const setClause = setTyped(NewUser.Write, { name: "Bob" });
 // SQL: "name = $1"
 
 // Conditional fragment
@@ -481,15 +481,11 @@ interface Put<A> {
 ```typescript
 import { Meta } from "@typesugar/sql";
 
-// Meta<A> combines Get<A> and Put<A> for bidirectional mapping
-interface Meta<A> {
-  readonly get: (value: unknown) => A | null;
-  readonly unsafeGet: (value: unknown) => A;
-  readonly put: (value: A) => unknown;
-  readonly sqlTypes: readonly SqlTypeName[];
-  readonly sqlType: SqlTypeName;
-}
+// Meta<A> reads and writes a column
+interface Meta<A> extends Get<A>, Put<A> {}
 ```
+
+You can pass a `Meta` wherever a `Get` or a `Put` is asked for.
 
 ### Built-in Primitive Instances
 
@@ -523,6 +519,12 @@ Meta.jsonAs<MyType>(); // Typed JSON
 Meta.imap(Meta.string, parse, serialize); // Transform both directions
 ```
 
+With the transformer, `summon<Get<string>>()` gives `Get.string`, and a parameter `get: Get<A> = implicit()` is filled in. That works for `string`, `number`, `bigint`, `boolean`, `Date` and `Buffer`, and for arrays of these. In three cases you have to help:
+
+- **`int`, `dateOnly`, `uuid` and `json` are never chosen for you.** `Get.int` is for `number`, as `Get.number` is, and only one can be the default; `Get.json` is for `unknown`. Pass the one you want: `Read.column("age", Get.int)`.
+- **Your own instance for one of the six types, such as a `Get<string>` that trims, is only used in the file that declares it.** In another file that imports `Get`, pass it by hand. If you import it by name and don't pass it, you get an error (TS9052). If you only write `import "./mine.js"`, `Get.string` is used and nothing tells you.
+- **For a `Buffer` value, say `Buffer` at the call.** `Buffer.from`, `Buffer.alloc` and `readFileSync` give a `Buffer<ArrayBuffer>`, which TypeScript treats as another type. With `function bind<A>(value: A, put: Put<A> = implicit())`, write `bind<Buffer>(bytes)`; `bind(bytes)` is an error.
+
 ### Get/Put Combinators
 
 ```typescript
@@ -554,7 +556,7 @@ interface Read<A> {
 
 // Write<A>: Write a TypeScript object to SQL parameters
 interface Write<A> {
-  readonly write: (value: A) => readonly unknown[];
+  write(value: A): readonly unknown[];
   readonly columns: readonly string[];
 }
 
@@ -566,87 +568,94 @@ interface Codec<A> extends Read<A>, Write<A> {}
 
 ```typescript
 // Read combinators
-Read.map(ReadUser, (user) => ({ ...user, displayName: user.name }));
-Read.product(ReadUser, ReadProfile); // Read<[User, Profile]>
-Read.tuple(ReadUser, ReadProfile, ReadSettings); // Read<[User, Profile, Settings]>
-Read.optional(ReadUser); // Read<User | undefined>
+Read.map(User.Read, (user) => ({ ...user, displayName: user.name }));
+Read.product(User.Read, Profile.Read); // Read<[User, Profile]>
+Read.tuple(User.Read, Profile.Read, Settings.Read); // Read<[User, Profile, Settings]>
+Read.optional(User.Read); // Read<User | undefined>
 Read.column("name", Get.string); // Read single column
 
 // Write combinators
-Write.contramap(WriteUser, (dto: UserDTO) => toUser(dto));
-Write.product(WriteUser, WriteProfile); // Write<[User, Profile]>
-Write.tuple(WriteUser, WriteProfile, WriteSettings); // Write<[User, Profile, Settings]>
+Write.contramap(User.Write, (dto: UserDTO) => toUser(dto));
+Write.product(User.Write, Profile.Write); // Write<[User, Profile]>
+Write.tuple(User.Write, Profile.Write, Settings.Write); // Write<[User, Profile, Settings]>
 
 // Codec combinators
-Codec.fromReadWrite(ReadUser, WriteUser);
-Codec.imap(UserCodec, toDTO, fromDTO);
+Codec.fromReadWrite(User.Read, User.Write);
+Codec.imap(User.Codec, toDTO, fromDTO);
 ```
 
 ### Auto-Derivation with @derive
 
-Generate `Read`/`Write`/`Codec`/`Meta` instances automatically:
+With the transformer, `@derive` writes the instances of a row type:
 
 ```typescript
-import { Read, Write, Codec, deriveRead, deriveWrite, deriveCodec, Meta } from "@typesugar/sql";
+import { Read, Write, Codec, ConnectionIO, sql$ } from "@typesugar/sql";
 
+/** @derive(Read, Write, Codec) */
 interface User {
   id: number;
   name: string;
+  createdAt: Date | null;
+  /** @column("email_address") */
   email: string;
-  createdAt: Date;
 }
 
-// Using @derive (requires the transformer) — generates ReadUser, WriteUser, CodecUser,
-// each exactly once. `@derive(Codec)` alone generates all three as well.
-// Field types: string, number, boolean, bigint, Date, Buffer, arrays, `T | null`,
-// `T | undefined`, string/number literal unions and enums. A generic type can't be derived
-// unless every type parameter has a default. camelCase fields map to
-// snake_case columns; override with a JSDoc tag: `/** @column("created") */`.
-/** @derive(Read, Write, Codec) */
-interface User { ... }
-
-// Or derive programmatically with field configuration
-const UserRead = deriveRead<User>({
-  id: { meta: Meta.int },
-  name: { meta: Meta.string },
-  email: { meta: Meta.string },
-  createdAt: { meta: Meta.date, column: "created_at" },  // Custom column name
-});
-
-const UserWrite = deriveWrite<User>({
-  id: { meta: Meta.int },
-  name: { meta: Meta.string },
-  email: { meta: Meta.string },
-  createdAt: { meta: Meta.date, column: "created_at" },
-});
-
-const UserCodec = deriveCodec<User>({
-  id: { meta: Meta.int },
-  name: { meta: Meta.string },
-  email: { meta: Meta.string },
-  createdAt: { meta: Meta.date, column: "created_at" },
-});
+User.Read.columns; // ["id", "name", "created_at", "email_address"]
+User.Write.write(user); // the values, in that order
+ConnectionIO.query(sql$<User>`SELECT * FROM users`.toQuery(), User.Codec);
 ```
 
-### @derive(Meta)
+Derive only what you use. `User.Codec` reads and writes, and can be passed wherever a `Read<User>` or a `Write<User>` is asked for. `summon<Read<User>>()` and `= implicit()` find `User.Read` but not `User.Codec`, so derive `Read` too if you use those.
 
-`@derive(Meta)` on a product type generates a row-level read + write instance named
-`<Type>Meta` (the same instance `@derive(Codec)` builds):
+A field's column is its name in snake case, or what its `@column` tag says.
+
+**Each field needs a `Get` to be read and a `Put` to be written.** sql has them for `string`, `number`, `bigint` and `boolean`, which covers literals, enums and brands of these, and for `Date` and `Buffer`. `T | null`, `T | undefined` and `T[]` use the instance for `T`. For a type of your own, declare them with an `@impl` tag, above the type that is derived or in a file that it imports:
 
 ```typescript
-/** @derive(Meta) */
-interface User {
-  id: number;
-  name: string;
+class Money {
+  constructor(readonly cents: number) {}
 }
-// export const UserMeta: Codec<User> = Codec.fromReadWrite(Read.make(...), Write.make(...));
 
-ConnectionIO.query(findUser(1).toQuery(), UserMeta);
+/** @impl */
+export const metaMoney: Meta<Money> = Meta.imap(
+  Meta.number,
+  (cents) => new Money(cents),
+  (money) => money.cents
+);
+
+/** @derive(Read, Write) */
+interface Order {
+  id: number;
+  price: Money;
+  discount: Money | null;
+}
+```
+
+A field without an instance is an error (TS9106) that names the type. A `Meta` is used only where there is no `Get` or `Put`, and for these there always is one:
+
+- **A `Date`, or another type that sql reads itself.** For your own format, declare a `Get<Date>` and a `Put<Date>` in the file with the `@derive`.
+- **An array.** `Get.array` is used for a `Tag[]`, and needs a `Get<Tag>` or a `Meta<Tag>`. To store the whole list as JSON, declare a `Get<Tag[]>` and a `Put<Tag[]>`.
+
+`@derive` is for a type with fields, and not for a generic one. For one use of a generic type, declare the instance, with [`derived`](/guides/derive#types-you-dont-own) from `typesugar`: `/** @impl */ export const readPage: Read<Page<string>> = derived<Read<Page<string>>>();`.
+
+### Without the transformer
+
+`deriveRead`, `deriveWrite` and `deriveCodec` make the same instances from a column for each field:
+
+```typescript
+import { deriveCodec, Meta } from "@typesugar/sql";
+
+const userCodec = deriveCodec<User>({
+  id: { meta: Meta.int },
+  name: { meta: Meta.string },
+  createdAt: { meta: Meta.nullable(Meta.date) },
+  email: { meta: Meta.string, column: "email_address" },
+});
 ```
 
 ### Meta for Column Types (newtypes)
 
-For newtype/branded column types, build a single-column `Meta` with `imap`:
+A `@derive` reads and writes a branded type as the primitive that it is made of. To check or convert the value, or to use the type without a `@derive`, build a `Meta` for it with `imap`:
 
 ```typescript
 type UserId = string & { readonly _brand: "UserId" };
@@ -691,7 +700,7 @@ A minimal example:
 
 ```typescript
 const getUser = (id: number): ConnectionIO<User | null> =>
-  ConnectionIO.query(sql`SELECT * FROM users WHERE id = ${id}`.toQuery<User>(), ReadUser);
+  ConnectionIO.query(sql`SELECT * FROM users WHERE id = ${id}`.toQuery<User>(), User.Read);
 
 // Compose operations
 const program = createUser("Alice", "alice@example.com").flatMap((id) => getUser(id));
@@ -729,20 +738,20 @@ const async = ConnectionIO.async(() => fetchFromExternalAPI());
 // one, the query's own decoder (from .to()/.map()) is used, or the raw rows are returned.
 const findOne = ConnectionIO.query(
   sql$<User>`SELECT * FROM users WHERE id = ${id}`.toQuery(),
-  UserRead
+  User.Read
 );
 // ConnectionIO<User | null>
 
 // Untyped fragments work too
 const findOne2 = ConnectionIO.query(
   sql`SELECT * FROM users WHERE id = ${id}`.toQuery<User>(),
-  UserRead
+  User.Read
 );
 
 // Query returning multiple results
 const findAll = ConnectionIO.queryMany(
   sql$<User>`SELECT * FROM users WHERE active = ${true}`.toQuery(),
-  UserRead
+  User.Read
 );
 // ConnectionIO<User[]>
 
@@ -768,17 +777,17 @@ const raw = ConnectionIO.raw("SELECT * FROM users WHERE id = $1", [userId]);
 
 ```typescript
 // map — Transform the result
-const program = ConnectionIO.query(findUserQuery, UserRead).map(
+const program = ConnectionIO.query(findUserQuery, User.Read).map(
   (user) => user?.name ?? "Anonymous"
 );
 // ConnectionIO<string>
 
 // flatMap — Chain operations
-const program = ConnectionIO.query(findUserQuery, UserRead).flatMap((user) =>
+const program = ConnectionIO.query(findUserQuery, User.Read).flatMap((user) =>
   user
     ? ConnectionIO.pure(user)
     : ConnectionIO.execute(createDefaultUser).flatMap(() =>
-        ConnectionIO.query(findUserQuery, UserRead)
+        ConnectionIO.query(findUserQuery, User.Read)
       )
 );
 // ConnectionIO<User | null>
@@ -969,13 +978,20 @@ const transactor = Transactor.fromPool(new pg.Pool());
 
 There is an entry for each of these drivers:
 
-| Driver           | Import from                     | `fromPool`  | `fromConnection`                                             |
-| ---------------- | ------------------------------- | ----------- | ------------------------------------------------------------ |
-| `pg`             | `@typesugar/sql/pg`             | `pgPool`    | `pgClient`; `pgPoolClient` for a client taken from a pool    |
-| `mysql2/promise` | `@typesugar/sql/mysql2`         | `mysqlPool` | `mysqlConnection`; `mysqlPoolConnection` for one from a pool |
-| `better-sqlite3` | `@typesugar/sql/better-sqlite3` |             | `betterSqlite3`                                              |
-| `node:sqlite`    | `@typesugar/sql/node-sqlite`    |             | `nodeSqlite` (Node 22.16 or later)                           |
-| PGlite           | `@typesugar/sql/pglite`         |             | `pglite`                                                     |
+| Driver           | Import from                     | `fromPool`    | `fromConnection`                                    |
+| ---------------- | ------------------------------- | ------------- | --------------------------------------------------- |
+| `pg`             | `@typesugar/sql/pg`             | `pgPool()`    | `pgClient()`, also for a client taken from a pool   |
+| `mysql2/promise` | `@typesugar/sql/mysql2`         | `mysqlPool()` | `mysqlConnection()`, also for one taken from a pool |
+| `better-sqlite3` | `@typesugar/sql/better-sqlite3` |               | `betterSqlite3()`                                   |
+| `node:sqlite`    | `@typesugar/sql/node-sqlite`    |               | `nodeSqlite()` (Node 22.16 or later)                |
+| PGlite           | `@typesugar/sql/pglite`         |               | `pglite()`                                          |
+
+The last two columns name the instances. They are also for a class of your own that extends the driver's,
+and for a client from `PGlite.create()`, whose type also has PGlite's extensions.
+
+**Without the transformer, pass the instance yourself**, from the last two columns, as the second argument:
+`Transactor.fromPool(new pg.Pool(), pgPool())`, with `pgPool` from `@typesugar/sql/pg`. TypeScript alone doesn't
+report a missing instance: the call throws when it runs, and the error says what to pass.
 
 Drivers are optional peer dependencies: install the one you use. `mysql2` has to be 3.24.0
 or later, because earlier versions send the number in `LIMIT ${n}` in a form that MySQL 8 refuses. Its
@@ -984,14 +1000,11 @@ instances have been tested with the driver, but not yet on a MySQL server.
 Without the entry's import, the call is an error ([TS9001](/errors/TS9001)). A pool passed to
 `fromConnection` is one too, because statements in a transaction could then run on different connections.
 
-**Pass the instance yourself**, the name in the last two columns, as the second argument:
-`Transactor.fromPool(new pg.Pool(), pgPool)`, with `pgPool` from `@typesugar/sql/pg`, in two cases:
+<!-- remove-in 0.7.0: "isn't reported, and throws when it runs"; without DbConnection's overloads it is TS9018 -->
 
-- **The type isn't the driver's own class.** That is a client from `PGlite.create()`, whose type also has
-  the extensions (`new PGlite()` is fine), a subclass of a driver's class, `pg.ClientBase`, or a union such
-  as `Client | PoolClient`.
-- **You don't use the transformer.** TypeScript alone doesn't report a missing instance: the call throws
-  when it runs, and the error says what to pass.
+The instance goes into a call. To give the function to other code, write one that calls it:
+`(pool: Pool) => Transactor.fromPool(pool)`. `Transactor.fromPool` or `Transactor.fromConnection` itself,
+where a function that takes only the pool or client is wanted, isn't reported, and throws when it runs.
 
 **`fromPool`** gives each program a connection of its own, from its first statement to its last. If
 a `BEGIN` or `ROLLBACK` fails, the connection is closed, not given back.
@@ -1059,6 +1072,12 @@ export const postgresJs: ConnectionPool<Sql> = {
 ```
 
 The `@impl` tags are what the transformer finds them by, in every file that imports this one.
+
+A constant is for that type only. For the classes that extend it too, write [a function with a
+bound](./typeclasses.md#generic-instances), as the entries do:
+`export function reserved<C extends ReservedSql>(): Connection<C>`. That is also how to use an instance of
+your own in place of an entry's: for a class that extends the driver's, and for `PGlite.create()`, the entry's
+function goes before a constant for the driver's own type.
 
 - `run` takes one statement and the values for its placeholders, and returns the result or a
   promise of it. `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT` and `SELECT 1` go through it too, so every statement
@@ -1131,7 +1150,7 @@ What differs from running the query with the library itself:
 - **The rows are as the driver gives them**, objects by column name. Kysely's plugins change the query
   but not its result.
 - **Their type is `SqlRow[]`.** Decode them with a `Read`, as in
-  `.map((rows) => rows.map(ReadUser.unsafeRead))`.
+  `.map((rows) => rows.map(User.Read.unsafeRead))`.
 - **A statement without `RETURNING` gives `[]`**, not the number of rows it changed.
 
 Build the query for the database that the `Transactor` runs on: its placeholders are sent as they are.

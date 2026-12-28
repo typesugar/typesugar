@@ -175,14 +175,14 @@ error TS9226: [typesugar] [TS9226] Non-exhaustive match — missing a fallback: 
 - Runtime safety net: when the arms can't be shown to cover the value, the generated code ends in a throw of `MatchError` with `.value` set to the unmatched value ([Runtime Safety Net](./pattern-matching.md#runtime-safety-net))
 - The statement form, a `match:` label on a `switch`, reports a missing case with the same TS9226
 
-### Import Suggestion (TS9061, TS9062)
+### Import Suggestion
 
-> **Planned, not emitted yet.** TS9061 ("Macro `comptime` is not defined", with an import
-> suggestion) and TS9062 ("Method `clamp` does not exist on type `number`", suggesting
-> `import { clamp } from "@typesugar/std"`) are reserved codes. Today a missing macro import gives
-> TypeScript's own TS2304 ("Cannot find name 'comptime'"), and a missing extension import gives
-> TS2339 — or, for a method `@typesugar/std` declares globally such as `(42).clamp()`, a runtime
-> `TypeError` because the call is not rewritten. Import the macro or extension function by name.
+A missing import is TypeScript's own error, and `typesugar fix` adds the import:
+
+- of a macro: TS2304 ("Cannot find name 'comptime'")
+- of an extension: TS2339 ("Property 'clamp' does not exist on type 'number'"), with
+  ``Add `import { clamp } from "@typesugar/std"` `` where a typesugar package that the program has
+  exports a function `clamp` that takes the value and the arguments
 
 ### Ambiguous Instances (TS9999)
 
@@ -280,7 +280,7 @@ Common reasons for skipping:
 - **A package's instance**: The instance comes from a package (`ordNumber` from `@typesugar/std`, a library's `Point.Eq`), whether you pass it or `= implicit()` fills it in. A package's code stays in the package. Declare the instance in your own source if the call is hot.
 - **The instance itself is needed**: The body passes the instance on, as `isUnique` does above, or stores it, or calls a method whose code can't take the call's place, such as one with a loop. If the call is hot, call the instance's methods in the function itself. The function's own loops, `try`, `throw` and `let` don't matter.
 - **Propagated `= implicit()` call**: The body calls another `= implicit()` function without passing the instance, so the instance would be dropped from that inner call. Pass the instance through explicitly if you want the inner call inlined too.
-- **Syntax typesugar rewrites**: The body has a labeled block (`requires:`), a macro call, an extension method, a method of an `@opaque` or `@adt` type (`Option`'s `map`), or an operator that has an instance (`p === q` with `Eq`'s operators imported). They are rewritten in the function itself, not in a copy of it. If the call is hot, move that part into a function of its own and call it from the body.
+- **Syntax typesugar rewrites**: The body has a labeled block (`requires:`), a macro call, an extension method, a method of an `@opaque` type (`Option`'s `map`), or an operator that has an instance (`p === q` with `Eq`'s operators imported). They are rewritten in the function itself, not in a copy of it. If the call is hot, move that part into a function of its own and call it from the body.
 - **A function that can change**: It is declared with `let`, or something assigns to it: `'has' can be given another function later (a const can't)`. Declare it as a `const` or a `function`.
 - **Types a copy can't have**: The function has overloads, or a type at the call is declared inside a function: `the type 'Local' can't be written at the top of the module, where a copy goes`. Move the type out of the function. Or the function has something with the name of the call's type: `it has a 'Shape' of its own, and the 'Shape' of the call is another one`. Rename one of them. The same goes for a function that asks which type a value has (`typeof x === "string"`), and one whose declared type is generic (`const same: Same = …`): write the types on the function itself.
 - **A name that a copy can't use**: The copy goes to the top of the module. The function, or an instance's method, uses a name that isn't in scope there, or is something else there: a variable of the function around it, a helper private to the instance's module, or one that module imports and yours doesn't. Export and import the helper, or declare the instance where the call is, if the call is hot.

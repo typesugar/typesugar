@@ -5,7 +5,7 @@
  */
 
 import * as ts from "typescript";
-import { aliased } from "@typesugar/core";
+import { aliased, isMappedType } from "@typesugar/core";
 import { isOneType, isSameTupleShape } from "./one-type.js";
 import { namesOne } from "./type-arguments.js";
 
@@ -86,8 +86,9 @@ function aliasNamedBy(
   while (ts.isParenthesizedTypeNode(node)) node = node.type;
   if (!ts.isTypeReferenceNode(node)) return undefined;
   const named = aliased(checker, checker.getSymbolAtLocation(node.typeName));
-  const target = named?.declarations?.find(ts.isTypeAliasDeclaration);
-  if (!named || !target) return undefined;
+  if (!named || !(named.flags & ts.SymbolFlags.TypeAlias)) return undefined;
+  const target = named.declarations?.find(ts.isTypeAliasDeclaration);
+  if (!target) return undefined;
   /** The type that `written` stands for, with `given` in place of `params`. */
   const typeOf = (
     written: ts.TypeNode,
@@ -216,6 +217,8 @@ export function indexOf(checker: ts.TypeChecker, t: ts.Type): readonly ts.Type[]
 
 /** `K` and `V` of `Record<K, V>`: an alias for `{ [P in K]: V }`, whichever it is. */
 export function recordOf(checker: ts.TypeChecker, t: ts.Type): readonly ts.Type[] | undefined {
+  // For another alias, the file that declares it needn't be parsed (PEP-072).
+  if (!isMappedType(t)) return undefined;
   const args = t.aliasTypeArguments;
   const decl = t.aliasSymbol?.declarations?.find(ts.isTypeAliasDeclaration);
   if (!args || !decl?.typeParameters || !ts.isMappedTypeNode(decl.type)) return undefined;

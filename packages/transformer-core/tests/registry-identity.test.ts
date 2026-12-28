@@ -10,8 +10,6 @@
  * - Instance methods for inlining are keyed by the instance's declaration:
  *   two same-named `@impl` instances in different modules each inline their
  *   own body.
- * - Result algebras are keyed by the declarations they target: two algebras
- *   with the same name for different types both apply.
  * - The order files are transformed in doesn't change any output.
  *
  * Drives the real `transformCode` pipeline over a real on-disk project, then
@@ -26,8 +24,6 @@ import * as fs from "fs";
 import * as os from "os";
 import { fileURLToPath } from "url";
 
-import { registerResultAlgebra, registerResultSource } from "@typesugar/macros";
-import type { MacroContext } from "@typesugar/core";
 import { transformCode } from "../src/transform.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -236,60 +232,4 @@ describe("instance methods are found by declaration, not by name", () => {
   it("transform order does not change any output", () => {
     expectSameOutputs(IMPL_FILES);
   });
-});
-
-// ---------------------------------------------------------------------------
-// Result algebras: keyed by the declarations they target, not by name
-// ---------------------------------------------------------------------------
-
-const objectWith = (key: string) => (ctx: MacroContext, value: ts.Expression) =>
-  ctx.factory.createObjectLiteralExpression([ctx.factory.createPropertyAssignment(key, value)]);
-
-// Two algebras with the SAME name for different target declarations: before
-// they were keyed by declaration, the second replaced the first.
-registerResultSource({
-  name: "IdentityTestResult",
-  type: { module: "./myres", name: "Result" },
-  ok: [{ module: "./myres", name: "ok" }],
-  err: [{ module: "./myres", name: "err" }],
-});
-for (const key of ["a", "b"]) {
-  registerResultAlgebra({
-    name: "SameName",
-    targetTypes: [{ module: `./opt-${key}`, name: "Opt" }],
-    rewriteOk: objectWith(key),
-    rewriteErr: (ctx) => ctx.factory.createNull(),
-    preservesError: false,
-  });
-}
-
-const RESULT_FILES: Record<string, string> = {
-  "src/myres.ts": `export interface Result<T, E> { ok?: T; err?: E }
-export function ok<T>(value: T): Result<T, never> { return { ok: value }; }
-export function err<E>(error: E): Result<never, E> { return { err: error }; }
-`,
-  "src/opt-a.ts": `export interface Opt<T> { readonly a?: T }\n`,
-  "src/opt-b.ts": `export interface Opt<T> { readonly b?: T }\n`,
-  "src/use.ts": `import { ok, type Result } from "./myres.js";
-import type { Opt as OptA } from "./opt-a.js";
-import type { Opt } from "./opt-b.js";
-function parse(s: string): Result<number, string> {
-  return ok(Number(s));
-}
-// @ts-ignore -- the Result is specialized to each target at compile time
-export const ra: OptA<number> = parse("1");
-// @ts-ignore
-export const rb: Opt<number> = parse("2");
-`,
-};
-
-describe("Result algebras are keyed by target declaration, not by name", () => {
-  for (const [label, order] of orders(Object.keys(RESULT_FILES))) {
-    it(`two same-named algebras each specialize to their own target (${label})`, () => {
-      const out = transformInOrder(RESULT_FILES, order);
-      const use = run(out, "src/use.ts");
-      expect(use.ra).toEqual({ a: 1 });
-      expect(use.rb).toEqual({ b: 2 });
-    });
-  }
 });

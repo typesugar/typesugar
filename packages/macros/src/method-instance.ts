@@ -11,7 +11,7 @@
 
 import * as ts from "typescript";
 import { importedName } from "./advice.js";
-import { isTypeDeclaration } from "./instance-scanner.js";
+import { isTypeDeclaration } from "./type-declarations.js";
 import { supposing, type ImportedName } from "./supposed.js";
 import { EXACT, typesToTry } from "./type-matching.js";
 import {

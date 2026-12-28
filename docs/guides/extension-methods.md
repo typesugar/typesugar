@@ -273,13 +273,15 @@ When the transformer encounters `value.method()`:
 
 1. **Native method**: If `value` has a callable property `method`, or one of type `any` or `Function`, use it. No import replaces it: with `import { match } from "ts-pattern"` (or typesugar's `match` macro) in scope, neverthrow's `result.match(onOk, onErr)` is still neverthrow's method. A property that can't be called (a `step: number` field) doesn't block an imported function `step(value, n)`.
 2. **Type rewrite** (PEP-012): If the receiver's type resolves to an `@opaque` declaration, rewrite to that declaration's companion function
-3. **Global augmentation**: If the method is declared via `declare global { interface T { ... } }`, the type checker sees it, and the transformer rewrites via `forceRewrite`
-4. **Extension functions in scope**: The file's own `@extension` functions, objects and namespaces, then imported functions named after the method, members of `import * as X` namespaces and of [`@extension`-tagged imports](#extension-objects), whose first parameter accepts the receiver and which can take the rewritten call's arguments (the receiver plus the call's own; any number with a spread argument). A generic first parameter accepts almost any receiver, so the count is what keeps a one-parameter function such as remeda's `isArray(data)` from taking a call that passes arguments. When the imported function is an expression macro, the rewritten call is a call to that macro and expands as one: `shape.match(handlers)` compiles exactly like `match(shape, handlers)`.
-5. **Typeclass methods**: Rewritten to a call on the instance that `summon` gives (an `@impl` or `derived<TC<T>>()` instance, or a `@derive`d companion such as `Point.Show`) — `p.show()` → `Point.Show.show(p)`. The method is there if the typeclass's method syntax is active, or if the file imports an instance that has it. A method that only a `declare global` declares doesn't hide it: the instance runs. Where none fits, the call stays as it is, for a polyfill. If several typeclasses have one, [the best match and then the nearest](#two-typeclasses-with-a-method-of-one-name) is called. Where no instance fits, the value's own method is called, which can be an entry: `lib.load()` on a `Record<string, () => void>` stays as it is. An instance that is only for a union with the type, such as `Record<string, () => void> | undefined`, doesn't fit. For a value without such a method it is an error, as for `summon`. There is no runtime `Show.summon`; `summon<Show<Point>>()` is a compile-time macro.
+3. **Extension functions in scope**: The file's own `@extension` functions, objects and namespaces, then imported functions named after the method, members of `import * as X` namespaces and of [`@extension`-tagged imports](#extension-objects), whose first parameter accepts the receiver and which can take the rewritten call's arguments (the receiver plus the call's own; any number with a spread argument). A generic first parameter accepts almost any receiver, so the count is what keeps a one-parameter function such as remeda's `isArray(data)` from taking a call that passes arguments. When the imported function is an expression macro, the rewritten call is a call to that macro and expands as one: `shape.match(handlers)` compiles exactly like `match(shape, handlers)`.
+4. **Typeclass methods**: Rewritten to a call on the instance that `summon` gives (an `@impl` or `derived<TC<T>>()` instance, or a `@derive`d companion such as `Point.Show`) — `p.show()` → `Point.Show.show(p)`. The method is there if the typeclass's method syntax is active, or if the file imports an instance that has it. If several typeclasses have one, [the best match and then the nearest](#two-typeclasses-with-a-method-of-one-name) is called. Where no instance fits, the value's own method is called, which can be an entry: `lib.load()` on a `Record<string, () => void>` stays as it is. An instance that is only for a union with the type, such as `Record<string, () => void> | undefined`, doesn't fit. For a value without such a method it is an error, as for `summon`. There is no runtime `Show.summon`; `summon<Show<Point>>()` is a compile-time macro.
 
-An entry of the type can be a native method too: `ops.same(1)` calls the entry `same` of `ops: Record<string, (n: number) => number>`, and no extension. A typeclass instance for the type (step 5) comes before any entry. An entry of a `Record<string, any>` leaves the call to the extensions, so they work on untyped data: `row.mapValues(f)`.
+An entry of the type can be a native method too: `ops.same(1)` calls the entry `same` of `ops: Record<string, (n: number) => number>`, and no extension. A typeclass instance for the type (step 4) comes before any entry. An entry of a `Record<string, any>` leaves the call to the extensions, so they work on untyped data: `row.mapValues(f)`.
 
-The type rewrite (step 2) has highest priority for `@opaque` types because the declaration is authoritative. Global augmentation (step 3) handles built-in type extensions from `@typesugar/std`.
+The type rewrite (step 2) has highest priority for `@opaque` types because the declaration is authoritative.
+
+A method that only a `declare global { interface T { ... } }` declares is no native method: an extension function or an
+instance that has it comes first. Where neither fits, the call stays as it is, for a polyfill.
 
 ```typescript
 import { clamp } from "@typesugar/std";
@@ -287,7 +289,7 @@ import { clamp } from "@typesugar/std";
 (42).clamp(0, 100);
 // 1. number has no property 'clamp' (natively)
 // 2. Not an @opaque type
-// 3. Found via global augmentation: Number.clamp()
+// 3. The file imports a function `clamp` that takes a number
 // → clamp(42, 0, 100)
 ```
 
@@ -768,33 +770,23 @@ const opt: Option<number> = O.fromNullable(nullable);
 const raw: number | null = O.toNullable(opt);
 ```
 
-## Global Augmentation (Built-in Types)
+## Methods of Built-in Types
 
-For methods on built-in types (`Number`, `String`, `Array`, etc.), `@typesugar/std` uses global augmentation:
+`(42).clamp(0, 100)` needs only the import of `clamp`. `typesugar check`, `typesugar build`, the bundler plugins and the
+editor plugin know that it is a call of that function, so no declaration adds `clamp` to `Number`. Without the import it
+is TypeScript's error. If a file of the program already uses the package, the error names the import to add:
 
-```typescript
-// In @typesugar/std (behind the scenes):
-declare global {
-  interface Number {
-    clamp(min: number, max: number): number;
-    isEven(): boolean;
-    abs(): number;
-    // ...
-  }
-  interface String {
-    capitalize(): string;
-    camelCase(): string;
-    // ...
-  }
-  interface Array<T> {
-    head(): T | undefined;
-    chunk(size: number): T[][];
-    // ...
-  }
-}
+```
+src/main.ts(1,6): error TS2339: Property 'clamp' does not exist on type '42'.
+  = help: Add `import { clamp } from "@typesugar/std"` to call its 'clamp' as a method.
 ```
 
-TypeScript sees the methods; the transformer rewrites to function calls. No prototype mutation.
+The editor's quick fix adds that import, and so does `typesugar fix` in a file that already imports from typesugar. Elsewhere,
+`fix` [only offers it](../reference/cli.md#when-a-fix-is-only-offered).
+
+One host can't know: a [ts-patched `tsc`](../getting-started/environments/tsc.md#alternative-a-ts-patched-tsc) checks the
+source before typesugar runs. For it, `@typesugar/std/globals` declares std's functions as methods of `Number`, `String`,
+`Array`, `Map`, `Promise`, `Date` and `Boolean`, and of std's own `Range`. Only a project that a patched `tsc` builds should list it.
 
 ## Zero-Cost Guarantee
 

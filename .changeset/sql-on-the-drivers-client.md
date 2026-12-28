@@ -9,7 +9,7 @@ import pg from "pg";
 import { Transactor } from "@typesugar/sql";
 import { pgPool } from "@typesugar/sql/pg";
 
-const xa = Transactor.fromPool(new pg.Pool(), pgPool);
+const xa = Transactor.fromPool(new pg.Pool(), pgPool());
 ```
 
 There is an entry for each of `pg`, `mysql2`, `better-sqlite3`, `node:sqlite` (Node 22.16 or later) and PGlite. Each gives an instance of the new typeclasses `Connection<C>` (one connection) and `ConnectionPool<P>`, and with it the database's dialect. For another driver, [write the instance](https://github.com/typesugar/typesugar/blob/main/docs/guides/sql.md#another-driver-or-a-test-double): a dialect and one function that runs a statement.

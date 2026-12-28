@@ -287,6 +287,7 @@ export function generateOldCaptureStatements(
 export const oldMacro = defineExpressionMacro({
   name: "old",
   module: "@typesugar/contracts",
+  mustExpand: true, // the function gives the value as it is after the call
   description: "Capture the pre-call value of an expression for use in postconditions.",
 
   expand(

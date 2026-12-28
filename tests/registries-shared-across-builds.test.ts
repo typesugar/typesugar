@@ -3,9 +3,8 @@
  * the CommonJS build of @typesugar/core and @typesugar/macros, while the
  * transformer (ESM) reads the ESM build. Every registry a `./macros` entry can
  * write must therefore be one store shared by both builds, as `globalRegistry`
- * and `instanceScanner` already are (neverthrow case study F20: fp's
- * Option/Either algebras and neverthrow's Result source were registered into
- * the CommonJS copy, so return-type specialisation never ran in an installed
+ * and `instanceScanner` already are (neverthrow case study F20: what a
+ * package registered into the CommonJS copy never took effect in an installed
  * project).
  *
  * Loads the built packages (CI's test job downloads them; locally, build
@@ -27,8 +26,8 @@ async function bothBuilds(pkg: "core" | "macros") {
   const esm = await import(pathToFileURL(path.join(dist, "index.js")).href);
   const cjs = require(path.join(dist, "index.cjs"));
   // Two module instances, as in a real install: each has its own functions.
-  expect(cjs.registerResultSource ?? cjs.registerSyntaxMarkerFallback).not.toBe(
-    esm.registerResultSource ?? esm.registerSyntaxMarkerFallback
+  expect(cjs.registerGenericDerivation ?? cjs.registerSyntaxMarkerFallback).not.toBe(
+    esm.registerGenericDerivation ?? esm.registerSyntaxMarkerFallback
   );
   return { cjs, esm };
 }
@@ -113,29 +112,6 @@ describe("registries a ./macros entry writes are shared by the CJS and ESM build
     const { cjs, esm } = await bothBuilds("macros");
     expect(esm.instanceScanner).toBeDefined();
     expect(cjs.instanceScanner).toBe(esm.instanceScanner);
-  });
-
-  it("result sources", async () => {
-    const { cjs, esm } = await bothBuilds("macros");
-    cjs.registerResultSource({
-      name: "F20 source",
-      type: { module: "f20-lib", name: "Result" },
-      ok: [{ module: "f20-lib", name: "ok" }],
-      err: [{ module: "f20-lib", name: "err" }],
-    });
-    expect(esm.getResultSources().map((s: { name: string }) => s.name)).toContain("F20 source");
-  });
-
-  it("result algebras", async () => {
-    const { cjs, esm } = await bothBuilds("macros");
-    cjs.registerResultAlgebra({
-      name: "F20 algebra",
-      targetTypes: [{ module: "f20-lib", name: "Target" }],
-      rewriteOk: (_ctx: unknown, v: unknown) => v,
-      rewriteErr: (_ctx: unknown, e: unknown) => e,
-      preservesError: true,
-    });
-    expect(esm.getResultAlgebras().map((a: { name: string }) => a.name)).toContain("F20 algebra");
   });
 
   it("generic derivations", async () => {

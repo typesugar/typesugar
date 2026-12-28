@@ -29,11 +29,11 @@ const reaching = new WeakMap<ts.Program, ReadonlySet<ts.SourceFile> | "all">();
  * Can `file` have a refined value in it: does it declare a type with the brand, or import, through
  * any chain of files, a name that one can come from? It need not name a refined type itself
  * (`f(JSON.parse(s))`, where `f` takes one). A declaration that reaches one through a global scope
- * can be used anywhere, so then every file can.
+ * can be used anywhere, so then every file can. `file` can be the copy of a transformer that ran before.
  */
 export function canHoldRefined(program: ts.Program, file: ts.SourceFile): boolean {
   const files = getOrCreateWeak(reaching, program, () => filesReachingBrand(program));
-  return files === "all" || files.has(file);
+  return files === "all" || files.has(ts.getOriginalNode(file, ts.isSourceFile));
 }
 
 /** Names of one file; "all" for whatever it has. */

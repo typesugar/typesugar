@@ -8,7 +8,7 @@
  */
 
 import * as ts from "typescript";
-import { fileImportsOf, getOrCreateWeak } from "@typesugar/core";
+import { declaringFileOf, fileImportsOf, getOrCreateWeak } from "@typesugar/core";
 
 const known = new WeakMap<ts.Program, ReadonlySet<ts.SourceFile>>();
 
@@ -16,6 +16,12 @@ const known = new WeakMap<ts.Program, ReadonlySet<ts.SourceFile>>();
 export function mayDeclareImplicits(program: ts.Program, file: ts.SourceFile): boolean {
   const { files, whoSee } = fileImportsOf(program);
   return getOrCreateWeak(known, program, () => whoSee(files.filter(namesImplicit))).has(file);
+}
+
+/** Can the function with `signature` have one? Ask this before reading its declaration: that parses the file. */
+export function mayTakeImplicits(program: ts.Program, signature: ts.Signature): boolean {
+  const file = declaringFileOf(signature);
+  return !file || mayDeclareImplicits(program, file);
 }
 
 const naming = new WeakMap<ts.SourceFile, boolean>();

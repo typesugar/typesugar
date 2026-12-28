@@ -3,7 +3,14 @@
  * TS9053, TS9054 and TS9109, with the text of each: the instances, the step
  * that decided, and the way out.
  */
+import type * as ts from "typescript";
 import { describe, it, expect } from "vitest";
+import {
+  type FieldInstances,
+  registerGenericDerivation,
+  stdTypeclass,
+  writeFieldInstance,
+} from "@typesugar/macros";
 import { ALWAYS_EQUAL as EQ, mainOf, saidIn, type Files } from "./external-types-harness.js";
 
 /** The diagnostics of `main.ts`, without the `[TS…]` of hints that aren't about this. */
@@ -304,6 +311,77 @@ export type Sku = string & { readonly __brand: "Sku" };
       }
     ).filter((d) => d.includes("TS9053"));
     expect(codes).toEqual([]);
+  });
+});
+
+describe("a derive whose fields use a typeclass of another package", () => {
+  registerGenericDerivation(
+    { module: "@typesugar/transformer", name: "Row" },
+    {
+      typeclassName: "Row",
+      fieldTypeclass: null,
+      hasFieldInstance: () => true,
+      deriveProduct(ctx, _typeName, { fieldNames = [] }, { type }) {
+        const { typeChecker: checker, factory } = ctx;
+        const instances: FieldInstances = {
+          typeclass: stdTypeclass("Eq"),
+          // It could do without an instance for a list.
+          makeFrom: ({ type: list }) =>
+            checker.isArrayType(list)
+              ? { type: checker.getTypeArguments(list as ts.TypeReference)[0], make: (one) => one }
+              : undefined,
+        };
+        return factory.createArrayLiteralExpression(
+          fieldNames.map((name) => {
+            const field = checker.getTypeOfSymbol(type.getProperty(name)!);
+            return writeFieldInstance(ctx, instances, name, field);
+          })
+        );
+      },
+    }
+  );
+  const FILES = {
+    "row.ts": `import type { Eq } from "@typesugar/std";
+export interface Row<A> extends Array<Eq<any>> { of?: A }`,
+    "home.ts": `import type { Eq } from "@typesugar/std";
+export class Home { at = 1 }
+/** @impl */ export const eqHome: Eq<Home> = ${EQ};`,
+    "short.ts": `import type { Eq } from "@typesugar/std";
+export const helper = 1;
+/** @impl */ export const short: Eq<string> = ${EQ};`,
+  };
+  const derived = (code: string) => {
+    const { code: out, said } = mainOf({
+      ...FILES,
+      "main.ts": `import type { Row } from "./row.js";\n${code}`,
+    });
+    return { out, said: said.split("\n")[0] };
+  };
+
+  // `Ord` is an import of something else from that package.
+  it("uses that package's instances without a warning", () => {
+    const { out, said } = derived(`import type { Ord } from "@typesugar/std";
+import { Home } from "./home.js";
+/** @derive(Row) */ export interface Place { name: string; all: Home[] }`);
+    expect(said).toBe("");
+    expect(out).toMatch(/eqString, .*eqArray\(.*eqHome/);
+  });
+
+  it("uses a nearer one, with TS9053 if that came with an import of something else", () => {
+    const { out, said } = derived(`import type { Ord } from "@typesugar/std";
+import { helper } from "./short.js";
+/** @derive(Row) */ export interface Place { name: string }
+export { helper };`);
+    expect(said).toBe(
+      'warning: [TS9053] `name` is handled by short, which "./short.js" also exports, not by eqString'
+    );
+    expect(out).toContain("[short]");
+  });
+
+  it("finds them where the file imports nothing from that package", () => {
+    const { out, said } = derived(`/** @derive(Row) */ export interface Place { name: string }`);
+    expect(said).toBe("");
+    expect(out).toContain("eqString]");
   });
 });
 

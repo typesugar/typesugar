@@ -68,7 +68,10 @@ export interface Transformed {
   /** `severity: message` per file. */
   diagnostics: Record<string, string[]>;
   /** Per file: each diagnostic with the 1-based line and the source text it spans. */
-  located: Record<string, Array<{ severity: string; message: string; line: number; text: string }>>;
+  located: Record<
+    string,
+    Array<{ severity: string; message: string; help: string; line: number; text: string }>
+  >;
 }
 
 const compilerOptions: ts.CompilerOptions = {
@@ -141,6 +144,7 @@ export function transformAll(
     out.located[f] = ds.map((d) => ({
       severity: String(d.severity),
       message: d.message,
+      help: d.data?.help ?? "",
       line: files[f].slice(0, asWritten(d.start)).split("\n").length,
       text: files[f].slice(asWritten(d.start), asWritten(d.start + d.length)),
     }));

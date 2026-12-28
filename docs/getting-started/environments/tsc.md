@@ -268,6 +268,30 @@ If a patched build reports "Transform not found", check with `npx ts-patch check
 re-run `npx ts-patch install`, and make sure `@typesugar/transformer` is in
 `node_modules`.
 
+### std's methods on built-in types
+
+A patched `tsc` checks `(42).clamp(0, 100)` before typesugar makes it `clamp(42, 0, 100)`, and says that `clamp` does not
+exist (TS2339). Add std's declarations of these methods to the `types` of the tsconfig that the patched `tsc` uses:
+
+```json
+{
+  "compilerOptions": {
+    "types": ["@typesugar/std/globals"]
+  }
+}
+```
+
+They have the methods of std's own `Range` too, as in `(1).to(3).toArray()`. An object literal lacks them,
+so `const r: Range = { start: 1, end: 3, stride: 1, inclusive: true }` is an error there: make a range with `to`, `until`
+and `step`.
+
+The declarations are there whatever a file imports, so TypeScript doesn't say when the import of `clamp` is missing.
+typesugar does: each `n.clamp` or `n["clamp"]` that it can't turn into a function call is an error
+([TS9062](../../errors/TS9062.md)), which names the import to add or the function to call. It doesn't find a method that is taken out of its value,
+as in `const { isEven } = n`. A method that your own polyfill or the runtime declares too has no such error.
+
+`typesugar build`, the bundler plugins and the editor don't need this file. Don't list it for them.
+
 ## Next Steps
 
 - [Editor Setup](../editor-setup.md)

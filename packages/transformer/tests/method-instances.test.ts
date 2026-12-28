@@ -1211,7 +1211,6 @@ describe("a method that is called on `this`", () => {
 import type { Eq, Show } from "@typesugar/std";
 import "@typesugar/std/syntax/show";
 import "@typesugar/std/syntax/eq";
-void extend;
 ${tag}
 class Money {
   constructor(readonly cents: number) {}
@@ -1794,7 +1793,9 @@ void label;
 const x = { label: () => "own" } as { label: any } | undefined;
 export const is = [() => extend(x)?.label()];`,
     };
-    expect(both(files).says).toEqual([expect.stringContaining("has no method 'label'")]);
+    expect(both(files).says).toEqual([
+      expect.stringContaining("write `x?.label()` for the value's own"),
+    ]);
   });
 
   describe("a value with a method of its own, that merely fits into the union of an instance", () => {

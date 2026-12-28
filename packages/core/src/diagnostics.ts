@@ -864,20 +864,13 @@ export const TS9062: DiagnosticDescriptor = {
   severity: "error",
   category: DiagnosticCategory.TypeclassResolution,
   messageTemplate: "Method `{method}` does not exist on type `{type}`",
-  explanation: `The method \`{method}\` is called on \`{type}\`, but:
-1. It's not a native method of \`{type}\`
-2. No extension method \`{method}\` is in scope
+  explanation: `A \`{type}\` has no \`{method}\` when the program runs. \`@typesugar/std/globals\` only declares it,
+so that a ts-patched tsc, which checks the source before typesugar runs, accepts a call of std's
+function as a method.
 
-Extension methods require an import: the function named after the method,
-or an object of extension functions with a JSDoc @extension tag on its import
-(an imported object supplies extension methods only when its import opts in):
+typesugar makes that call a function call where the file imports the function:
 
-  import { capitalize } from "@typesugar/std";  // "hi".capitalize()
-
-  /** @extension */
-  import { StringExt } from "@typesugar/std";   // every StringExt member
-
-Or if it's a typeclass method, ensure the typeclass is in scope.`,
+  import { {method} } from "@typesugar/std";`,
   seeAlso: "https://typesugar.org/errors/TS9062",
 };
 
@@ -1437,7 +1430,7 @@ global registry).
 
 Fix one of:
 1. Import the module that provides the instance, e.g.:
-     import "@typesugar/effect/syntax/do";   // FlatMap/ParCombine for Effect
+     import "@typesugar/effect/syntax/do";   // Effect, and its Option, Either, Stream, STM
    (the std builtins — Array, Promise, Iterable, AsyncIterable — come with
    the "@typesugar/std/syntax/do" marker you already import for the labels)
 2. Declare an instance in this file:
@@ -1526,12 +1519,11 @@ export const TS9228: DiagnosticDescriptor = {
   severity: "error",
   category: DiagnosticCategory.MacroSyntax,
   messageTemplate:
-    "'{member}' of {kind} type '{type}' was not erased, and the value it is read from has no '{member}' at run time",
+    "'{member}' of @opaque type '{type}' was not erased, and the value it is read from has no '{member}' at run time",
   explanation: `A value of an @opaque type is its underlying value at run time: the members
 its interface declares don't exist on it. typesugar rewrites each use of one
-(b.value becomes b, o.map(f) becomes a call of the companion function). The
-same goes for the methods of an @adt type's variants. This use was left in
-the generated code, where it reads undefined or throws.
+(b.value becomes b, o.map(f) becomes a call of the companion function). This
+use was left in the generated code, where it reads undefined or throws.
 
 Reported when the expanded code is checked (typesugar check --check=expanded,
 and the checks that use it). A method call is reported by every check and build
@@ -1599,10 +1591,9 @@ export const TS9230: DiagnosticDescriptor = {
   code: 9230,
   severity: "error",
   category: DiagnosticCategory.MacroSyntax,
-  messageTemplate: "A value of {kind} type '{type}' has no '{member}' at run time, {consequence}",
+  messageTemplate: "A value of @opaque type '{type}' has no '{member}' at run time, {consequence}",
   explanation: `A value of an @opaque type is its underlying value at run time: the members
-its interface declares don't exist on it. The same goes for the methods of an
-@adt type's variants. typesugar rewrites a member where the code reads it from
+its interface declares don't exist on it. typesugar rewrites a member where the code reads it from
 the type itself (box.value becomes box). It can't where the value was given to
 another type that asks for the member, so the code there reads undefined or
 throws. TypeScript accepts the value, because the interface has the member.
@@ -1719,7 +1710,7 @@ export const TS9233: DiagnosticDescriptor = {
   category: DiagnosticCategory.MacroSyntax,
   messageTemplate: "This ?. can't be kept: {why}",
   explanation: `A ?. before a call that typesugar rewrites (an extension, a typeclass method,
-a method of an @opaque or @adt type) means what it means in JavaScript: when the
+a method of an @opaque type) means what it means in JavaScript: when the
 value is missing, nothing after the ?. runs, the arguments included, and the
 whole chain is undefined. In two forms that can't be done, and the call would
 do something else without a word:
@@ -1748,6 +1739,44 @@ do something else without a word:
      (user?.profile().save)();          // error
      user?.profile().save();`,
   seeAlso: "https://typesugar.org/errors/TS9233",
+};
+
+export const TS9236: DiagnosticDescriptor = {
+  code: 9236,
+  severity: "error",
+  category: DiagnosticCategory.MacroSyntax,
+  messageTemplate: "'{name}' isn't expanded here: it only works {where}",
+  explanation: `A macro is replaced where the file uses it, before the program runs. A constant,
+a parameter or a property that holds it is not such a use, so the call through it
+would reach the function that the package exports for the types' sake. That one
+throws, or does nothing at all:
+
+  import { comptime } from "typesugar";
+  import { is, parse, guardSchema } from "@typesugar/validate";
+
+  const atBuild = comptime;             // error
+  const checks = { is };                // error
+  parse(is<User>, data, guardSchema()); // error
+
+So is a call or a tag that is written in a form that isn't expanded, through two
+namespaces (P.T.comptime(…)), or a template's tag through one (T.regex\`…\`).
+
+Call the macro, and pass on what it gives:
+
+  const isUser = is<User>();
+  parse(isUser, data, guardSchema());
+
+For another name, or to offer a macro from a file of your own, use the import and
+the export themselves. They keep it a macro:
+
+  import { comptime as atBuild } from "typesugar";
+  export { is } from "@typesugar/validate";
+
+An object of macros is a namespace: export * as checks from "./checks.js".
+
+A macro whose function does the same job when it runs, such as pipe, can be used
+as a value. A macro package says which of its macros can't, with mustExpand.`,
+  seeAlso: "https://typesugar.org/errors/TS9236",
 };
 
 // ============================================================================
@@ -1840,6 +1869,7 @@ Valid:
   /** @impl Functor<Option> */      // Option<A> has one type param
   /** @impl Functor<Array> */       // Array<A> has one type param
   /** @impl Functor<Either<string>> */  // Partially applied: fixes E, varies A
+  /** @impl Functor<OptionF> */     // interface OptionF { __kind__: unknown; _: Option<this["__kind__"]> }
 
 Invalid:
   /** @impl Functor<number> */      // number is not a type constructor
@@ -1939,7 +1969,7 @@ Reasons:
   relying on it being propagated; the specialized copy couldn't pass it on.
 - The body, or a parameter's default, uses syntax typesugar rewrites: a labeled
   block (requires:), a macro call or decorator, an extension method, a method
-  of an @opaque or @adt type, or an operator that has an instance (p === q with
+  of an @opaque type, or an operator that has an instance (p === q with
   Eq's operators imported). It is rewritten in the function itself, not in a
   copy of it.
 - The function, or an instance's method, uses a name that isn't in scope at the
@@ -2394,6 +2424,7 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9231, TS9231],
   [9232, TS9232],
   [9233, TS9233],
+  [9236, TS9236],
 
   // HKT Issues (9300-9399)
   [9301, TS9301],

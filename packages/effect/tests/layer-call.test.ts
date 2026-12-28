@@ -904,10 +904,9 @@ export const prog = Out;
   });
 });
 
-describe("effect 3.0, the oldest supported", () => {
+describe("effect 3.11, the oldest supported", () => {
   it("reads its tags and Effects", () => {
-    // `Tag.Identifier` came in 3.6, and a Ref is an Effect from 3.8.
-    const oldEffect = fs.realpathSync(path.join(packageRoot, "node_modules", "effect-3.0"));
+    const oldEffect = fs.realpathSync(path.join(packageRoot, "node_modules", "effect-3.11"));
     const e = expand(
       {
         "a.ts": `import { Context, Effect, Ref } from "effect";
@@ -931,8 +930,8 @@ export const prog = Effect.flatMap(SumTag, (s) => s.get());
     );
     expect(e.errors).toEqual([]);
     expect(e.code["a.ts"]).toContain("sumLive = Layer.effect(");
-    const m = run(e.code, "a.ts", "effect-3.0");
-    const old = req("effect-3.0").Effect;
+    const m = run(e.code, "a.ts", "effect-3.11");
+    const old = req("effect-3.11").Effect;
     expect(old.runSync(old.provide(m.prog, m.app))).toBe(7);
   });
 });

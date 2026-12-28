@@ -19,6 +19,8 @@ import {
   scanImportsForScope,
   createCodePrinter,
   createMacroContext,
+  type MacroContextImpl,
+  type MacroDiagnostic,
   HygieneContext,
   type ExpansionRecord,
   type RawSourceMap,
@@ -59,6 +61,7 @@ import {
 import { setCfgConfig, clearDerivationCaches } from "@typesugar/macros";
 import {
   MacroTransformer,
+  reportOnlyDeclaredIn,
   REQUIRED_GUARD_MODULE,
   isCoveredByRequiredGuard,
   labelImportFixes,
@@ -474,7 +477,23 @@ export function macroTransformerFactory(
     );
   }
 
-  return (context: ts.TransformationContext) => {
+  return (context: ts.TransformationContext & { addDiagnostic?: (d: ts.Diagnostic) => void }) => {
+    const report = (diagnostic: ts.Diagnostic): void => {
+      context.addDiagnostic?.(diagnostic);
+      // Side channel: program.emit() drops context.addDiagnostic output.
+      reportDiagnostic(diagnostic);
+    };
+    const reportMacroDiagnostics = (ctx: MacroContextImpl): void => {
+      for (const diagnostic of ctx.getDiagnostics()) {
+        const tsDiagnostic = asTsDiagnostic(diagnostic, ctx.sourceFile);
+        report(tsDiagnostic);
+        if (!verbose) continue;
+        const { line } = ctx.sourceFile.getLineAndCharacterOfPosition(tsDiagnostic.start!);
+        const loc = diagnostic.node ? ` at ${ctx.sourceFile.fileName}:${line + 1}` : "";
+        const prefix = diagnostic.severity.toUpperCase();
+        console.log(`[typesugar ${prefix}]${loc} ${diagnostic.message}`);
+      }
+    };
     return (sourceFile: ts.SourceFile) => {
       if (verbose) {
         console.log(`[typesugar] Processing: ${sourceFile.fileName}`);
@@ -504,16 +523,13 @@ export function macroTransformerFactory(
           source: "typesugar",
         };
         attachDiagnosticData(diagnostic, diagnosticDataFromDescriptor(descriptor, { message }));
-        (
-          context as ts.TransformationContext & { addDiagnostic?: (d: ts.Diagnostic) => void }
-        ).addDiagnostic?.(diagnostic);
-        reportDiagnostic(diagnostic);
+        report(diagnostic);
       }
 
       // Scan for imports and opt-out directives
       scanImportsForScope(sourceFile, globalResolutionScope, program);
 
-      // @opaque / @adt types are found by declaration through
+      // @opaque types are found by declaration through
       // @typesugar/core's per-Program index (PEP-060 D2), whichever file is
       // transformed first; this registers the providers that derive them.
       ensureTypeRewriteProviders();
@@ -524,6 +540,9 @@ export function macroTransformerFactory(
         if (verbose) {
           console.log(`[typesugar] Skipping: ${sourceFile.fileName} (opted out)`);
         }
+        const ctx = createMacroContext(program, sourceFile, context, hygiene);
+        reportOnlyDeclaredIn(ctx);
+        reportMacroDiagnostics(ctx);
         return sourceFile;
       }
 
@@ -556,92 +575,11 @@ export function macroTransformerFactory(
             })
           );
         } else {
-          (
-            context as ts.TransformationContext & { addDiagnostic?: (d: ts.Diagnostic) => void }
-          ).addDiagnostic?.(warning);
-          reportDiagnostic(warning);
+          report(warning);
         }
       }
 
-      // Report diagnostics through the TS diagnostic pipeline
-      const macroDiagnostics = ctx.getDiagnostics();
-      for (const diag of macroDiagnostics) {
-        // Safely get start position - synthetic nodes throw on getStart
-        let start = 0;
-        let length = 0;
-        if (diag.node) {
-          if (diag.node.pos >= 0 && diag.node.end > diag.node.pos) {
-            start = diag.node.pos;
-            length = diag.node.end - diag.node.pos;
-            try {
-              const nodeSourceFile = diag.node.getSourceFile?.();
-              if (nodeSourceFile) {
-                const textStart = diag.node.getStart(nodeSourceFile);
-                if (textStart >= start && textStart < diag.node.end) {
-                  start = textStart;
-                  length = diag.node.end - textStart;
-                }
-              }
-            } catch {
-              // Keep the pos/end values if getStart fails
-            }
-          } else {
-            try {
-              start = diag.node.getStart(sourceFile);
-              length = diag.node.getWidth(sourceFile);
-            } catch {
-              // Keep zero values
-            }
-          }
-        }
-        // A synthetic node (a JSDoc tag's parsed arguments) has no position:
-        // getStart() returns -1, and a negative start crashed the CLI's
-        // diagnostic printer ("position cannot precede the beginning of the
-        // file") instead of reporting the error.
-        if (start < 0 || length < 0) {
-          start = 0;
-          length = 0;
-        }
-
-        const errorCode =
-          diag.code ??
-          (() => {
-            const m = diag.message.match(/\[TS(\d{4})\]/);
-            return m ? parseInt(m[1], 10) : 9999;
-          })();
-
-        const tsDiag: ts.Diagnostic & { __typesugarSuggestion?: string } = {
-          file: sourceFile,
-          start,
-          length,
-          messageText: `[typesugar] ${diag.message}`,
-          category: categoryOf(diag.severity),
-          code: errorCode,
-          source: "typesugar",
-        };
-        if (diag.suggestion) {
-          tsDiag.__typesugarSuggestion = diag.suggestion;
-        }
-
-        attachDiagnosticData(tsDiag, diag.data);
-
-        const ctxWithDiag = context as ts.TransformationContext & {
-          addDiagnostic?: (diag: ts.Diagnostic) => void;
-        };
-        if (ctxWithDiag.addDiagnostic) {
-          ctxWithDiag.addDiagnostic(tsDiag);
-        }
-        // Side channel: program.emit() drops context.addDiagnostic output.
-        reportDiagnostic(tsDiag);
-
-        if (verbose) {
-          const prefix = diag.severity.toUpperCase();
-          const loc = diag.node
-            ? ` at ${sourceFile.fileName}:${sourceFile.getLineAndCharacterOfPosition(start).line + 1}`
-            : "";
-          console.log(`[typesugar ${prefix}]${loc} ${diag.message}`);
-        }
-      }
+      reportMacroDiagnostics(ctx);
 
       detachScratchArrowTokens(result as ts.SourceFile);
 
@@ -651,6 +589,31 @@ export function macroTransformerFactory(
       return result as ts.SourceFile;
     };
   };
+}
+
+/** A macro's `diagnostic` of `file`, as TypeScript has them. */
+function asTsDiagnostic(diagnostic: MacroDiagnostic, file: ts.SourceFile): ts.Diagnostic {
+  const { node, message, severity, suggestion, data } = diagnostic;
+  const code = diagnostic.code ?? Number(/\[TS(\d{4})\]/.exec(message)?.[1] ?? 9999);
+  const result: ts.Diagnostic & { __typesugarSuggestion?: string } = {
+    file,
+    ...spanOf(node),
+    messageText: `[typesugar] ${message}`,
+    category: categoryOf(severity),
+    code,
+    source: "typesugar",
+  };
+  if (suggestion) result.__typesugarSuggestion = suggestion;
+  attachDiagnosticData(result, data);
+  return result;
+}
+
+/** Where `node` stands in its file: at the start, for a synthetic one, whose position is -1. */
+function spanOf(node: ts.Node | undefined): { start: number; length: number } {
+  if (!node || node.pos < 0) return { start: 0, length: 0 };
+  // `getStart` needs the parents that lead to the file.
+  const start = node.getSourceFile() ? node.getStart() : node.pos;
+  return { start, length: node.end - start };
 }
 
 function categoryOf(severity: TransformDiagnostic["severity"]): ts.DiagnosticCategory {

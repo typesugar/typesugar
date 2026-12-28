@@ -112,3 +112,41 @@ export async function expandAndRun(
   }
   return { exports: await execute(expanded.code, opts.globals, opts.modules), expanded };
 }
+
+// Shared by every typecheck() call, so library files are parsed and bound once.
+let lastProgram: ts.Program | undefined;
+const sources = new Map<string, ts.SourceFile | undefined>();
+
+/**
+ * Type-check `code` as a module in this tests directory, against this package's
+ * src, and return the diagnostics for that file only (as "TSxxxx: message" strings).
+ */
+export function typecheck(input: string): string[] {
+  const code = input.replaceAll('"@typesugar/sql"', '"../src/index.js"');
+  const file = path.join(path.dirname(VIRTUAL_FILE), "__typecheck_input__.ts");
+  const options: ts.CompilerOptions = {
+    target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    strict: true,
+    noEmit: true,
+    skipLibCheck: true,
+    types: ["node"],
+  };
+  const host = ts.createCompilerHost(options);
+  const origGet = host.getSourceFile.bind(host);
+  host.getSourceFile = (f, lang, ...rest) =>
+    f === file
+      ? ts.createSourceFile(f, code, lang, true)
+      : (sources.get(f) ?? sources.set(f, origGet(f, lang, ...rest)).get(f));
+  const origExists = host.fileExists.bind(host);
+  host.fileExists = (f) => f === file || origExists(f);
+  const origRead = host.readFile.bind(host);
+  host.readFile = (f) => (f === file ? code : origRead(f));
+  const program = ts.createProgram([file], options, host, lastProgram);
+  lastProgram = program;
+  const sf = program.getSourceFile(file)!;
+  return [...program.getSyntacticDiagnostics(sf), ...program.getSemanticDiagnostics(sf)].map(
+    (d) => `TS${d.code}: ${ts.flattenDiagnosticMessageText(d.messageText, "\n")}`
+  );
+}

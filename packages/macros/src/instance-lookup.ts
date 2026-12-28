@@ -51,13 +51,13 @@ import {
   instanceScanner,
   isAutomatic,
   isExportedAsType,
-  isTypeDeclaration,
   type ScannedInstance,
 } from "./instance-scanner.js";
 import type { InstanceType, OtherTypes } from "./generic-instance.js";
 import { genericOtherFits, knownType } from "./later-types.js";
 import { keptBy } from "./supposed.js";
 import type { WantedArgument } from "./type-arguments.js";
+import { isTypeDeclaration } from "./type-declarations.js";
 import { aliasUsesOf, isSameType, withoutThis } from "./same-type.js";
 import {
   type Bindings,
@@ -935,6 +935,18 @@ function lookUpPart(
   if (isFound(found) || found.why !== "missing" || found.sought !== sought) return found;
   const apart = search.takeApart?.(sought, steps) ?? found;
   return typeof apart === "function" ? { sought, apart } : apart;
+}
+
+/** {@link findInstance}, for a derive that says in `search` what it does where nothing fits. */
+export function findPart(
+  ctx: AskingContext,
+  sought: InstanceType,
+  search: Search,
+  steps: readonly Step[] = []
+): Part | Failure {
+  const part = lookUpPart(ctx, sought, search, steps);
+  if (isFailure(part) || isTakenApart(part) || !search.at) return part;
+  return tooEarly(ctx, part, search.at, steps) ?? part;
 }
 
 /** The alias that ends the walk from the type, if an instance is for a use of it. */

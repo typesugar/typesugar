@@ -54,7 +54,8 @@ import {
   assertSafeIdentifier,
   renderFragment,
 } from "./dialect.js";
-import { Read, Write, SqlRow } from "./meta.js";
+import type { SqlRow } from "./row.js";
+import type { Read, Write } from "./typeclasses.js";
 
 // ============================================================================
 // Type-Level Utilities
@@ -444,12 +445,13 @@ function tupleSegments(n: number, prefix = "(", suffix = ")"): string[] {
  * @example
  * ```typescript
  * const user = { name: "Alice", email: "alice@example.com" };
- * const values = valuesTyped(UserMeta, user);
+ * const values = valuesTyped(NewUser.Write, user);
  * // TypedFragment<[string, string], Unit>
  * // SQL: "(?, ?)"
  * ```
  */
-export function valuesTyped<A>(meta: Write<A>, value: A): TypedFragment<unknown[], Unit> {
+export function valuesTyped<A>(meta: Write<A>, value: NoInfer<A>): TypedFragment<unknown[], Unit> {
+  // `NoInfer`, because a `value` that lacks a field would give an `A` that lacks it too.
   const params = meta.write(value);
   return new TypedFragment(tupleSegments(params.length), params as readonly SqlParam[]);
 }
@@ -459,7 +461,7 @@ export function valuesTyped<A>(meta: Write<A>, value: A): TypedFragment<unknown[
  */
 export function valuesManyTyped<A>(
   meta: Write<A>,
-  values: readonly A[]
+  values: readonly NoInfer<A>[]
 ): TypedFragment<unknown[], Unit> {
   if (values.length === 0) throw new Error("valuesManyTyped needs at least one row");
 
@@ -489,7 +491,7 @@ export function valuesManyTyped<A>(
  * @example
  * ```typescript
  * const updates = { name: "Bob", email: "bob@example.com" };
- * const setClause = setTyped(UserWrite, updates);
+ * const setClause = setTyped(User.Write, updates);
  * // SQL: "name = $1, email = $2"
  * ```
  */

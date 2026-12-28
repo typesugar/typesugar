@@ -252,6 +252,8 @@ function insteadText(
 ): { not: string; help?: string } {
   const { instead } = use;
   const { instance } = use.found;
+  // The field's own typeclass: `Get`, where `typeclass` is the derived `Read`.
+  const { typeclass: own } = use.found.sought;
   const isEq = typeclass.name === "Eq";
   const gets = fieldsGet(report, [use], instance.identity, isBroughtIn);
   if (instead === undefined || instead === "in place") {
@@ -260,25 +262,22 @@ function insteadText(
     return {
       not: !isEq ? "by the derive itself" : isWhole ? "with ===" : "element by element",
       help:
-        declareShipped(ctx, typeclass, instance, to, gets) ??
-        adviceFor(ctx, { typeclass, types: [], gets }, undefined, { to, now: instance }, ["untag"])
-          ?.help,
+        declareShipped(ctx, own, instance, to, gets) ??
+        adviceFor(ctx, { typeclass: own, types: [], gets }, undefined, { to, now: instance }, [
+          "untag",
+        ])?.help,
     };
   }
   const words = { to: `To use ${foundText(instead)}`, now: instance };
   return {
     not: `${isEq ? "with" : "by"} ${nameOf(instead.instance)}`,
-    help: adviceFor(ctx, useOf(ctx, typeclass, use, gets), instead, words)?.help,
+    help: adviceFor(ctx, useOf(ctx, use, gets), instead, words)?.help,
   };
 }
 
 /** The lookup of `use`, for a line that says what to write instead. */
-function useOf(
-  ctx: MacroContext,
-  typeclass: TypeclassRef,
-  { type, goal }: FieldUse,
-  gets: Use["gets"]
-): Use {
+function useOf(ctx: MacroContext, { type, goal, found }: FieldUse, gets: Use["gets"]): Use {
+  const { typeclass } = found.sought;
   return { typeclass, types: [typeOfGoal(ctx, goal, type)], gets };
 }
 
@@ -294,7 +293,7 @@ function reportBroughtIn(
   const { found, instead } = first;
   const { instance } = found;
   const gets = fieldsGet(report, uses, undefined, isBroughtIn);
-  const keep = keepBroughtIn(ctx, useOf(ctx, typeclass, first, gets), found);
+  const keep = keepBroughtIn(ctx, useOf(ctx, first, gets), found);
   const { names, isOne } = fieldNames(uses);
   const verb =
     typeclass.name === "Eq"

@@ -7,7 +7,7 @@
  * Implementation is split across focused modules:
  *   - transformer-utils.ts: pure utility functions
  *   - import-resolution.ts: import tracking, cleanup, and macro resolution
- *   - specialization.ts: auto-specialization and return-type specialization
+ *   - specialization.ts: auto-specialization
  *   - macro-helpers.ts: JSDoc macros, decorator parsing/sorting, derives
  *   - rewriting.ts: extension methods, operators, HKT, tagged templates
  */
@@ -92,6 +92,7 @@ import {
   valueSlotAt,
   errorCount,
 } from "./label-value.js";
+import { reportMacroValues } from "./macro-values.js";
 import { reportRetiredDirective, reportRetiredImports } from "./retired-names.js";
 
 import {
@@ -116,7 +117,6 @@ import {
 
 import {
   tryAutoSpecialize as tryAutoSpecializeFn,
-  tryReturnTypeDrivenSpecialize as tryReturnTypeDrivenSpecializeFn,
   isAloneAt,
   tryInlineDerivedInstanceCall as tryInlineDerivedInstanceCallFn,
   eliminateDeadDerivedInstances as eliminateDeadDerivedInstancesFn,
@@ -163,6 +163,8 @@ import {
 } from "./method-sugar.js";
 import { generatedScopesOf } from "./generated-scope.js";
 import { tagMacroOutput } from "./origin-tags.js";
+import { isAccess } from "./chain-start.js";
+import { reportOnlyDeclared } from "./std-globals.js";
 
 /**
  * A short name for the macro invocation `node`, for messages about errors in
@@ -1558,6 +1560,11 @@ class MacroTransformer {
       reportLabelImportProblems(this.ctx);
       reportRetiredDirective(this.ctx);
       reportRetiredImports(this.ctx);
+      reportMacroValues(
+        this.ctx,
+        (at, name, kind) => this.resolveMacroFromSymbol(at, name, kind),
+        cleanedStatements
+      );
       reportUnfilledLabelValues(this.ctx, cleanedStatements, this.failedLabelValues);
       this.reportUnresolvedSyntaxMarkers();
     }
@@ -1667,16 +1674,6 @@ class MacroTransformer {
         return inlineInput === node
           ? derivedInlineResult
           : preserveSourceMap(derivedInlineResult, node);
-      }
-
-      const returnTypeResult = tryReturnTypeDrivenSpecializeFn(
-        this.ctx,
-        this.verbose,
-        this.specCache,
-        node
-      );
-      if (returnTypeResult !== undefined) {
-        return this.visitRewrittenCall(returnTypeResult, node);
       }
     }
 
@@ -1883,7 +1880,7 @@ class MacroTransformer {
     // @opaque constructor call erasure -- `Some(x)` -> `x`, `None()` -> `null`.
     // Dispatched here (after decorators/labels/JSDoc/tagged-templates/type-refs/
     // extension-method rewriting), matching legacy's position -- NOT earlier,
-    // alongside auto-specialize/derived-inline/return-type-specialize, so that
+    // alongside auto-specialize/derived-inline, so that
     // those checks get first crack at an identifier-callee call expression.
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
       const ctorResult = tryEraseOpaqueConstructorCallFn(
@@ -1967,6 +1964,7 @@ class MacroTransformer {
         return accessorResult;
       }
     }
+    if (isAccess(node)) reportOnlyDeclared(this.ctx, node);
 
     if (ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node)) {
       const result = tryTransformHKTDeclarationFn(

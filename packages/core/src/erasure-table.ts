@@ -7,13 +7,6 @@
 import type * as ts from "typescript";
 import { sharedAcrossBuilds } from "./shared-state.js";
 
-/** A name the checked text needs and the file may not import. */
-export interface KeptImport {
-  readonly name: string;
-  readonly as: string;
-  readonly module: string;
-}
-
 export interface Erasure {
   /** The expression as written, around the value as it is now. */
   readonly keep: (value: ts.Expression) => ts.Expression;
@@ -23,8 +16,6 @@ export interface Erasure {
   readonly isRead?: boolean;
   /** Must a check of the expanded program confirm that the value read is an erased one? */
   readonly isUnsure?: boolean;
-  /** What `keep` refers to that must be imported in the checked text. */
-  readonly imports?: readonly KeptImport[];
   /** On a copy with no positions: what `keep` gives must have none either. */
   readonly detached?: boolean;
 }

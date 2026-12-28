@@ -38,7 +38,7 @@ compiler.
 | [TS9053](./TS9053.md) | Warning | `{fields} {uses} {instance}, which {module} also exports, not {instead}` |
 | [TS9054](./TS9054.md) | Warning | `{subject} now {answer}. typesugar 0.5 {before}` |
 | [TS9060](./TS9060.md) | Warning | ``Typeclass `{name}` is not in scope`` |
-| [TS9062](./TS9062.md) *(reserved)* | Error | `` Method `{method}` does not exist on type `{type}` `` |
+| [TS9062](./TS9062.md) | Error | `` Method `{method}` does not exist on type `{type}` `` |
 | [TS9063](./TS9063.md) *(reserved)* | Info | ``Did you mean to import `{symbol}` from `{module}`?`` |
 
 ## Macro Syntax
@@ -72,12 +72,13 @@ compiler.
 | [TS9225](./TS9225.md) | Error | `No {typeclass} instance for '{brand}' is in scope` |
 | [TS9226](./TS9226.md) | Error | `Non-exhaustive match — missing {what}: {missing}` |
 | [TS9227](./TS9227.md) | Error | `{message}` |
-| [TS9228](./TS9228.md) | Error | `'{member}' of {kind} type '{type}' was not erased, and the value it is read from has no '{member}' at run time` |
+| [TS9228](./TS9228.md) | Error | `'{member}' of @opaque type '{type}' was not erased, and the value it is read from has no '{member}' at run time` |
 | [TS9229](./TS9229.md) | Error | `'{label}:' cannot be used as a value here: {why}` |
-| [TS9230](./TS9230.md) | Error | `A value of {kind} type '{type}' has no '{member}' at run time, {consequence}` |
+| [TS9230](./TS9230.md) | Error | `A value of @opaque type '{type}' has no '{member}' at run time, {consequence}` |
 | [TS9231](./TS9231.md) | Warning | `'{name}' in this pattern is a new name that matches any value, not the constant '{name}'` |
 | [TS9232](./TS9232.md) | Error | `{form} was removed: {instead}` |
 | [TS9233](./TS9233.md) | Error | `This ?. can't be kept: {why}` |
+| [TS9236](./TS9236.md) | Error | `'{name}' isn't expanded here: it only works {where}` |
 
 ## Derive
 

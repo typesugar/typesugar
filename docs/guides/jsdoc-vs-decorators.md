@@ -1,7 +1,7 @@
 # JSDoc Tags and Decorators
 
 Write TypeSugar's attribute macros (`@derive`, `@typeclass`, `@impl`, `@reflect`,
-`@adt`, `@hkt`, `@extension`, `@tailrec`, and friends) as JSDoc tags, on every
+`@hkt`, `@extension`, `@tailrec`, and friends) as JSDoc tags, on every
 declaration:
 
 ```typescript
@@ -63,7 +63,7 @@ macro tag on a function (`/** @typeclass */`, …) is ignored with the warning
 ignored." `@derive` on a function, a `const` or an `enum` is an error,
 [TS9102](/errors/TS9102): it only goes on an interface, class or type alias.
 
-On a class member, the tags that run a macro are `@cfgAttr`, `@effect`, `@pure`, `@compiled`, `@fused`
+On a class member, the tags that run a macro are `@cfgAttr`, `@effect`, `@pure`, `@compiled`
 and those of macros that [say so](/writing-macros/attribute-macros#arguments-in-a-jsdoc-tag).
 Any other tag on a method or property runs none (`@op`, which `@typeclass` reads, is not a macro).
 
@@ -151,7 +151,7 @@ class or class member, or use a function call such as `cfg(condition, value)`. T
 until the error is fixed.
 
 For any other macro, the text after the tag is documentation: `/** @tailrec(see below) */` is
-`/** @tailrec */`. `@derive`, `@typeclass`, `@impl`, `@opaque` and `@adt` each read their own text.
+`/** @tailrec */`. `@derive`, `@typeclass`, `@impl` and `@opaque` each read their own text.
 
 ## Why TS1206 happens
 

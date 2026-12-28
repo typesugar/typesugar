@@ -867,7 +867,7 @@ export function getRemoveComment(node: ts.Node): string | undefined {
  * `@example`'s unfenced lines is real: JSDoc ends the example there.
  *
  * TypeScript's JSDoc parser treats any whitespace-preceded `@word` as a tag,
- * so prose ("Parsed from @adt tag."), nested example comments
+ * so prose ("Parsed from @opaque tag."), nested example comments
  * (` * /** @hkt *\/`) and fenced examples (` * @derive(Read)` between ```)
  * all come back from `ts.getJSDocTags`. Those must not dispatch macros.
  *

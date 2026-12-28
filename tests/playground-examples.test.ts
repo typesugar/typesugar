@@ -473,6 +473,7 @@ function buildModuleRegistry(): Record<string, Record<string, unknown>> {
   register("@typesugar/mapper", () => require("@typesugar/mapper"));
   register("@typesugar/math", () => require("@typesugar/math"));
   register("@typesugar/effect", () => require("@typesugar/effect"));
+  register("@typesugar/effect/syntax/do", () => require("@typesugar/effect/syntax/do"));
   register("effect", () => require("effect"));
 
   return modules;

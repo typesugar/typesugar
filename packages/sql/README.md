@@ -29,7 +29,7 @@ interface User {
   name: string;
 }
 
-// Row decoder (or generate it: import `Read` and put `/** @derive(Read) */` on `User` → ReadUser)
+// Row decoder (or generate it: import `Read` and put `/** @derive(Read) */` on `User`, for `User.Read`)
 const ReadUser = deriveRead<User>({ id: { meta: Meta.int }, name: { meta: Meta.string } });
 
 // A pure description of a database program — nothing runs yet
@@ -40,7 +40,7 @@ const getUserName = (id: number) =>
   ).map((user) => user?.name ?? "nobody");
 
 // Your driver's own pool, and the instance that says how to use it
-const transactor = Transactor.fromPool(new pg.Pool(), pgPool);
+const transactor = Transactor.fromPool(new pg.Pool(), pgPool());
 const userName = await transactor.run(getUserName(1));
 ```
 

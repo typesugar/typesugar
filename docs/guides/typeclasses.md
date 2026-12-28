@@ -345,7 +345,7 @@ interface Order {
 
 The output keeps each instance that is built in a variable, and fills it on first use: `(eqSet_Money ??= eqSet(Money.Eq)).equals(…)`. A file builds each one once.
 
-`summon`, `= implicit()`, an instance's method and the fields of a derived `Eq` or `Clone` use them. An operator doesn't yet, and nor do the fields of other derives.
+`summon`, `= implicit()`, an instance's method and the fields of a derived `Eq` or `Clone`, and of sql's `Read`, `Write` and `Codec`, use them. An operator doesn't yet, and nor do the fields of other derives.
 
 **What can be one.** Each parameter is a typeclass applied to one of the function's own type parameters, the return type is written, and each type parameter is part of the type that it makes an instance for. One that asks for a value, such as `eqBy<A>(key: (a: A) => string)`, can't: typesugar can only pass instances. A tag on a function that can't work is an error, [TS9012](/errors/TS9012), which says why. A generic instance can always be called by hand, `showSet(showNumber)`.
 
@@ -367,14 +367,21 @@ The first type finds the instance, and TypeScript checks the others at the call.
 
 `summon` has no call for TypeScript to check, so write the instance's own types there: `summon<Convert<Set<number>, number[]>>()`, not `readonly number[]`. A type parameter inside an object type without a name can't be compared: for an instance that makes a `{ run(): A }`, `summon` finds nothing. A type that is worked out from the first, such as `keyof R`, is taken as you write it.
 
-**For every type under a bound.** `Schema<S, …>` for each `S` that extends `ZodType`, whichever of Zod's classes it is:
+**For every type under a bound.** `Parser<S, …>` for each `S` that extends `ZodType`, whichever of Zod's classes it is:
 
 ```typescript
+/** @typeclass */
+interface Parser<S, A> {
+  parse(schema: S, value: unknown): A;
+}
+
 /** @impl */
-export function zodSchema<S extends ZodType>(): Schema<S, output<S>> {
+export function zodParser<S extends ZodType>(): Parser<S, output<S>> {
   return { parse: (schema, value) => schema.parse(value) };
 }
 ```
+
+`@typesugar/validate` has [one like it](./validate.md#schemas) for the schemas of every library.
 
 The bound has to say something. `S` alone and `S extends {}` would fit nearly every type, so they are TS9012. So is a bound with `null` or `undefined` in it, such as `S extends string | null`. A value of type `any` or `never` meets no bound.
 

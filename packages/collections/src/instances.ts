@@ -19,13 +19,11 @@ const indexed: Seq<ArrayLike<any>, any> = {
   nth: (s, index) => (index >= 0 && index < s.length ? s[index] : undefined),
 };
 
-/** @impl */
-export function arraySeqOf<A>(): Seq<A[], A> {
-  return indexed;
-}
-
-/** @impl */
-export function readonlyArraySeqOf<A>(): Seq<readonly A[], A> {
+/**
+ * For every array type: `A[]`, `readonly A[]` and tuples.
+ * @impl
+ */
+export function arraySeqOf<S extends readonly unknown[]>(): Seq<S, S[number]> {
   return indexed;
 }
 

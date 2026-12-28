@@ -10,7 +10,7 @@
  *
  * ## Type Inference
  * - `sql$` macro for compile-time type derivation from SQL
- * - `@derive(Meta)` for automatic encoder/decoder generation
+ * - `@derive(Read)`, `@derive(Write)` and `@derive(Codec)` for the instances of a row type
  *
  * ## Pure Database Operations
  * - `ConnectionIO` free monad for composable, pure database code
@@ -33,7 +33,7 @@
  * `;
  *
  * // Pure database program
- * const program = ConnectionIO.query(findUser.toQuery(), ReadUser)
+ * const program = ConnectionIO.query(findUser.toQuery(), User.Read)
  *   .flatMap(user => user
  *     ? ConnectionIO.pure(user)
  *     : ConnectionIO.execute(insertDefaultUser).map(() => null));
@@ -66,10 +66,6 @@ export {
   assertSafeIdentifier,
   renderFragment,
 } from "./dialect.js";
-
-// Legacy ConnectionIO/Transactor (simple, lightweight)
-export { ConnectionIO as SimpleConnectionIO, Transactor as SimpleTransactor } from "./types.js";
-export type { DbConnection as SimpleDbConnection } from "./types.js";
 
 // ============================================================================
 // SQL Typeclasses — Doobie-style type mapping with auto-derivation
@@ -104,40 +100,9 @@ export type {
   DeriveColumn,
 } from "./typeclasses.js";
 
-// Use @derive(Read), @derive(Write), @derive(Codec), @derive(Meta) to generate
-// instances. The macro *definitions* import `typescript` and live in the
+// Use @derive(Read), @derive(Write), @derive(Codec) to generate
+// instances. What derives them imports `typescript` and lives in the
 // `./macros` entry (PEP-050), not in this runtime `.` entry.
-
-// Legacy Meta exports (deprecated - use typeclasses.ts)
-// remove-in 1.0.0: the Legacy* types
-export type {
-  Get as LegacyGet,
-  Put as LegacyPut,
-  Meta as LegacyMeta,
-  Read as LegacyRead,
-  Write as LegacyWrite,
-  SqlRow as LegacySqlRow,
-  SqlTypeName as LegacySqlTypeName,
-} from "./meta.js";
-
-export {
-  makeGet,
-  makePut,
-  makeMeta,
-  stringMeta,
-  numberMeta,
-  intMeta,
-  bigintMeta,
-  booleanMeta,
-  dateMeta,
-  dateOnlyMeta,
-  uuidMeta,
-  jsonMeta,
-  bufferMeta,
-  nullable,
-  optional,
-  arrayMeta,
-} from "./meta.js";
 
 // ============================================================================
 // Typed Fragments — Type-tracked SQL composition
@@ -192,7 +157,7 @@ export { flatMapConnectionIO } from "./do-instances.js";
 // ============================================================================
 // Query Builder DSL (runtime)
 // ============================================================================
-// The compile-time SQL macros (`sql`, `sql$`, `@derive(Meta|Read|
+// The compile-time SQL macros (`sql`, `sql$`, `@derive(Read|
 // Write|Codec)`) and `validateSqlSyntax` import `typescript`
 // and live in the `./macros` entry (PEP-050) — NOT in this runtime `.` entry.
 
@@ -214,7 +179,7 @@ export type { SelfRunningQueryable } from "./queryable.js";
 import { Fragment, SqlParam } from "./types.js";
 import { SegmentBuilder, isFragmentLike } from "./dialect.js";
 import { TypedFragment } from "./typed-fragment.js";
-import type { SqlRow as _SqlRow } from "./meta.js";
+import type { SqlRow as _SqlRow } from "./row.js";
 
 /** Splice segments + interpolations, inlining Fragment/TypedFragment interpolations. */
 function buildSegments(

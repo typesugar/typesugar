@@ -3,7 +3,7 @@
  *
  * This example demonstrates the full Doobie-like capabilities:
  *
- * 1. Meta/Get/Put typeclasses with @derive(Meta)
+ * 1. Meta/Get/Put typeclasses with @derive(Codec)
  * 2. Type-safe fragments with sql$
  * 3. Composable query building
  * 4. ConnectionIO for pure database operations
@@ -19,15 +19,10 @@ import {
   
   // Meta typeclasses
   Meta,
+  Codec,
   Read,
   Write,
   SqlRow,
-  stringMeta,
-  numberMeta,
-  booleanMeta,
-  dateMeta,
-  nullable,
-  optional,
   
   // Fragment combinators
   andTyped,
@@ -58,12 +53,12 @@ import {
 } from "@typesugar/sql";
 
 // ============================================================================
-// 1. Define Schema Types with @derive(Meta)
+// 1. Define Schema Types with @derive(Codec)
 // ============================================================================
 
 /**
- * @derive(Meta)
- * User table schema - automatically generates UserMeta
+ * @derive(Codec)
+ * User table schema
  */
 interface User {
   id: number;
@@ -77,34 +72,27 @@ interface User {
   updatedAt: Date | null;
 }
 
-// @derive(Meta) generates UserMeta (a Read<User> & Write<User>), roughly:
-// const UserMeta: Read<User> & Write<User> = {
-//   _tag: "Meta",
-//   columns: ["id", "name", "email", "is_active", "created_at", "updated_at"],
+// @derive(Codec) writes `User.Codec`, a Read<User> and a Write<User>:
 //
-//   read: (row: SqlRow): User | null => ({
-//     id: numberMeta.unsafeGet(row.id),
-//     name: stringMeta.unsafeGet(row.name),
-//     email: stringMeta.unsafeGet(row.email),
-//     isActive: booleanMeta.unsafeGet(row.is_active),
-//     createdAt: dateMeta.unsafeGet(row.created_at),
-//     updatedAt: nullable(dateMeta).get(row.updated_at),
-//   }),
-//
-//   unsafeRead: (row: SqlRow): User => UserMeta.read(row)!,
-//
-//   write: (user: User): readonly unknown[] => [
-//     numberMeta.put(user.id),
-//     stringMeta.put(user.name),
-//     stringMeta.put(user.email),
-//     booleanMeta.put(user.isActive),
-//     dateMeta.put(user.createdAt),
-//     nullable(dateMeta).put(user.updatedAt),
-//   ],
-// };
+// Codec.fromReadWrite(
+//   Read.make(
+//     [
+//       { field: "id", column: "id", get: Get.number, nullable: false },
+//       { field: "isActive", column: "is_active", get: Get.boolean, nullable: false },
+//       { field: "updatedAt", column: "updated_at", get: Get.nullable(Get.date), nullable: true },
+//       ...
+//     ],
+//     (fields) => fields as unknown as User
+//   ),
+//   Write.make(
+//     ["id", ..., "updated_at"],
+//     [(value: User) => Put.number.put(value.id), ..., (value: User) => Put.nullable(Put.date).put(value.updatedAt)],
+//     ["id", ..., "updatedAt"]
+//   )
+// )
 
 /**
- * @derive(Meta)
+ * @derive(Codec)
  * Audit log for tracking changes
  */
 interface AuditLog {
@@ -113,28 +101,6 @@ interface AuditLog {
   action: string;
   timestamp: Date;
 }
-
-// @derive(Meta) generates AuditLogMeta the same way:
-// const AuditLogMeta: Read<AuditLog> & Write<AuditLog> = {
-//   _tag: "Meta",
-//   columns: ["id", "user_id", "action", "timestamp"],
-//
-//   read: (row: SqlRow): AuditLog | null => ({
-//     id: numberMeta.unsafeGet(row.id),
-//     userId: numberMeta.unsafeGet(row.user_id),
-//     action: stringMeta.unsafeGet(row.action),
-//     timestamp: dateMeta.unsafeGet(row.timestamp),
-//   }),
-//
-//   unsafeRead: (row: SqlRow): AuditLog => AuditLogMeta.read(row)!,
-//
-//   write: (log: AuditLog): readonly unknown[] => [
-//     numberMeta.put(log.id),
-//     numberMeta.put(log.userId),
-//     stringMeta.put(log.action),
-//     dateMeta.put(log.timestamp),
-//   ],
-// };
 
 // ============================================================================
 // 2. Type-Safe Fragment Building with sql$
@@ -222,14 +188,14 @@ const usersWithRecentActivity = sql$<User & { lastAction: string }>`
 
 /**
  * The columns an INSERT writes: every column but the generated id. (Writing
- * a user through UserMeta writes all six, id included.)
+ * a user through User.Codec writes all six, id included.)
  */
 const NewUserWrite = deriveWrite<Omit<User, "id">>({
-  name: { meta: stringMeta },
-  email: { meta: stringMeta },
-  isActive: { meta: booleanMeta },
-  createdAt: { meta: dateMeta },
-  updatedAt: { meta: nullable(dateMeta) },
+  name: { meta: Meta.string },
+  email: { meta: Meta.string },
+  isActive: { meta: Meta.boolean },
+  createdAt: { meta: Meta.date },
+  updatedAt: { meta: Meta.nullable(Meta.date) },
 });
 
 /**
@@ -266,7 +232,7 @@ function insertUsers(users: Omit<User, "id">[]): TypedUpdate<unknown[]> {
  * Update user - partial updates with SET clause
  */
 function updateUser(id: number, updates: Partial<User>): TypedUpdate<unknown[]> {
-  const setClause = setTyped(UserMeta, updates);
+  const setClause = setTyped(User.Codec, updates);
   
   const fragment = new TypedFragment<unknown[], void>(
     ["UPDATE users SET "],
@@ -284,14 +250,14 @@ function updateUser(id: number, updates: Partial<User>): TypedUpdate<unknown[]> 
  * Find user as ConnectionIO program
  */
 function findUserIO(id: number): ConnectionIO<User | null> {
-  return ConnectionIO.query(findUserById(id), UserMeta);
+  return ConnectionIO.query(findUserById(id), User.Codec);
 }
 
 /** The columns an audit_log INSERT writes (user_id, action, timestamp). */
 const NewAuditLogWrite = deriveWrite<Omit<AuditLog, "id">>({
-  userId: { meta: numberMeta },
-  action: { meta: stringMeta },
-  timestamp: { meta: dateMeta },
+  userId: { meta: Meta.number },
+  action: { meta: Meta.string },
+  timestamp: { meta: Meta.date },
 });
 
 /**
@@ -375,8 +341,8 @@ async function queryOne<A>(
   return transactor.run(cio);
 }
 
-// Auto-specialized (what queryOne(query, UserMeta, transactor) compiles to
-// once UserMeta is a known instance — no annotation needed):
+// Auto-specialized (what queryOne(query, User.Codec, transactor) compiles to
+// once User.Codec is a known instance — no annotation needed):
 // async function queryUser(query, transactor) {
 //   const { sql, params } = query.toSql();
 //   const rows = await transactor.run(ConnectionIO.raw(sql, params));

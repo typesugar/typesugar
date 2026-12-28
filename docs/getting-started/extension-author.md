@@ -84,6 +84,7 @@ import * as ts from "typescript";
 export const doubleMacro = defineExpressionMacro({
   name: "double",
   module: "my-macros", // only expand double() imported from this package
+  mustExpand: true, // the placeholder throws, so `const f = double` is an error
   expand(ctx, callExpr, args) {
     const arg = args[0];
     if (!arg) {
@@ -207,6 +208,7 @@ import * as ts from "typescript";
 export const upperMacro = defineTaggedTemplateMacro({
   name: "upper",
   module: "my-macros",
+  mustExpand: true,
   expand(ctx, node) {
     // node is a ts.TaggedTemplateExpression
     const template = node.template;

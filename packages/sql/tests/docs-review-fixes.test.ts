@@ -10,7 +10,6 @@ import { describe, it, expect, vi } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath } from "url";
-import * as ts from "typescript";
 import {
   sql,
   Query,
@@ -24,7 +23,7 @@ import {
   deriveRead,
   type DbConnection,
 } from "../src/index.js";
-import { expand, expandAndRun } from "./expand-helper.js";
+import { expand, expandAndRun, typecheck } from "./expand-helper.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -40,92 +39,6 @@ function mockConn(rows: Record<string, unknown>[] = [], affected = 0) {
     execute: ReturnType<typeof vi.fn>;
   };
 }
-
-// Shared by every typecheck() call, so library files are parsed and bound once.
-let lastProgram: ts.Program | undefined;
-const sources = new Map<string, ts.SourceFile | undefined>();
-
-/**
- * Type-check `code` as a module in this tests directory and return the
- * diagnostics for that file only (as "TSxxxx: message" strings).
- */
-function typecheck(code: string): string[] {
-  const file = path.join(here, "__typecheck_input__.ts");
-  const options: ts.CompilerOptions = {
-    target: ts.ScriptTarget.ES2022,
-    module: ts.ModuleKind.ESNext,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
-    strict: true,
-    noEmit: true,
-    skipLibCheck: true,
-    types: [],
-  };
-  const host = ts.createCompilerHost(options);
-  const origGet = host.getSourceFile.bind(host);
-  host.getSourceFile = (f, lang, ...rest) =>
-    f === file
-      ? ts.createSourceFile(f, code, lang, true)
-      : (sources.get(f) ?? sources.set(f, origGet(f, lang, ...rest)).get(f));
-  const origExists = host.fileExists.bind(host);
-  host.fileExists = (f) => f === file || origExists(f);
-  const origRead = host.readFile.bind(host);
-  host.readFile = (f) => (f === file ? code : origRead(f));
-  const program = ts.createProgram([file], options, host, lastProgram);
-  lastProgram = program;
-  const sf = program.getSourceFile(file)!;
-  return [...program.getSyntacticDiagnostics(sf), ...program.getSemanticDiagnostics(sf)].map(
-    (d) => `TS${d.code}: ${ts.flattenDiagnosticMessageText(d.messageText, "\n")}`
-  );
-}
-
-// ============================================================================
-// C#8: @derive(Read, Write, Codec)
-// ============================================================================
-
-describe("C#8: @derive(Read, Write, Codec) does not emit duplicate declarations", () => {
-  it("the doc example runs and all three instances work", async () => {
-    const { exports, expanded } = await expandAndRun(`
-      import { Read, type Write, type Codec } from "@typesugar/sql";
-      /** @derive(Read, Write, Codec) */
-      export interface Acct { id: number; ownerName: string }
-    `);
-    // As an ES module, a second \`export const ReadAcct\` is a SyntaxError
-    // (the CJS transpile in execute() would hide it), so type-check the output.
-    expect(expanded.code.match(/export const ReadAcct\b/g)).toHaveLength(1);
-    expect(expanded.code.match(/export const WriteAcct\b/g)).toHaveLength(1);
-    expect(typecheck(expanded.code.replace(/"@typesugar\/sql"/g, '"../src/index.js"'))).toEqual([]);
-    const row = { id: 1, owner_name: "a" };
-    expect((exports.ReadAcct as Read<unknown>).read(row)).toEqual({ id: 1, ownerName: "a" });
-    expect(
-      (exports.WriteAcct as { write(v: unknown): unknown }).write({ id: 2, ownerName: "b" })
-    ).toEqual([2, "b"]);
-    const codec = exports.CodecAcct as Read<unknown> & { write(v: unknown): unknown };
-    expect(codec.read(row)).toEqual({ id: 1, ownerName: "a" });
-    expect(codec.write({ id: 3, ownerName: "c" })).toEqual([3, "c"]);
-  });
-
-  it("works whatever order Codec appears in", async () => {
-    const { exports, expanded } = await expandAndRun(`
-      import { Read, type Codec } from "@typesugar/sql";
-      /** @derive(Codec, Read) */
-      interface Acct2 { id: number }
-    `);
-    expect(expanded.code.match(/export const ReadAcct2\b/g)).toHaveLength(1);
-    expect((exports.CodecAcct2 as Read<unknown>).read({ id: 5 })).toEqual({ id: 5 });
-    expect((exports.ReadAcct2 as Read<unknown>).read({ id: 6 })).toEqual({ id: 6 });
-  });
-
-  it("@derive(Codec) alone still generates ReadX, WriteX and CodecX", async () => {
-    const { exports } = await expandAndRun(`
-      import { Read, type Codec } from "@typesugar/sql";
-      /** @derive(Codec) */
-      interface Acct3 { id: number }
-    `);
-    expect(exports.ReadAcct3).toBeDefined();
-    expect(exports.WriteAcct3).toBeDefined();
-    expect((exports.CodecAcct3 as Read<unknown>).read({ id: 7 })).toEqual({ id: 7 });
-  });
-});
 
 // ============================================================================
 // C#11: Fragment.toQuery / toUpdate in the published types
@@ -353,7 +266,7 @@ describe("C#27: sql$ infers widened parameter types", () => {
       export const both = andTyped(a, b);
     `);
     expect(errors).toEqual([]);
-    const diags = typecheck(code.replace(/"@typesugar\/sql"/g, '"../src/index.js"'));
+    const diags = typecheck(code);
     expect(diags).toEqual([]);
   });
 });
@@ -380,7 +293,7 @@ describe("r3: andTyped/orTyped/whereAndTyped/commasTyped concatenate parameter t
     `;
     const { code, errors } = expand(src);
     expect(errors).toEqual([]);
-    expect(typecheck(code.replace(/"@typesugar\/sql"/g, '"../src/index.js"'))).toEqual([]);
+    expect(typecheck(code)).toEqual([]);
     const { exports } = await expandAndRun(src.replace(/^\s*(const|\/\/|void).*$/gm, ""));
     expect((exports.both as TypedFragment<unknown[], void>).query).toEqual({
       text: "(name = $1) AND (age > $2)",
