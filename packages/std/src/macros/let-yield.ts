@@ -99,6 +99,7 @@ import {
   extractReturnExpr,
   createArrowFn,
   createIIFE,
+  wrapInMapSteps,
   resolveStdDoFallback,
   reportNoInstance,
   buildApplicativeChain,
@@ -622,9 +623,7 @@ function buildChain(
         const mapSteps = step.steps.filter((s): s is MapStep => s.kind === "map");
 
         if (bindSteps.length === 0) {
-          for (const mapStep of [...mapSteps].reverse()) {
-            inner = createIIFE(factory, mapStep.name, inner, mapStep.expression);
-          }
+          inner = wrapInMapSteps(factory, step.steps, inner);
           break;
         }
 
@@ -657,10 +656,7 @@ function buildChain(
         });
         if (parScoped?.doMeta?.all && parScoped.doMeta.receiver) {
           reportBindsNotTaken(ctx, parScoped, step.steps);
-          let bodyWithMaps = inner;
-          for (const mapStep of [...mapSteps].reverse()) {
-            bodyWithMaps = createIIFE(factory, mapStep.name, bodyWithMaps, mapStep.expression);
-          }
+          const bodyWithMaps = wrapInMapSteps(factory, step.steps, inner);
           const parMeta = importSelfReceiver(
             ctx,
             parScoped,
@@ -682,10 +678,7 @@ function buildChain(
         //    straight into the surrounding chain (docs review r3 guides-a #1).
         const stdBuilder = getStdParCombineBuilder(ctx, typeConstructor, bindType);
         if (!stdBuilder && doMeta.style === "static") {
-          let bodyWithMaps = inner;
-          for (const mapStep of [...mapSteps].reverse()) {
-            bodyWithMaps = createIIFE(factory, mapStep.name, bodyWithMaps, mapStep.expression);
-          }
+          const bodyWithMaps = wrapInMapSteps(factory, step.steps, inner);
           inner = createSequentialBinds(factory, doMeta, bindSteps, bodyWithMaps, innerIsEffect);
           innerIsEffect = true;
           break;
