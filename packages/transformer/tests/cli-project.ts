@@ -67,8 +67,8 @@ export const CLI_TIMEOUT = 120_000;
 
 /**
  * Runs the CLI in `cwd`. Not with spawnSync: a worker that waits for long can't answer vitest,
- * which then fails the run. The CLI is stopped before its test's time is up, so that nothing
- * holds the folder when the test removes it.
+ * which then fails the run. The CLI is stopped after 110 s, so that a test with one run doesn't
+ * leave it behind, holding the folder that the test removes.
  */
 export function runCli(cwd: string, ...args: string[]) {
   return new Promise<{ stdout: string; output: string; failed: boolean }>((resolve, reject) => {
