@@ -3,7 +3,7 @@
 **Status:** Accepted. Dean [decided](#needing-the-transformer) the one open question on 2026-12-27
 **Date:** 2026-12-27
 **Author:** Claude (with Dean Povey)
-**Related:** [PEP-073](PEP-073-generic-instances.md) (generic instances), PEP-076 (finding instances), PEP-077 and PEP-078 (the same question for `sql` and `validate`), [PEP-070](PEP-070-one-form-per-feature.md) (one spelling per job)
+**Related:** [PEP-073](PEP-073-generic-instances.md) (generic instances), [PEP-076](PEP-076-finding-instances.md) (finding instances), [PEP-077](PEP-077-sql-connection.md) and [PEP-078](PEP-078-schemas-of-other-libraries.md) (the same question for `sql` and `validate`), [PEP-070](PEP-070-one-form-per-feature.md) (one spelling per job)
 **Diagram:** [flow](PEP-079-graph-and-collections-flow.html) (open in a browser; click a step)
 **Evidence:** [programs and measurements](reviews/2026-12-graph-collections/README.md)
 
