@@ -5,6 +5,7 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import pg from "pg";
+import type { Connection as MysqlConnection } from "mysql2/promise";
 import Database from "better-sqlite3";
 import { PGlite } from "@electric-sql/pglite";
 import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
@@ -390,9 +391,9 @@ describe.each([
 });
 
 describe("mysql2's own shapes", () => {
-  it("refuses a pool in place of a connection", async () => {
+  it("refuses a pool whose type says that it is a connection", async () => {
     const server = await startStandIn();
-    const pool = server.mysql.createPool(server.config);
+    const pool: MysqlConnection = server.mysql.createPool(server.config);
     const xa = Transactor.fromConnection(pool, mysqlConnection());
     await expect(xa.run(ConnectionIO.raw("SELECT 1"))).rejects.toThrow(/fromPool/);
     await pool.end();

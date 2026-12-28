@@ -54,13 +54,19 @@ describe("the instance for a driver's own client", () => {
     ["pg", "fromPool", "new pg.Pool()", "pgPool"],
     ["pg", "fromConnection", "new pg.Client()", "pgClient"],
     ["pg", "fromConnection", "await new pg.Pool().connect()", "pgClient"],
-    ["mysql2", "fromPool", "mysql.createPool({})", "mysqlPool"],
-    ["mysql2", "fromConnection", "await mysql.createConnection({})", "mysqlConnection"],
-    ["mysql2", "fromConnection", "await mysql.createPool({}).getConnection()", "mysqlConnection"],
     ["pg", "fromPool", "new MyPool()", "pgPool"],
     ["pg", "fromConnection", "new MyClient()", "pgClient"],
     ["pg", "fromConnection", "new pg.Client() as pg.ClientBase", "pgClient"],
     ["pg", "fromConnection", "new pg.Client() as pg.Client | pg.PoolClient", "pgClient"],
+    ["mysql2", "fromPool", "mysql.createPool({})", "mysqlPool"],
+    ["mysql2", "fromConnection", "await mysql.createConnection({})", "mysqlConnection"],
+    ["mysql2", "fromConnection", "await mysql.createPool({}).getConnection()", "mysqlConnection"],
+    [
+      "mysql2",
+      "fromConnection",
+      "(await mysql.createConnection({})) as mysql.Connection | mysql.PoolConnection",
+      "mysqlConnection",
+    ],
   ])("comes from @typesugar/sql/%s: Transactor.%s(%s)", (entry, method, client, instance) => {
     const { code, errors } = expand(
       `import pg from "pg";
@@ -74,7 +80,7 @@ describe("the instance for a driver's own client", () => {
       { strict: true }
     );
     expect(errors).toEqual([]);
-    expect(code).toMatch(new RegExp(`Transactor\\.${method}\\(client, .*${instance}\\(\\)`));
+    expect(code).toContain(`Transactor.${method}(client, (${instance}_2 ??= ${instance}()));`);
   });
 });
 

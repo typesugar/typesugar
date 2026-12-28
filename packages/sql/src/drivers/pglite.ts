@@ -6,7 +6,8 @@ import { UNDONE } from "./undone.js";
 import type { SqlRow } from "../row.js";
 
 /**
- * For `new PGlite()`, and for `PGlite.create()`, whose type also has the extensions.
+ * For `new PGlite()`, for `PGlite.create()`, whose type also has the extensions, and for a class that
+ * extends `PGlite`.
  *
  * @impl
  */
