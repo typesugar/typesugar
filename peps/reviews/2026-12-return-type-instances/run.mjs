@@ -33,8 +33,9 @@ function tsc(version, kind, files, more = {}) {
     cwd: dir,
     encoding: "utf8",
   });
-  if (run.error || /error TS(5|6|18)\d\d\d:/.test(run.stdout.replaceAll(/.*TS18046.*/g, "")))
-    throw run.error ?? new Error(run.stdout);
+  // An error without a place is one of the configuration, and then nothing was checked.
+  if (run.error || /^error TS/m.test(run.stdout))
+    throw run.error ?? new Error(run.stdout.slice(0, 500));
   return [...run.stdout.matchAll(/^(\S+)\((\d+),\d+\): error/gm)].map((m) => `${m[1]}:${m[2]}`);
 }
 

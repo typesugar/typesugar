@@ -218,7 +218,7 @@
       <div class="legend">
         <span style="background: var(--today)">Your code</span
         ><span style="background: var(--w2)">Pull request 1</span
-        ><span style="background: var(--w3)">Pull request 2</span
+        ><span style="background: var(--w3)">Pull requests 2 and 3</span
         ><span style="background: var(--w4)">There today, unchanged</span>
       </div>
     </header>
@@ -265,7 +265,7 @@
             "A function with a parameter <code>ME: MonadError&lt;F, string> = implicit()</code>.",
           outputs: "The call, and the type that its place wants.",
           decisions:
-            "Open: does the function name its instance, or do <code>ok</code> and <code>err</code> find it? Recommended: it names it. The steps below are the same either way.",
+            "Open: does the function name its instance (B, recommended), do <code>ok</code> and <code>err</code> find it with nothing in the signature (A), or are they library functions beside B's signature (C)? The steps below are the same.",
           checks:
             "The programs in the PEP: <code>half</code> for Either and a type of the user's own, <code>one</code> for Option and Promise.",
         },
@@ -278,9 +278,9 @@
           fill: "--w3",
           title: "1. What is wanted?",
           tag: "annotation, return, argument, member",
-          wave: "New in pull request 2 (L)",
+          wave: "New in pull request 3 (L)",
           today: "TypeScript takes the wanted type as <code>F</code> itself.",
-          prop: "The declared return type <code>Kind&lt;F, number></code> is matched with the wanted type. From pull request 3 on, arguments are matched too.",
+          prop: "The declared return type <code>Kind&lt;F, number></code> is matched with the wanted type. From pull request 4 on, arguments are matched too, and first.",
           inputs: "The call, and the function's declaration.",
           outputs: "<code>F&lt;number></code> is <code>Either&lt;string, number></code>.",
           decisions:
@@ -297,15 +297,14 @@
           fill: "--w3",
           title: "2. Which instance makes that type?",
           tag: 'Either<E, this["__kind__"]> with Either<string, number>',
-          wave: "New in pull request 2 (L)",
+          wave: "The match: pull request 2 (M). Its use: pull request 3 (L)",
           today: "Instances are compared with the whole type, so none fits.",
-          prop: "Each instance's type function is matched with the wanted type. That gives <code>F = EitherF&lt;string></code>, <code>A = number</code>, and <code>E</code> of a generic instance.",
+          prop: "Each instance's type function is matched with the wanted type. That gives <code>F = EitherF&lt;string></code>, and <code>E</code> of a generic instance.",
           inputs:
             "The instances that the file has: its own, its imports', the typeclass's package's.",
-          outputs:
-            "One instance, <code>eitherError</code>, with <code>F</code> and <code>A</code>.",
+          outputs: "One instance, <code>eitherMonadError</code>, and <code>F</code>.",
           decisions:
-            "PEP-073's rule: best match, then nearest, else an error. Types are compared by declaration, unions member by member. A type function that makes <code>A</code> itself only counts if no other fits.",
+            "PEP-073's rule: best match, then nearest, else an error. Types are compared by declaration, unions member by member. One that names a type comes before <code>A | null</code>, and that before <code>A</code> alone.",
           checks:
             "Another library's <code>Either</code> doesn't match. An alias of your own does. Two that fit equally well are an error.",
         },
@@ -317,15 +316,15 @@
           h: 54,
           fill: "--w3",
           title: "3a. The instance goes into the checked text",
-          tag: "half<EitherF<string>>(4, eitherError())",
-          wave: "PEP-076's step, extended in pull request 2 (L)",
+          tag: "half<EitherF<string>>(4, eitherMonadError())",
+          wave: "PEP-076's step, extended in pull request 3 (L)",
           today:
-            "PEP-076 does this for typeclasses with several types, and leaves out those with one.",
-          prop: "It is done when the type of the call's result rests on something that only the instance decides. <code>F</code> and <code>A</code> are written too.",
-          inputs: "The instance, <code>F</code> and <code>A</code>.",
+            "PEP-076 does this where the instance says other types of the call. It has no way to see that <code>Either&lt;string, number></code> is an <code>F&lt;number></code>.",
+          prop: "It is done when the type of the call's result rests on something that only the instance decides. <code>F</code> is written too, and TypeScript infers the other type parameters. From pull request 5 on, this also works for an instance declared for the data type, <code>@impl Monad&lt;Option></code>.",
+          inputs: "The instance and <code>F</code>.",
           outputs: "The text that TypeScript checks. Errors still point at your code.",
           decisions:
-            'The instance alone isn\'t enough: <code>lift("a")</code> would be an <code>Option&lt;string></code> where an <code>Option&lt;"a" | "b"></code> is wanted.',
+            "The instance alone isn't enough, and all type arguments would be too much: both refuse valid calls.",
           checks:
             "The same in <code>build</code>, <code>check --strict</code>, <code>watch</code>, the editor plugin and with the TypeScript 7.1 checker.",
         },
@@ -375,7 +374,7 @@
           fill: "--w3",
           title: "TS9001",
           tag: "const x = half(4)",
-          wave: "New text in pull request 2",
+          wave: "New text in pull request 3",
           today: "It says that no instance for <code>unknown</code> was found.",
           prop: "It says that nothing tells what <code>half</code> returns here, and what to write.",
           inputs: "A call without a wanted type.",
@@ -393,7 +392,7 @@
           fill: "--w3",
           title: "TS9001, or ambiguous",
           tag: "const s: Set<number> = half(4)",
-          wave: "New text in pull request 2",
+          wave: "New text in pull request 3",
           today: "TS9001 for <code>MonadError&lt;Set&lt;number>, string></code>.",
           prop: "TS9001 for <code>MonadError&lt;F, string></code> where <code>F&lt;number></code> is <code>Set&lt;number></code>. If an instance makes the type but has another error type, a note names it.",
           inputs: "A wanted type that no instance makes, or that two make equally well.",

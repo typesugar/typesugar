@@ -6,13 +6,13 @@ Evidence for [Wave 4 of PEP-062](../../PEP-062-typeclass-dispatch-everywhere.md#
 
 All three versions give the same result. Every wanted error is there with both forms; these are the false ones:
 
-| Program                          | What it shows                                                                                        | Today's `Kind` | The new one |
-| -------------------------------- | ---------------------------------------------------------------------------------------------------- | -------------- | ----------- |
-| `programs/instances.ts`          | An instance written with the data type itself, and a subtypeclass's instance given for the typeclass | 10             | 0           |
-| `programs/inference.ts`          | Types inferred from arguments, with `F` known and with `F` open                                      | 5              | 0           |
-| `programs/written-types.ts`      | The instance alone isn't enough: `F` and `A` have to be written, or the callback's parameter typed   | 6              | 0           |
-| `programs/data-type-instance.ts` | An instance declared for the data type, with an interface added at the end of the text               | 3              | 0           |
-| `published/`                     | A package with a generic function, used through its `.d.ts`                                          | 3              | 0           |
+| Program                          | What it shows                                                                                                                                                                                                              | Today's `Kind` | The new one |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- | ----------- |
+| `programs/instances.ts`          | An instance written with the data type itself, and a subtypeclass's instance given for the typeclass                                                                                                                       | 10             | 0           |
+| `programs/inference.ts`          | Types inferred from arguments, with `F` known and with `F` open                                                                                                                                                            | 5              | 0           |
+| `programs/checked-text.ts`       | What has to be in the checked text besides the instance: `F` alone, with the other type parameters left to TypeScript. The first two parts show the forms that refuse valid calls; those lines are marked as wanted errors | 11             | 0           |
+| `programs/data-type-instance.ts` | An instance declared for the data type, with an interface added at the end of the text                                                                                                                                     | 3              | 0           |
+| `published/`                     | A package with a generic function, used through its `.d.ts`                                                                                                                                                                | 3              | 0           |
 
 ## Cost
 
