@@ -314,8 +314,11 @@ Possible causes:
    \`Eq<Set<Money>>\` uses \`eqSet\`, which needs an \`Eq<Money>\`. The notes show the way
 4. There is an instance only for a union that the type is a part of:
    \`Eq<string | number>\` isn't an \`Eq<string>\`
-5. Auto-derivation failed (e.g., a field lacks a required instance)
-6. The type is opaque or from a library without typeclass support
+5. There is one in a module that this file doesn't import. The help has the import
+6. The type is a type parameter of the function around the call, so only the caller
+   has the instance. The help has the parameter to add
+7. Auto-derivation failed (e.g., a field lacks a required instance)
+8. The type is opaque or from a library without typeclass support
 
 Solutions:
 - Add @derive({typeclass}) to the type definition
@@ -540,14 +543,16 @@ also name a typeclass that the constant's own extends, such as \`Eq<Money>\` abo
 typesugar calls a tagged function where it needs that instance, and passes it the
 instances for its parameters. So the function has to meet these rules:
 
-- Its return type is written, and is a typeclass applied to a type
+- Its return type is written, and is a typeclass applied to a type, or to several
 - Each parameter is a typeclass applied to one of the function's own type
-  parameters, such as \`E: Eq<A>\`. Nothing else can be filled in. A typeclass has
+  parameters, and to nothing else, such as \`E: Eq<A>\`. Nothing else can be filled in. A typeclass has
   a \`@typeclass\` tag, unless it is the one that the function returns
-- Each type parameter is in the return type. In
+- Each type parameter is in the return type. If the typeclass is applied to several
+  types, it is in the first. In
   \`eqBox<A, B>(E: Eq<B>): Eq<Box<A>>\` nothing says what \`B\` is
-- The return type is for a named type, an array or a tuple. \`Eq<A>\` would fit every
-  type, and \`Eq<{ v: A }>\` has no name to find it by. Nor has the \`A | null\` in
+- The return type is for a named type, an array or a tuple, or for a type parameter
+  with a bound, \`S extends ZodType\`. \`Eq<A>\` would fit every type, as would a bound
+  like \`{}\`, and \`Eq<{ v: A }>\` has no name to find it by. Nor has the \`A | null\` in
   \`Eq<Pair<A, A | null>>\`: give it one, as in \`type Maybe<A> = A | null\`
 - It isn't for a union with \`null\` or \`undefined\`, which TypeScript merges with that
   of an optional field
@@ -571,6 +576,99 @@ doesn't find its instances.
 Turn \`removeComments\` off in the tsconfig that builds the package. A bundler or a
 minifier can still remove the comments from the JavaScript.`,
   seeAlso: "https://typesugar.org/errors/TS9013",
+};
+
+export const TS9014: DiagnosticDescriptor = {
+  code: 9014,
+  severity: "error",
+  category: DiagnosticCategory.TypeclassResolution,
+  messageTemplate: "This call has `{said}` where `{instance}` has `{has}`",
+  explanation: `The function takes an instance of a typeclass that is applied to several types,
+such as \`GraphLike<G, N, E>\`. The first type of the call has an instance, and one of the
+arguments, or the place that the result goes to, is of another type than that instance has:
+
+  has(links, "one") // the nodes of \`links\` are numbers
+
+Use the instance's type. If you meant another instance, pass that
+by hand, in the place of its parameter.`,
+  seeAlso: "https://typesugar.org/errors/TS9014",
+};
+
+export const TS9015: DiagnosticDescriptor = {
+  code: 9015,
+  severity: "warning",
+  category: DiagnosticCategory.TypeclassResolution,
+  messageTemplate:
+    "The type of this call has `unknown` in it, as typesugar couldn't pass `{instance}` before TypeScript checked it",
+  explanation: `Where only an instance says what a call gives, typesugar writes the instance into
+the call before TypeScript checks it. It couldn't do that here. The call gets the
+instance when it runs, but its type has \`unknown\` in it. The usual reasons are:
+
+- Another variable has the instance's name where the call is
+- The instance is a default export
+- The call has a spread argument, or its function isn't called by a name
+- A macro made the call
+- The types of the call kept changing, because it depends on others that also need
+  an instance
+- ts-patch or ts-jest made the program: they check the text as it is written
+
+Pass the instance by hand. If another variable has its name there, rename one of
+the two.`,
+  seeAlso: "https://typesugar.org/errors/TS9015",
+};
+
+export const TS9016: DiagnosticDescriptor = {
+  code: 9016,
+  severity: "error",
+  category: DiagnosticCategory.TypeclassResolution,
+  messageTemplate: "No call can fill in `{name}`, so its default `implicit()` throws",
+  explanation: `typesugar fills in a parameter whose default is \`implicit()\` and nothing else,
+at each call that leaves it out. Where a call can't see such a parameter, \`implicit()\`
+runs, and that only throws. This is so for a default that
+
+- is part of a destructured parameter: \`{ S = implicit() }: { S?: Show<A> }\`
+- does more: \`S: Show<A> = given ?? implicit()\`
+- only the implementation of an overloaded function has
+- the type of the function doesn't show: \`const f: (a: A) => string = (a, S = implicit()) => …\`
+
+Make it a parameter of its own with \`= implicit()\`. In an overload or a function
+type, write \`S?: Implicit<Show<A>>\`. A caller can still pass another instance by hand.`,
+  seeAlso: "https://typesugar.org/errors/TS9016",
+};
+
+export const TS9017: DiagnosticDescriptor = {
+  code: 9017,
+  severity: "error",
+  category: DiagnosticCategory.TypeclassResolution,
+  messageTemplate: "{value} is passed for `{name}`, and its default `implicit()` then throws",
+  explanation: `typesugar fills in a parameter with \`= implicit()\` only at a call that leaves it
+out. For an argument that is \`undefined\`, JavaScript runs the default, which throws.
+
+Leave the argument out to get the instance that is in scope. For a value that may be
+\`undefined\`, which is a warning, decide first what to do without one:
+
+  given ? show(user, given) : show(user)`,
+  seeAlso: "https://typesugar.org/errors/TS9017",
+};
+
+export const TS9018: DiagnosticDescriptor = {
+  code: 9018,
+  severity: "error",
+  category: DiagnosticCategory.TypeclassResolution,
+  messageTemplate: "`{function}` needs `{name}`, and is used here without it",
+  explanation: `typesugar fills in a parameter with \`= implicit()\` at each call of the function.
+Here the function goes into a place whose type doesn't have that parameter, and a call
+of what is in that place leaves it out:
+
+  const make: (pool: Pool) => Transactor = fromPool;
+  make(pool); // fromPool would run without its instance
+
+Write a function that calls it. The instance is filled in there:
+
+  const make = (pool: Pool): Transactor => fromPool(pool);
+
+For a class, write one that extends it, with a constructor that calls \`super()\`.`,
+  seeAlso: "https://typesugar.org/errors/TS9018",
 };
 
 // Coherence Checking (9050-9059)
@@ -1999,6 +2097,24 @@ from before that: delete the file that the error names, and build the package ag
   seeAlso: "https://typesugar.org/errors/TS9707",
 };
 
+export const TS9708: DiagnosticDescriptor = {
+  code: 9708,
+  severity: "warning",
+  category: DiagnosticCategory.ImportResolution,
+  messageTemplate:
+    "'{package}' comes with version {imported} of @typesugar/macros here, but the typesugar that runs is version {running}, and it runs its own macros",
+  explanation: `Where a project has two versions of a macro package, each file runs the macros of the version
+that it imports. \`@typesugar/macros\`, which has the macros of the \`typesugar\` package, is the
+exception: its macros are part of the transformer. So this file is checked against the types of one
+version, and its macros are expanded by another.
+
+Solutions:
+1. Run the typesugar that is installed in the project, with \`npx typesugar\`, not a global one
+2. Install one version of typesugar and all \`@typesugar/*\` packages. \`typesugar doctor --verbose\`
+   lists the versions that are loaded, and where they are`,
+  seeAlso: "https://typesugar.org/errors/TS9708",
+};
+
 // ============================================================================
 // Error Catalog: Operator System (9800-9899)
 // ============================================================================
@@ -2234,6 +2350,11 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9011, TS9011],
   [9012, TS9012],
   [9013, TS9013],
+  [9014, TS9014],
+  [9015, TS9015],
+  [9016, TS9016],
+  [9017, TS9017],
+  [9018, TS9018],
 
   // Coherence Checking (9050-9059)
   [9050, TS9050],
@@ -2317,6 +2438,7 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9705, TS9705],
   [9706, TS9706],
   [9707, TS9707],
+  [9708, TS9708],
 
   // Operator System (9800-9899)
   [9800, TS9800],

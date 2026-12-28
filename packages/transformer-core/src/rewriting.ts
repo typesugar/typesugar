@@ -41,8 +41,8 @@ import {
   extensionCallSignatures,
   extensionCallSite,
   implicitLeft,
-  mayRunImplicit,
-  reportUnfilledDefaults,
+  takesInstance,
+  reportUndefinedInstances,
   findImportedExtensionMatches,
   isImportExtensionInScopeAt,
   hasOwnMethod,
@@ -69,7 +69,7 @@ import {
   type RewrittenCall,
   type SugaredType,
   type SugaredTypeHost,
-  hasImplicitDefaults,
+  programHasImplicits,
   untypedInitializer,
   builtOn,
   isMethodCall,
@@ -524,15 +524,15 @@ function reportUnfilledImplicit(
   functionName: string,
   signatures: () => readonly ts.Signature[] | undefined
 ): void {
-  if (!hasImplicitDefaults(ctx)) return;
+  if (!programHasImplicits(ctx)) return;
   const { typeChecker: checker } = ctx;
-  const found = signatures()?.filter((signature) => mayRunImplicit(checker, signature)) ?? [];
+  const found = signatures()?.filter((signature) => takesInstance(checker, signature)) ?? [];
   if (found.length === 0) return;
   const at = ts.getParseTreeNode(node, ts.isCallExpression) ?? node;
   const { expression: receiver, name } = node.expression as ts.PropertyAccessExpression;
   const values = [receiver, ...node.arguments];
   const [left] = found.flatMap((signature) => implicitLeft(checker, signature, 1, node) ?? []);
-  if (!left) return reportUnfilledDefaults(ctx, at, found[0].getDeclaration(), values);
+  if (!left) return reportUndefinedInstances(ctx, at, found[0].getDeclaration(), values);
   // The function call has no type to go by then either.
   const isUnknown =
     isProgramNode(receiver) && !ctx.isTypeReliable(checker.getTypeAtLocation(receiver));
@@ -540,7 +540,7 @@ function reportUnfilledImplicit(
   const text = values.every(isProgramNode) && values.map((value) => sourceTextOf(value)).join(", ");
   ctx.reportError(
     at,
-    `'.${name.text}()' leaves '${left.name.getText()}: ${left.type?.getText() ?? "?"} = implicit()' ` +
+    `'.${name.text}()' leaves '${left.getText()}' ` +
       `of '${functionName}' to be filled, and for a call written as a method it isn't known here ` +
       `with what. ` +
       (isUnknown

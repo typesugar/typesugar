@@ -86,105 +86,6 @@ function diagnose(code: string, fileName = "t.ts") {
   };
 }
 
-describe("ExtensionMethodCall diagnostic suppression rule — typeclass instance method sugar (PEP-033 N3)", () => {
-  const rule = createExtensionMethodCallRule();
-
-  beforeAll(() => {
-    // Populate the typeclass registry so getTypeclassesForMethod("equals") finds Eq.
-    registerTypeclassMacros();
-    // The transformer rewrites `p.equals(q)` only where Eq method syntax is
-    // activated (an `@typesugar/std/syntax/eq` import), so the rule does too.
-    globalResolutionScope.activateMethodSyntax("t.ts", { name: "Eq" });
-  });
-
-  function ts2339(code: string, fileName?: string) {
-    const { sf, checker, diags } = diagnose(code, fileName);
-    return {
-      sf,
-      checker,
-      diags: diags.filter(
-        (d) =>
-          d.code === 2339 &&
-          /Property '([^']+)' does not exist/.test(
-            typeof d.messageText === "string" ? d.messageText : d.messageText.messageText
-          )
-      ),
-    };
-  }
-
-  it("suppresses TS2339 for `.equals` on a @derive(Eq)-decorated class", () => {
-    const code = [
-      `import type { Eq } from "typesugar";`,
-      `@derive(Eq)`,
-      `class Point { constructor(public x: number) {} }`,
-      `declare const p1: Point, p2: Point;`,
-      `const r = p1.equals(p2);`,
-    ].join("\n");
-    const { sf, checker, diags } = ts2339(code);
-    const equalsDiag = diags.find((d) =>
-      (typeof d.messageText === "string" ? d.messageText : d.messageText.messageText).includes(
-        "'equals'"
-      )
-    );
-    expect(equalsDiag).toBeDefined();
-    expect(rule.shouldSuppress(equalsDiag!, checker, sf)).toBe(true);
-  });
-
-  it("suppresses TS2339 for `.equals` on a JSDoc @derive(Eq) interface", () => {
-    const code = [
-      `import type { Eq } from "typesugar";`,
-      `/** @derive(Eq) */`,
-      `interface User { id: number }`,
-      `declare const u1: User, u2: User;`,
-      `const r = u1.equals(u2);`,
-    ].join("\n");
-    const { sf, checker, diags } = ts2339(code);
-    const equalsDiag = diags.find((d) =>
-      (typeof d.messageText === "string" ? d.messageText : d.messageText.messageText).includes(
-        "'equals'"
-      )
-    );
-    expect(equalsDiag).toBeDefined();
-    expect(rule.shouldSuppress(equalsDiag!, checker, sf)).toBe(true);
-  });
-
-  it("does NOT suppress `.equals` on a @derive(Eq) type where Eq method syntax isn't activated", () => {
-    // No `@typesugar/std/syntax/eq` import: the transformer leaves
-    // `u1.equals(u2)` as written (a TypeError at run time), so the error stays.
-    const code = [
-      `import type { Eq } from "typesugar";`,
-      `/** @derive(Eq) */`,
-      `interface User { id: number }`,
-      `declare const u1: User, u2: User;`,
-      `const r = u1.equals(u2);`,
-    ].join("\n");
-    const { sf, checker, diags } = ts2339(code, "derive-eq-not-activated.ts");
-    const equalsDiag = diags.find((d) =>
-      (typeof d.messageText === "string" ? d.messageText : d.messageText.messageText).includes(
-        "'equals'"
-      )
-    );
-    expect(equalsDiag).toBeDefined();
-    expect(rule.shouldSuppress(equalsDiag!, checker, sf)).toBe(false);
-  });
-
-  it("does NOT suppress `.equals` on a type that doesn't derive Eq", () => {
-    const code = [
-      `class Plain { constructor(public x: number) {} }`,
-      `declare const p: Plain;`,
-      `const r = p.equals(p);`,
-    ].join("\n");
-    const { sf, checker, diags } = ts2339(code);
-    const equalsDiag = diags.find((d) =>
-      (typeof d.messageText === "string" ? d.messageText : d.messageText.messageText).includes(
-        "'equals'"
-      )
-    );
-    expect(equalsDiag).toBeDefined();
-    expect(rule.shouldSuppress(equalsDiag!, checker, sf)).toBe(false);
-  });
-});
-
 describe("ExtensionMethodCall: method-syntax activation read from the program (typesugar check)", () => {
   // `typesugar check` filters diagnostics BEFORE it runs the transform, so
   // the global activation scope has no entry for the file yet; the rule
@@ -235,13 +136,23 @@ describe("ExtensionMethodCall: method-syntax activation read from the program (t
       [`import "@typesugar/std/syntax/eq";`, ...derived].join("\n"),
       "activated-by-import"
     );
-    expect(globalResolutionScope.isMethodSyntaxActivated(sf.fileName, { name: "Eq" })).toBe(false);
+    expect([...globalResolutionScope.getActivatedMethodSyntax(sf.fileName)]).toEqual([]);
     expect(diags).toHaveLength(1);
     expect(rule.shouldSuppress(diags[0], checker, sf, { program })).toBe(true);
   });
 
   it("does not suppress without it", () => {
     const { program, sf, checker, diags } = realProgram(derived.join("\n"), "not-activated");
+    expect(diags).toHaveLength(1);
+    expect(rule.shouldSuppress(diags[0], checker, sf, { program })).toBe(false);
+  });
+
+  it("does not suppress on a type that doesn't derive it", () => {
+    const plain = derived.filter((line) => !line.includes("@derive"));
+    const { program, sf, checker, diags } = realProgram(
+      [`import "@typesugar/std/syntax/eq";`, ...plain].join("\n"),
+      "not-derived"
+    );
     expect(diags).toHaveLength(1);
     expect(rule.shouldSuppress(diags[0], checker, sf, { program })).toBe(false);
   });
@@ -287,7 +198,7 @@ describe("ExtensionMethodCall: a typeclass the file itself defines (typesugar ch
 
   const showTc = [`/** @typeclass */`, `interface Show<A> { show(a: A): string; }`];
 
-  it("suppresses on a type deriving the file's own typeclass", () => {
+  it("doesn't suppress on a derive of the file's own typeclass, which nothing can derive", () => {
     const { program, sf, checker, diags } = realProgram(
       [
         ...showTc,
@@ -299,7 +210,7 @@ describe("ExtensionMethodCall: a typeclass the file itself defines (typesugar ch
       "own-tc-derived"
     );
     expect(diags).toHaveLength(1);
-    expect(rule.shouldSuppress(diags[0], checker, sf, { program })).toBe(true);
+    expect(rule.shouldSuppress(diags[0], checker, sf, { program })).toBe(false);
   });
 
   it("suppresses on a primitive with an @impl of the file's own typeclass", () => {

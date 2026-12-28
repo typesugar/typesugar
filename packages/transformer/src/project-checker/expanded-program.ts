@@ -7,7 +7,7 @@
 
 import * as path from "node:path";
 import * as ts from "typescript";
-import { addToList, commentDirectives, registerKeep } from "@typesugar/core";
+import { addToList, commentDirectives, declaresForOthers, registerKeep } from "@typesugar/core";
 import type {
   ErrorsIfOptional,
   ExpandedProgram,
@@ -18,7 +18,7 @@ import { createChecker } from "./checker.js";
 import { converter } from "./diagnostics.js";
 import type { Failures } from "./failure.js";
 import { Known } from "./known.js";
-import { declaresForOthers, moduleSpecifiersIn } from "../module-graph.js";
+import { moduleSpecifiersIn } from "../module-graph.js";
 import { isInstalled } from "../result-record.js";
 import { missingGlobals, needsOneOf } from "./missing-globals.js";
 import { canonical, dispose, hasSameFiles, readDisk, unaffected } from "./open.js";

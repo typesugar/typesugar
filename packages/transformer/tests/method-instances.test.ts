@@ -403,7 +403,8 @@ export function g<A>(xs: Box<A>, S: Show<A> = implicit()): string { void S;
 }`;
     const [extended, summoned, ...more] = said({ "main.ts": main });
     expect(extended).toContain("[TS9001] No instance found for `Show<Box<A>>`");
-    expect(summoned).toBe(extended);
+    expect(extended).toContain("Give `f` a parameter");
+    expect(summoned).toBe(extended.replace("Give `f`", "Give `g`"));
     expect(more).toEqual([]);
   });
 });
@@ -1157,6 +1158,16 @@ export const is = new Money(5).uses(new Money(5));`,
     expect(run(constant.code, "main.ts", PACKAGES).is).toEqual(["own", "constant 5"]);
     expect(constant.diagnostics["main.ts"]).toEqual([
       expect.stringContaining("now uses showMoney. typesugar 0.5 called the value's own"),
+    ]);
+  });
+
+  // remove-in 0.7.0: this, with TS9054
+  it("says that `extend` called an extension before what the class derives", () => {
+    const show = `/** @extension */ function show(x: { cents: number }) { return "ext " + x.cents; }`;
+    const derived = transformAll(main("/** @derive(Show) */", "", show, "extend(this).show()"));
+    expect(run(derived.code, "main.ts", PACKAGES).is).toEqual(["Money(cents = 5)"]);
+    expect(derived.diagnostics["main.ts"]).toEqual([
+      expect.stringContaining("now uses Money.Show. typesugar 0.5 called the function show"),
     ]);
   });
 

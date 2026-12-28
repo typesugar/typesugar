@@ -280,12 +280,12 @@ describe("macro identity across packages (PEP-060 item 8)", () => {
       { typesugar: { macros: "./macros" } },
       {
         "macros.js": macrosJs([
-          {
+          ...["first definition", "second definition"].map((description) => ({
             kind: "expression",
             name: "pep060Taken",
             module: "@typesugar/fixture-idc",
-            description: "second definition",
-          },
+            description,
+          })),
           {
             kind: "expression",
             name: "pep060After",
@@ -412,13 +412,6 @@ describe("macro identity across packages (PEP-060 item 8)", () => {
   });
 
   it("a genuine conflict is reported, and the package's later macros still register", () => {
-    globalRegistry.register({
-      kind: "expression",
-      name: "pep060Taken",
-      module: "@typesugar/fixture-idc",
-      description: "first definition",
-      expand: (_ctx, call) => call,
-    });
     const warnings = load(["@typesugar/fixture-idc"]);
     expect(warnings.join("\n")).toMatch(/fixture-idc.*'pep060Taken'.*already registered/s);
     expect(
@@ -537,20 +530,20 @@ describe("@typesugar/std's macros, which every program gets", () => {
     expect(registered("facadesStd")).toBe(false);
   });
 
-  it("come from the copy that one package of a workspace has", () => {
+  it("come from each copy that a package of a workspace leads to", () => {
     provideStd(store, "facadesStdToo");
     provideStd("packages/a/node_modules", "packageAsStd");
     load('import "typesugar";\n', "packages/b/main.ts", "packages/a/main.ts");
     expect(registered("packageAsStd")).toBe(true);
-    expect(registered("facadesStdToo")).toBe(false);
+    expect(registered("facadesStdToo")).toBe(true);
   });
 
-  it("don't come from `typesugar` for one file, when another may see its own copy", () => {
+  it("come from `typesugar` for one file too", () => {
     provideStd(store, "facadesStdForOneFile");
     const file = path.join(dir, "main.ts");
     const text = 'import "typesugar";\n';
     loadMacroPackagesFromFile(ts.createSourceFile(file, text, ts.ScriptTarget.ES2022));
-    expect(registered("facadesStdForOneFile")).toBe(false);
+    expect(registered("facadesStdForOneFile")).toBe(true);
   });
 });
 

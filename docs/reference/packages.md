@@ -282,6 +282,7 @@ summon<T>();
 derived<T>(); // export const cloneFeature = derived<Clone<Feature>>(): an instance for a type you don't own
 extend(value).method(); // a call form: extend(p).show() → showPoint.show(p); not storable
 implicit(); // default parameter marker
+type S = Implicit<Show<A>>; // the same for a parameter without a default (an overload, a .d.ts)
 ```
 
 **Inspired by:** Scala 3 typeclasses, Haskell typeclasses

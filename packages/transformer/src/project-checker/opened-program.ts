@@ -62,8 +62,8 @@ export function open(program: ts.Program, kept: Kept): Asked | string {
       registerKeep(program, opened.known.keep, (from, to) =>
         moduleGraphOf(program).directlyBehind(from).has(to)
       );
-      registerProgramWithTexts(program, (texts, changed) =>
-        programWithTexts(program, api, opened, texts, changed, failures)
+      registerProgramWithTexts(program, (texts, changed, more) =>
+        programWithTexts(program, api, opened, { texts, changed, more }, failures)
       );
       const convert = converter(
         (name) => program.getSourceFile(name),

@@ -554,8 +554,7 @@ export interface MethodCandidate {
 
 /**
  * Among a set of activated typeclasses, find those whose declaration declares the
- * given method name, returning `{ typeclass, method }` candidates. Registry-free
- * replacement for `getTypeclassesForMethod`, scoped to activated method syntax.
+ * given method name, returning `{ typeclass, method }` candidates.
  */
 export function getMethodCandidates(
   program: ts.Program,
@@ -575,14 +574,12 @@ export function getMethodCandidates(
 
 /**
  * Find EVERY `@typeclass` in the program that declares a method with the given
- * name. This is the registry-free replacement for `getTypeclassesForMethod`
- * (which scanned the global `typeclassRegistry`). Unscoped by design — used by
- * the `extend()` macro, a NAMED trigger that self-activates via its own explicit
- * import (PEP-052's two-trigger-class rule), so it needs no separate
- * `@syntax-methods` gate. Instance-method sugar (`p.equals(q)`) is a distinct,
- * syntactic-trigger path and uses the scoped `getMethodCandidates` instead
- * (Phase E). Each typeclass by identity: two modules' same-named typeclasses
- * are two candidates.
+ * name. Unscoped by design: used by the `extend()` macro, a NAMED trigger that
+ * self-activates via its own explicit import (PEP-052's two-trigger-class
+ * rule), so it needs no separate `@syntax-methods` gate. Instance-method sugar
+ * (`p.equals(q)`) is a distinct, syntactic-trigger path and uses the scoped
+ * `getMethodCandidates` instead (Phase E). Each typeclass by identity: two
+ * modules' same-named typeclasses are two candidates.
  */
 export function getTypeclassesDeclaringMethod(
   program: ts.Program,

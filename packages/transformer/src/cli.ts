@@ -25,6 +25,7 @@ import * as os from "os";
 import { rewriteHKTTypeReferences, hasHKTPatterns } from "./hkt-rewriter.js";
 import {
   captureExpandedSource,
+  type ExpandedTextOptions,
   droppedTags,
   emitExpandedDeclarations,
   expandProgramSources,
@@ -562,11 +563,16 @@ function expandLinkedSources(
   program: ts.Program,
   transformerFactory: ts.TransformerFactory<ts.SourceFile>,
   expandedSources: Map<string, ExpandedCheckFile>,
-  macroReferenced: Map<string, ReferencedImports>
+  macroReferenced: Map<string, ReferencedImports>,
+  options: ExpandedTextOptions
 ): void {
   const include = (file: ts.SourceFile): boolean => isLinkedSource(program, file);
   const after = [captureMacroReferencedImports(program, macroReferenced)];
-  const expanded = expandProgramSources(program, transformerFactory, { include, after });
+  const expanded = expandProgramSources(program, transformerFactory, {
+    ...options,
+    include,
+    after,
+  });
   for (const [f, file] of expanded) expandedSources.set(f, file);
 }
 
@@ -654,22 +660,23 @@ interface ResumedBuilder {
 
 /**
  * What makes the programs of a command, whose macros ask the checker that the project's config
- * names. Each is added to `made`. After the first, one is made of the last one and the full names of
- * the files that `host` has another text for.
+ * names. After the first, one is made of the last one and the full names of the files that `host`
+ * has another text for.
  */
 function createPrograms(
   files: readonly string[],
   options: ts.CompilerOptions,
-  host: ts.CompilerHost,
-  made: ts.Program[]
+  host: ts.CompilerHost
 ): (last?: ts.Program, changed?: Iterable<string>) => ts.Program {
   const lazy = withLazyFiles(host, options);
   const forget = keepParsedFiles(lazy, (f) => path.resolve(f));
   return (last, changed = []) => {
+    // `last` isn't asked again. To keep each until the end for this takes much memory: calls that
+    // wait for each other take many programs.
+    if (last) stopIfUnanswered(last);
     forget(changed);
     const program = ts.createProgram(files, options, lazy, last);
     useProjectChecker(program, { last });
-    made.push(program);
     return program;
   };
 }
@@ -781,6 +788,7 @@ function build(options: CliOptions): void {
   const emitDeclarations =
     !noEmit &&
     (declarationOnly || (wantsDeclarations(projectOptions) && projectOptions.noEmit !== true));
+  const textFor: ExpandedTextOptions = { declarations: emitDeclarations };
   if (declarationOnly && !projectOptions.declarationDir && !projectOptions.outDir) {
     console.error(
       `🧊 --emitDeclarationOnly needs somewhere to write: set "declarationDir" or "outDir" in ${options.project}, or pass --declarationDir <dir>.`
@@ -825,8 +833,7 @@ function build(options: CliOptions): void {
 
   // Stage 2: Create program with preprocessed content and run macro transformer
   profiler.start("cli.build.createProgram");
-  const programs: ts.Program[] = [];
-  const createProgram = createPrograms(config.fileNames, compilerOptions, host, programs);
+  const createProgram = createPrograms(config.fileNames, compilerOptions, host);
   const programAsRead = createProgram();
   profiler.end("cli.build.createProgram");
 
@@ -850,6 +857,8 @@ function build(options: CliOptions): void {
     options.verbose
   );
   profiler.end("cli.build.rewriteTexts");
+  /** Those that can still be asked something. */
+  const programs = [program];
   // Everything is reported in the text as written.
   const texts = new WrittenTexts(rewrites, hktSources, (f) => path.resolve(f));
 
@@ -937,7 +946,7 @@ function build(options: CliOptions): void {
       needsExpansion(suppressed, derivedFiles(), program);
     const after = [captureMacroReferencedImports(program, macroReferenced)];
     const javaScript = !noEmit && !declarationOnly;
-    const expansion = { print, after, javaScript };
+    const expansion = { print, after, javaScript, ...textFor };
     for (const [f, file] of expandProgramSources(program, transformerFactory, expansion)) {
       expandedSources.set(f, file);
     }
@@ -950,14 +959,14 @@ function build(options: CliOptions): void {
     const emitResult = program.emit(undefined, write, undefined, false, {
       before: [
         transformerFactory,
-        captureExpandedSource(program, expandedSources),
+        captureExpandedSource(program, expandedSources, textFor),
         captureMacroReferencedImports(program, macroReferenced),
         bareWriteTargets(),
         keepMacroReferencedImports(program),
         bindGeneratedNames(program),
       ],
     });
-    expandLinkedSources(program, transformerFactory, expandedSources, macroReferenced);
+    expandLinkedSources(program, transformerFactory, expandedSources, macroReferenced, textFor);
     profiler.end("cli.build.emit");
     emitDiagnostics = emitResult.diagnostics;
     aRawDiagnostics = [...preEmitDiagnostics, ...emitResult.diagnostics];
@@ -1474,6 +1483,7 @@ function watch(options: CliOptions): void {
       ...crossFileEmitter.around(transformerFactory),
       captureExpandedSource(program, expandedSources, {
         javaScript: !projectOptions.noEmit && kinds.javaScript,
+        declarations: kinds.declarations,
       }),
     ];
     crossFileEmitter.expand(
@@ -1869,8 +1879,7 @@ function expand(options: CliOptions): void {
 
     // VirtualCompilerHost preprocesses all files (including imports)
     const host = new VirtualCompilerHost({ compilerOptions });
-    const programs: ts.Program[] = [];
-    const createProgram = createPrograms([filePath], compilerOptions, host, programs);
+    const createProgram = createPrograms([filePath], compilerOptions, host);
     const { program } = rewriteProgramTexts(
       createProgram(),
       (f) => path.resolve(f),
@@ -1896,7 +1905,7 @@ function expand(options: CliOptions): void {
 
     const result = ts.transform(sourceFile, [transformerFactory]);
     const transformedSourceFile = result.transformed[0];
-    stopIfUnanswered(...programs);
+    stopIfUnanswered(program);
     reportDiagnostics(dedupeDiagnostics(result.diagnostics ?? []));
 
     const ast = JSON.stringify(syntaxTreeToJson(transformedSourceFile), null, 2);

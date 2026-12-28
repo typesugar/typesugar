@@ -9,14 +9,24 @@ import * as ts from "typescript";
  * What TypeScript collected from a file to make a program: the specifiers of its imports,
  * re-exports, `import(...)` types and calls, the names in the `declare module` and `declare
  * global` of a module, and the modules that a declaration file which is a script declares.
- * Undefined for a file that is in no program.
+ * Undefined for a file that is in no program. `identifiers` are the names in it, by the parser.
  */
 export const collectedFrom = (file: ts.SourceFile) =>
   file as {
     readonly imports?: readonly ts.StringLiteralLike[];
     readonly moduleAugmentations?: readonly (ts.StringLiteral | ts.Identifier)[];
     readonly ambientModuleNames?: readonly string[];
+    readonly identifiers?: ReadonlyMap<string, string>;
   };
+
+/**
+ * Has a file an `export as namespace X`? One that isn't parsed yet (transformer's lazy-file.ts) says
+ * so itself.
+ */
+export function isAlsoGlobal(file: ts.SourceFile): boolean {
+  const { isAlsoGlobal: known } = file as { readonly isAlsoGlobal?: boolean };
+  return known ?? file.statements.some(ts.isNamespaceExportDeclaration);
+}
 
 /** The names of the modules that a script declares. TypeScript only collects a declaration file's. */
 export function modulesDeclaredIn(file: ts.SourceFile): readonly string[] {

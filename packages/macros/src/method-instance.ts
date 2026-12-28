@@ -84,13 +84,13 @@ export function instanceForMethod(
 }
 
 function matchOfResult(ctx: AskingContext, result: ForArguments): Match | undefined {
-  if (result.kind === "found") return matchOf(result.found);
+  if (result.kind === "found") return matchOf(ctx, result.found);
   if (result.kind !== "none") return undefined;
   const { failure } = result;
   const [step] = failure.steps;
   const sought = step?.sought ?? failure.sought;
   const instance = step?.by ?? instanceOf(failure);
-  return instance && matchOf(fittingFor(ctx, sought, instance) ?? { instance, fit: EXACT });
+  return instance && matchOf(ctx, fittingFor(ctx, sought, instance) ?? { instance, fit: EXACT });
 }
 
 /** The instance that `failure` is about. */
@@ -119,7 +119,7 @@ function bestMethods(
 ): readonly MethodInstance[] {
   const fitting = all.filter((one) => one.match);
   if (fitting.length > 0) {
-    const best = bestOf(ctx, fitting, (one) => matchAmongTypeclasses(one.typeclass, one.match!));
+    const best = bestOf(fitting, (one) => matchAmongTypeclasses(one.typeclass, one.match!));
     return best.length > 1 ? withoutOverrides(ctx, withoutOutOfReach(ctx, best), method) : best;
   }
   // Instances that only a tag says the type of. Of errors about no instance, one is enough.
@@ -553,8 +553,11 @@ function methodBefore(ctx: MacroContext, use: MethodUse): MethodBefore {
   const written = isExtend
     ? [...new Set([checker.getBaseTypeOfLiteralType(type), type])]
     : (use.types ?? [type]);
-  // For `this`, it found what the class derives, and no constant.
-  const derived = type === receiver.type ? undefined : typeclassesDerivedBy(ctx, type);
+  const extension = calledExtension(before, use.at, method, asked, argumentCount);
+  // For `this`, it found no constant, and what the class derives only after an extension.
+  const isThis = type !== receiver.type;
+  const isExtensionFirst = isThis && !!extension && !hasOwnMethod(checker, receiver.type, method);
+  const derived = isThis ? typeclassesDerivedBy(ctx, type) : undefined;
   return {
     method,
     receiver,
@@ -562,7 +565,9 @@ function methodBefore(ctx: MacroContext, use: MethodUse): MethodBefore {
     argumentCount,
     typeclasses: getTypeclassesDeclaringMethod(program, method)
       .map((c) => c.typeclass)
-      .filter((tc) => (isExtend || active.has(tc)) && (!derived || derived.has(tc))),
+      .filter(
+        (tc) => (isExtend || active.has(tc)) && !isExtensionFirst && (!derived || derived.has(tc))
+      ),
     types: written
       .filter(
         (t) => !(t.flags & ts.TypeFlags.TypeParameter) && (isExtend || !isBuiltinMethodReceiver(t))
@@ -571,7 +576,7 @@ function methodBefore(ctx: MacroContext, use: MethodUse): MethodBefore {
     isOwn:
       (!isExtend && !isMaybe && hasOwnMethod(checker, receiver.type, method)) ||
       wasInlined(ctx, receiver.expression, method),
-    extension: calledExtension(before, use.at, method, asked, argumentCount),
+    extension,
     again: () => instancesForMethod(ctx, use),
   };
 }

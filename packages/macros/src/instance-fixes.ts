@@ -13,6 +13,7 @@
 import * as ts from "typescript";
 import {
   addDeriveEdit,
+  getOrCreateWeak,
   importEdit,
   importSpecifierOf,
   indentAt,
@@ -36,9 +37,11 @@ import {
   recordAnswer,
 } from "@typesugar/core";
 import { suggestedInstanceName } from "./derived-in-place.js";
+import { type InstanceType, soughtText } from "./generic-instance.js";
 import { mayCaptureOtherTypes } from "./instance-capture.js";
 import { nameOf, type PlacedInstance } from "./instance-lookup.js";
-import { findShippedInstance } from "./instance-resolver.js";
+import { misplacedImplOf } from "./instance-scanner.js";
+import { type AskedIn, type Elsewhere, instanceElsewhere } from "./instances-elsewhere.js";
 import { resolveTypeclassNameAt } from "./typeclass-identity.js";
 
 type DerivableDeclaration = ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration;
@@ -109,10 +112,10 @@ export type TryDerive = (
 ) => readonly (ts.Type | undefined)[] | undefined;
 
 /**
- * What to do about instances of `typeclass` missing for `types` (the types a
- * derivation found none for in its fields), as a help line and, where possible, a fix:
+ * What to do about the instances that `sought` lacks (those that a derivation found none for in its
+ * fields), as a help line and, where possible, a fix:
  *
- * - an instance an installed package exports for one of them: import it. The
+ * - an instance that the file can import for one of them: import it. The
  *   rest, if any, are reported again, with their own fix, once it is there.
  * - with none, `@derive(TC)` on every type the project declares, and on the
  *   types of their fields in turn; only when each can then be derived, so the
@@ -122,54 +125,61 @@ export function missingInstancesFix(
   ctx: MacroContext,
   typeclass: TypeclassRef,
   types: readonly (ts.Type | undefined)[],
-  /** Without one, there is nothing to say. */
-  tryDerive: TryDerive | undefined
+  tryDerive: TryDerive
 ): { help?: string; fix?: DiagnosticFix } {
-  if (!tryDerive) return {};
-  const byModule = new Map<string, Set<string>>();
-  let captures = false;
+  const known = types.flatMap((type) => (type ? { typeclass, type } : []));
+  const imported = importInstancesFix(ctx, known);
+  return imported.help ? imported : { fix: addDeriveFix(ctx, typeclass, types, tryDerive) };
+}
+
+/** How to import instances for `all`, as far as the file can. */
+export function importInstancesFix(
+  ctx: MacroContext,
+  all: readonly InstanceType[],
+  askedIn?: AskedIn
+): { help?: string; fix?: DiagnosticFix } {
+  const byModule = new Map<string, Map<string, Elsewhere>>();
+  let isSafe = true;
   const lines = new Set<string>();
-  for (const type of types) {
-    const shipped = type && findShippedInstance(ctx, typeclass, type);
-    if (!shipped) continue;
-    captures ||= mayCaptureOtherTypes(ctx, typeclass, type, "file");
-    const names = byModule.get(shipped.module);
-    if (names) names.add(shipped.name);
-    else byModule.set(shipped.module, new Set([shipped.name]));
+  for (const sought of all) {
+    const { typeclass, type } = sought;
+    const one = instanceElsewhere(ctx, sought, askedIn);
+    if (!one) continue;
+    const { module, name, isDefault } = one;
+    const file = resolveModuleInProgram(ctx.program, module, ctx.sourceFile);
+    if (mayCaptureOtherTypes(ctx, typeclass, type, "file")) isSafe = false;
+    if (file && !canLoadToo(ctx.program, ctx.sourceFile, file)) isSafe = false;
+    if (!byModule.has(module)) byModule.set(module, new Map());
+    byModule.get(module)!.set(name, one);
     lines.add(
-      `${shipped.module} has an instance for ${typeclass.name}<${ctx.typeChecker.typeToString(type)}>: ` +
-        `import { ${shipped.name} } from "${shipped.module}"`
+      `${module} has an instance for ${soughtText(ctx, sought)}: ` +
+        `import ${isDefault ? name : `{ ${name} }`} from "${module}"`
     );
   }
-  const help = [...lines].join("\n    ") || undefined;
-  if (byModule.size === 0) return { fix: addDeriveFix(ctx, typeclass, types, tryDerive) };
-
+  if (byModule.size === 0) return {};
+  const help = [...lines].join("\n    ");
   const taken = topLevelNames(ctx.sourceFile);
   const edits: FixEdit[] = [];
-  for (const [module, names] of byModule) {
-    if ([...names].some((n) => taken.has(n))) return { help };
-    const edit = importEdit(
-      ctx.sourceFile,
-      module,
-      [...names].map((name) => ({ name }))
-    );
+  for (const [module, instances] of byModule) {
+    if ([...instances.keys()].some((name) => taken.has(name))) return { help };
+    const edit = importEdit(ctx.sourceFile, module, [...instances.values()]);
     if (!edit) return { help };
     edits.push(edit);
   }
-  const what = [...byModule].map(([m, names]) => `${[...names].join(", ")} from "${m}"`);
+  const what = [...byModule].map(([m, names]) => `${[...names.keys()].join(", ")} from "${m}"`);
   return {
     help,
     fix: {
       id: "import-instance",
       description: `Import ${what.join(" and ")}`,
       preferred: true,
-      safe: !captures,
+      safe: isSafe,
       edits,
     },
   };
 }
 
-function addDeriveFix(
+export function addDeriveFix(
   ctx: MacroContext,
   typeclass: TypeclassRef,
   types: readonly (ts.Type | undefined)[],
@@ -220,6 +230,8 @@ function addDeriveFix(
 export function addTagFix(instance: PlacedInstance): DiagnosticFix | undefined {
   const { origin } = instance.resolved;
   if (!origin || isSyntheticNode(origin)) return undefined;
+  const misplaced = misplacedImplOf(origin);
+  if (misplaced) return ownLineFix(misplaced);
   const parent = ts.isVariableDeclaration(origin) ? origin.parent : undefined;
   const list = parent && ts.isVariableDeclarationList(parent) ? parent : undefined;
   if (list && list.declarations.length > 1) return undefined;
@@ -233,6 +245,22 @@ export function addTagFix(instance: PlacedInstance): DiagnosticFix | undefined {
       edits: [edit],
     }
   );
+}
+
+/** Moves a tag to a line of its own. */
+function ownLineFix(tag: ts.JSDocTag): DiagnosticFix {
+  const file = tag.getSourceFile();
+  const { text } = file;
+  const end = tag.getStart(file);
+  const start = text.slice(0, end).trimEnd().length;
+  const newText = `${newLineOf(file)}${indentAt(file, tag.parent.getStart(file))} * `;
+  return {
+    id: "add-impl-tag",
+    description: "Move @impl to a line of its own",
+    preferred: true,
+    safe: true,
+    edits: [{ file: file.fileName, start, end, newText }],
+  };
 }
 
 /** Is the import `specifier` used anywhere but at `except`? */
@@ -548,42 +576,78 @@ function isInertValue(ctx: MacroContext, value: ts.Expression): boolean {
   );
 }
 
-const importCycles = new WeakMap<ts.Program, Map<ts.SourceFile, boolean>>();
+/** What a module loads, directly or not. */
+interface Loaded {
+  readonly files: ReadonlySet<ts.SourceFile>;
+  /** Not all of it is known: only a `.d.ts` is there beside a JavaScript file, or nothing. */
+  readonly hasMore: boolean;
+}
 
-/**
- * Does a module `file` loads, directly or not, load `file`? Types-only imports
- * don't count, nor does `import()`, which runs later. A relative one may lead
- * here when all there is to read is a `.d.ts` beside a JavaScript file, or
- * nothing.
- */
-function isInImportCycle(program: ts.Program, file: ts.SourceFile): boolean {
-  let known = importCycles.get(program);
-  if (!known) importCycles.set(program, (known = new Map()));
-  let cyclic = known.get(file);
-  if (cyclic === undefined) {
-    const checker = program.getTypeChecker();
-    const seen = new Set<ts.SourceFile>();
-    let unknown = false;
+const loadedByModule = new WeakMap<ts.Program, Map<ts.SourceFile, Loaded>>();
+
+/** Types-only imports don't count, nor does `import()`, which runs later. */
+function loadedBy(program: ts.Program, file: ts.SourceFile): Loaded {
+  const known = getOrCreateWeak(loadedByModule, program, () => new Map<ts.SourceFile, Loaded>());
+  let loaded = known.get(file);
+  if (!loaded) {
+    const files = new Set<ts.SourceFile>();
+    let hasMore = false;
     const pending = [file];
-    for (let next = pending.pop(); next && !unknown; next = pending.pop()) {
-      for (const specifier of loadedSpecifiers(next)) {
-        // The checker only knows the modules of imports, not of a `require` call.
-        const module = checker.getSymbolAtLocation(specifier);
-        const target =
-          module?.declarations?.find(ts.isSourceFile) ??
-          resolveModuleInProgram(program, specifier.text, next);
-        const unread = target
-          ? describesJavaScript(target)
-          : !module && mayBeScript(specifier.text);
-        if (unread && /^[./]/.test(specifier.text)) unknown = true;
-        if (!target || target.isDeclarationFile || seen.has(target)) continue;
-        seen.add(target);
+    for (let next = pending.pop(); next && !hasMore; next = pending.pop()) {
+      for (const { specifier, target } of loadedDirectly(program, next)) {
+        const unread = target ? describesJavaScript(target) : mayBeScript(specifier.text);
+        if (unread && /^[./]/.test(specifier.text)) hasMore = true;
+        if (!target || target.isDeclarationFile || files.has(target)) continue;
+        files.add(target);
         pending.push(target);
       }
     }
-    known.set(file, (cyclic = unknown || seen.has(file)));
+    known.set(file, (loaded = { files, hasMore }));
   }
-  return cyclic;
+  return loaded;
+}
+
+/** The modules that `file` loads itself. */
+function loadedDirectly(
+  program: ts.Program,
+  file: ts.SourceFile
+): { readonly specifier: ts.StringLiteralLike; readonly target: ts.SourceFile | undefined }[] {
+  const checker = program.getTypeChecker();
+  return loadedSpecifiers(file).map((specifier) => {
+    // The checker only knows the modules of imports, not of a `require` call.
+    const module = checker.getSymbolAtLocation(specifier);
+    const target =
+      module?.declarations?.find(ts.isSourceFile) ??
+      resolveModuleInProgram(program, specifier.text, file);
+    return { specifier, target };
+  });
+}
+
+/** May a module that `file` loads load `file`? */
+function isInImportCycle(program: ts.Program, file: ts.SourceFile): boolean {
+  const { files, hasMore } = loadedBy(program, file);
+  return hasMore || files.has(file);
+}
+
+/**
+ * Can `file` load `module` too, and the program do what it did? Not where that makes a cycle, which can
+ * need a value before it is there. Nor where nothing loads `module` yet: it can be a test, or a program.
+ */
+function canLoadToo(program: ts.Program, file: ts.SourceFile, module: ts.SourceFile): boolean {
+  if (module.isDeclarationFile) return true;
+  const { files, hasMore } = loadedBy(program, module);
+  return !hasMore && !files.has(file) && loadedModules(program).has(module);
+}
+
+const loadedInProgram = new WeakMap<ts.Program, ReadonlySet<ts.SourceFile>>();
+
+/** The files of `program` that another one loads. */
+function loadedModules(program: ts.Program): ReadonlySet<ts.SourceFile> {
+  return getOrCreateWeak(loadedInProgram, program, () => {
+    const files = program.getSourceFiles().filter((f) => !f.isDeclarationFile);
+    const targets = files.flatMap((f) => loadedDirectly(program, f).map(({ target }) => target));
+    return new Set(targets.filter((target) => target !== undefined));
+  });
 }
 
 /** Can `text`, a relative specifier that leads to nothing, name a script? `./a.css` can't. */

@@ -54,13 +54,12 @@ import {
   type Fit,
   type Goal,
   goalOf,
-  isSameType,
   kindOf,
   KINDS,
-  membersOf,
   oneKind,
   type PrimitiveKind,
 } from "./type-matching.js";
+import { isSameType, membersOf } from "./same-type.js";
 import { sameTypeclassRef, type TypeclassRef } from "./typeclass-identity.js";
 
 // ============================================================================

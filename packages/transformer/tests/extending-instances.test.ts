@@ -97,6 +97,58 @@ ${UNTAGGED}${ord("ordVersion")}${use}`);
     expect(text).not.toContain("which extends");
   });
 
+  it.each([
+    ["summon", "TS9001", "export const s = summon<Eq<Version>>();"],
+    ["a derive", "TS9106", "/** @derive(Eq) */ export interface App { version: Version }"],
+    [
+      "what an instance needs",
+      "TS9001",
+      `import { eqSet } from "@typesugar/std";
+void eqSet;
+export const s = summon<Eq<Set<Version>>>();`,
+    ],
+  ])("so does one that the file can import, %s", (_name, code, use) => {
+    const text = (more: Record<string, string>): string =>
+      said(
+        `import { summon, type Eq, type Ord } from "typesugar";
+import { Version } from "./version.js";
+void summon;
+${ord("ordVersion")}${use}`,
+        {
+          "version.ts": `export class Version { #build = 0; constructor(public major: number) {} }`,
+          ...more,
+        }
+      );
+    expect(text({})).toContain(code);
+    expect(text({})).toContain("`ordVersion` is an `Ord<Version>`, which extends `Eq<Version>`");
+    const eqs = `import type { Eq } from "typesugar";
+import type { Version } from "./version.js";
+/** @impl */ export const eqVersion: Eq<Version> = ${EQ_BODY};`;
+    const importable = text({ "eqs.ts": eqs });
+    expect(importable).toContain(code);
+    expect(importable).toContain('import { eqVersion } from "./eqs.js"');
+    expect(importable).not.toContain("which extends");
+  });
+
+  it("for a typeclass that has no derive, and after an untagged one", () => {
+    const main = (own: string): string =>
+      said(`import { implicit } from "typesugar";
+/** @typeclass */ interface Name<A> { name(a: A): string }
+/** @typeclass */ interface Label<A> extends Name<A> { label(a: A): string }
+interface F { n: number }
+/** @impl */ const labelF: Label<F> = { name: () => "", label: () => "" };
+${own}const name = (f: F, N: Name<F> = implicit()): string => N.name(f);
+export const s = name({ n: 1 });`);
+    const text = main("");
+    expect(text).toContain("TS9001");
+    expect(text).toContain("`labelF` is a `Label<F>`, which extends `Name<F>`");
+    expect(text).toContain("/** @impl */ const nameF: Name<F> = labelF;");
+    const untagged = main(`const nameF: Name<F> = { name: () => "" };\n`);
+    expect(untagged).toContain("nameF");
+    expect(untagged).toContain("no @impl tag");
+    expect(untagged).not.toContain("which extends");
+  });
+
   it("nothing where the typeclass has an instance of its own", () => {
     const text = said(`${HEAD}${MAX_P}
 /** @impl */ const own: Semigroup<P> = { combine: (x) => x };
