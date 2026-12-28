@@ -92,6 +92,7 @@ import {
 } from "./type-arguments.js";
 import { isSameType, isTypeReference } from "./same-type.js";
 import { summonInstanceExpression } from "./typeclass.js";
+import { isHktTypeclass } from "./typeclass-index.js";
 import { BindingTypes } from "./binding-types.js";
 import { programHasImplicits, reportUndefinedInstances } from "./unfilled-implicits.js";
 import { canBeDerived, derivationForFix, tryDeriveViaGeneric } from "./auto-derive.js";
@@ -929,8 +930,12 @@ function instanceFor(
   try {
     const types = typesWanted(ctx.typeChecker, wanted[0]);
     // Has TypeScript compared the other types with the instance, which is in the call, and refused it?
+    // It can't compare one for a type constructor: `Option<A>` is no `Kind<OptionF, A>` to it.
     const isInCall = decidingArguments(callExpr).length > 0;
-    const isRefused = isInCall && isRefusedCall(ctx.typeChecker, callExpr);
+    const isRefused =
+      isInCall &&
+      !isHktTypeclass(ctx.program, typeclass) &&
+      isRefusedCall(ctx.typeChecker, callExpr);
     const find = isInCall && !isRefused ? findDeciding : findForArguments;
     const again = () => find(ctx, typeclass, wanted, types, callExpr, { target });
     const result = again();
