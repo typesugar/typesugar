@@ -257,7 +257,7 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
         return undefined;
       }
       if (!reportOther(STD_PAR_COMBINE, undefined)) reportOther(STD_FLATMAP, flatMap);
-      if (flatMap && doMeta && isStatic) {
+      if (flatMap && isStatic) {
         const meta = importSelfReceiver(ctx, flatMap, doMeta, typeConstructorName, mainBlock);
         return checked(buildFlatMapParCombine(ctx, steps, returnExpr, meta), meta);
       }

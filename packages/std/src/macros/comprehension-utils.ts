@@ -817,7 +817,9 @@ function doInstanceModuleFor(
 }
 
 /** Are the instance's functions called with the values, not as the values' own methods? */
-export function isStaticStyle(doMeta: DoNotationMeta | undefined): boolean {
+export function isStaticStyle(
+  doMeta: DoNotationMeta | undefined
+): doMeta is DoNotationMeta & { readonly receiver: string } {
   return doMeta?.style === "static" && !!doMeta.receiver;
 }
 
