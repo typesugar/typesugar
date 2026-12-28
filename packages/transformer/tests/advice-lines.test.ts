@@ -25,7 +25,6 @@ const eqBy = (field: string): string =>
 
 const OPS = `import "@typesugar/std/syntax/eq/ops";\n`;
 const NAMES = `import { summon, implicit, extend, type Eq, type Monoid, type Ord, type Semigroup } from "typesugar";
-void [summon, implicit, extend];
 `;
 const HEAD = OPS + NAMES;
 const ONLY_ORD = `${OPS}import type { Ord } from "typesugar";\n`;
