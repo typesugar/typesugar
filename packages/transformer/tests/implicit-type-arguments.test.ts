@@ -1568,6 +1568,11 @@ export function f<A>(${params}): string { return S.show(a); }
     ["with one that calls don't fill in", "(a: number, S?: Show<number>) => string", 1],
     ["with one that they do", "(a: number, S?: Implicit<Show<number>>) => string", 0],
     ["with one that every call passes", "(a: number, S: Show<number>) => string", 0],
+    [
+      "that is a union of others",
+      `((a: number, S?: Show<number>) => string) | ((a: 1 | "x", S?: Show<number>) => string)`,
+      1,
+    ],
   ])("a function expression in the place of a type %s", (_, type, count) => {
     const { errors } = transform({
       "main.ts": `${HEAD.replace("{ implicit }", "{ implicit, type Implicit }")}

@@ -90,23 +90,23 @@ export function reportUnfillableDefaults(ctx: MacroContext, decl: ts.SignatureDe
 
 /** Does `seen`, which is what calls see, leave out that they fill in its parameter `i`? */
 function hidesParameter(checker: ts.TypeChecker, seen: ts.Signature, i: number): boolean {
-  const same = seen.parameters[i];
+  // For a union, TypeScript combines signatures, and what it makes has no declaration of its own.
+  const same = seen.parameters[i]?.valueDeclaration ?? valueParameters(seen.getDeclaration())[i];
   return !same || canBeLeftOut(checker, same);
 }
 
-/** Can a call leave the parameter `param` out, with nothing to fill it in? */
-function canBeLeftOut(checker: ts.TypeChecker, { valueDeclaration: d }: ts.Symbol): boolean {
-  if (d && ts.isJSDocParameterTag(d))
-    return d.isBracketed || isOptionalType(d.typeExpression?.type);
-  if (!d || !ts.isParameter(d)) return false;
-  const { questionToken, dotDotDotToken, initializer, type } = d;
-  const isOptional = questionToken || dotDotDotToken || initializer || isOptionalType(type);
-  return !!isOptional && !isImplicitParameter(d, checker);
+/** Can a call leave out the parameter that `d` declares, with nothing to fill it in? */
+function canBeLeftOut(checker: ts.TypeChecker, d: ts.Declaration): boolean {
+  if (ts.isJSDocParameterTag(d)) {
+    const type = d.typeExpression?.type;
+    return (
+      d.isBracketed || (!!type && (ts.isJSDocOptionalType(type) || ts.isJSDocVariadicType(type)))
+    );
+  }
+  if (!ts.isParameter(d)) return false;
+  const isRest = !!d.dotDotDotToken || (!!d.type && ts.isJSDocVariadicType(d.type));
+  return (isRest || checker.isOptionalParameter(d)) && !isImplicitParameter(d, checker);
 }
-
-/** Is `type` one of a comment that says that the parameter is optional: `{number=}`? */
-const isOptionalType = (type: ts.TypeNode | undefined): boolean =>
-  !!type && ts.isJSDocOptionalType(type);
 
 /** The type that a function expression gets from where it is: `F` in `const f: F = (a) => …`. */
 function placeOf(checker: ts.TypeChecker, decl: ts.SignatureDeclaration) {
@@ -157,8 +157,9 @@ export function reportHiddenInstance(ctx: MacroContext, value: ts.Expression): v
   const params = valueParameters(signature.getDeclaration());
   const index = params.findIndex((p) => isImplicitParameter(p, checker));
   const isGiven = ({ parameters }: ts.Signature): boolean => {
-    const same = parameters[index];
-    return parameters.some(isRest) || (!!same && !canBeLeftOut(checker, same));
+    const same = parameters[index]?.valueDeclaration;
+    const isLeftOut = !!same && canBeLeftOut(checker, same);
+    return parameters.some(isRest) || (parameters.length > index && !isLeftOut);
   };
   if (calls.some(isGiven)) return;
   const args = calls[0].parameters.slice(0, index).map(argumentName).join(", ");

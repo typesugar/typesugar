@@ -1910,6 +1910,8 @@ export const show = (a, S = implicit()) => S.show(a);\n`;
     ["with a `@this`", ofCallback("")],
     ["that may be left out", `/** @type {function(number, ${IMPLICIT}=): string} */`],
     ["that may be left out of a callback", ofCallback(` * @param {${IMPLICIT}} [S]\n`)],
+    ["that is the rest", `/** @type {function(number, ...${SHOW}): string} */`],
+    ["that is the rest of a callback", ofCallback(` * @param {...${SHOW}} S\n`)],
   ])("can't have an instance filled in, as the comment doesn't show it: %s", (_, comment) => {
     const { "show.js": errors, ...others } = errorsOf(comment);
     expect(others).toEqual({});
