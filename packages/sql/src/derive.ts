@@ -51,28 +51,27 @@ function fieldInstances(ctx: MacroContext, name: "Get" | "Put"): FieldInstances 
     alsoFrom: { module: SQL, name: "Meta" },
     makeFrom: ({ type, typeNode }) => {
       // For what TypeScript doesn't take for a `Get` of the type.
-      const asserted =
-        (make = (instance: ts.Expression) => instance) =>
-        (instance: ts.Expression) =>
-          f.createAsExpression(
-            make(instance),
-            f.createTypeReferenceNode(runtimeRef(ctx, name), [typeNode()])
-          );
+      const asserted = (instance: ts.Expression) =>
+        f.createAsExpression(
+          instance,
+          f.createTypeReferenceNode(runtimeRef(ctx, name), [typeNode()])
+        );
       const [isNull, isUndefined] = [canBe(type, Null), canBe(type, Undefined)];
       if (isNull || isUndefined) {
         const make = made(isNull ? "nullable" : "optional");
         return {
           type: checker.getNonNullableType(type),
-          make: isNull && isUndefined ? asserted(make) : make,
+          // With both, `Get.nullable` is for the type without its `undefined`.
+          make: isNull && isUndefined ? (instance) => asserted(make(instance)) : make,
         };
       }
       if (checker.isArrayType(type)) {
         // A `readonly` one: `Get.array` is an instance for the others.
         const [element] = checker.getTypeArguments(type as ts.TypeReference);
-        return { type: element, make: asserted(made("array")) };
+        return { type: element, make: (instance) => asserted(made("array")(instance)) };
       }
-      const whole = primitiveOf(checker, type) ?? bufferOf(checker, type);
-      return whole && whole !== type ? { type: whole, make: asserted() } : undefined;
+      const base = primitiveOf(checker, type) ?? bufferOf(checker, type);
+      return base && base !== type ? { type: base, make: asserted } : undefined;
     },
   };
 }
@@ -101,7 +100,8 @@ function primitiveOf(checker: ts.TypeChecker, type: ts.Type): ts.Type | undefine
 function bufferOf(checker: ts.TypeChecker, type: ts.Type): ts.Type | undefined {
   const buffer = checker.resolveName("Buffer", undefined, ts.SymbolFlags.Type, false);
   if (!buffer || type.symbol !== buffer) return undefined;
-  // The checker can't be asked for a type with its default arguments: `isBuffer(obj: any): obj is Buffer`.
+  // The checker can't be asked for a type with its default arguments, so this reads it from
+  // `isBuffer(obj: any): obj is Buffer`.
   const isBuffer = checker.getTypeOfSymbol(buffer).getProperty("isBuffer");
   const [signature] = isBuffer ? checker.getTypeOfSymbol(isBuffer).getCallSignatures() : [];
   return signature && checker.getTypePredicateOfSignature(signature)?.type;
@@ -114,7 +114,7 @@ interface Field {
 }
 
 function fieldsOf(ctx: MacroContext, meta: GenericMeta, { type }: TypeForCode): Field[] {
-  // One that holds a function needs an instance as any other does.
+  // One that holds a function needs an instance as any other does. Its column comes after the others.
   const functions = functionProperties(ctx, type).map((field) => field.name);
   return [...(meta.fieldNames ?? []), ...functions].map((name) => {
     const symbol = type.getProperty(name)!;

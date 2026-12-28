@@ -27,7 +27,6 @@ import {
   choose,
   bestFor,
   eitherOf,
-  findInstance,
   findPart,
   fittingInstances,
   insteadOf,
@@ -720,6 +719,7 @@ export function writeFieldInstance(
   type: ts.Type
 ): ts.Expression {
   const { within, levels } = progress;
+  /** The code for `part`, whose use it records for TS9053. */
   const write = (part: Part): ts.Expression => {
     if (isTakenApart(part)) return part.apart(false);
     const { type: sought } = part.sought;
@@ -727,18 +727,28 @@ export function writeFieldInstance(
     addUse(ctx, use, searchFor, (without) => foundWithout(without, sought));
     return buildFound(ctx, part, { within });
   };
-  const searchFor = (without = progress.without): Search => {
-    const how = { without, at: within, levels };
+  /** The instance of `alsoFrom` for `type`, or why it can't be used. Undefined if there is none. */
+  const findOther = (
+    type: ts.Type,
+    without?: Without,
+    steps?: readonly Step[]
+  ): Part | Failure | undefined => {
+    if (!alsoFrom) return undefined;
+    const sought = { typeclass: alsoFrom, type };
+    const other = findPart(ctx, sought, newSearch({ without, at: within, levels }), steps);
+    const isNone = isFailure(other) && other.why === "missing" && other.sought === sought;
+    return isNone ? undefined : other;
+  };
+  /** Where `typeclass` has none, it finds the one of `alsoFrom`, and then what `makeFrom` says. */
+  const searchFor = (without?: Without): Search => {
     const search: Search = newSearch({
-      ...how,
+      without,
+      at: within,
+      levels,
       takeApart: (sought, steps) => {
         if (!sameTypeclassRef(sought.typeclass, typeclass)) return undefined;
-        if (alsoFrom) {
-          const alsoSought = { typeclass: alsoFrom, type: sought.type };
-          const other = findPart(ctx, alsoSought, newSearch(how), steps);
-          if (!isFailure(other)) return () => write(other);
-          if (other.why !== "missing" || other.sought !== alsoSought) return other;
-        }
+        const other = findOther(sought.type, without, steps);
+        if (other) return isFailure(other) ? other : () => write(other);
         const from = makeFrom?.(typeForCode(ctx, sought.type, within));
         if (!from) return undefined;
         const needs = { typeclass: sought.typeclass, type: from.type };
@@ -748,12 +758,13 @@ export function writeFieldInstance(
     });
     return search;
   };
+  /** For TS9053: what is used for `sought` without what is left out. "in place" is one that `makeFrom` makes. */
   const foundWithout = (without: Without, sought: ts.Type): Found | "in place" | Failure => {
     const part = findPart(ctx, { typeclass, type: sought }, searchFor(without));
     if (isFailure(part) || !isTakenApart(part)) return part;
-    const how = { without, at: within };
-    const other = alsoFrom && findInstance(ctx, { typeclass: alsoFrom, type: sought }, how);
-    return other && isFound(other) ? other : "in place";
+    // One of `alsoFrom` comes taken apart too, and the warning names it.
+    const other = findOther(sought, without);
+    return other && !isTakenApart(other) ? other : "in place";
   };
   return inField(name, () => {
     const found = findPart(ctx, { typeclass, type }, searchFor());

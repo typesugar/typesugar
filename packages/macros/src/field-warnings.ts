@@ -252,7 +252,7 @@ function insteadText(
 ): { not: string; help?: string } {
   const { instead } = use;
   const { instance } = use.found;
-  // For a field of a derived `Read` that is `Get`.
+  // The field's own typeclass: `Get`, where `typeclass` is the derived `Read`.
   const { typeclass: own } = use.found.sought;
   const isEq = typeclass.name === "Eq";
   const gets = fieldsGet(report, [use], instance.identity, isBroughtIn);
