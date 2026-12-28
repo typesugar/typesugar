@@ -101,7 +101,7 @@ import {
   extractReturnExpr,
   collectReferencedIdentifiers,
   createArrowFn,
-  createIIFE,
+  wrapInMapSteps,
   createStyleAwareCall,
   createMetadataJoin,
   createSequentialBinds,
@@ -451,13 +451,7 @@ function buildStaticAllParCombine(
 ): ts.Expression {
   const { factory } = ctx;
   const bindSteps = steps.filter((s): s is BindStep => s.kind === "bind");
-  const mapSteps = steps.filter((s): s is MapStep => s.kind === "map");
-
-  let yieldExpr = returnExpr;
-  for (let i = mapSteps.length - 1; i >= 0; i--) {
-    const step = mapSteps[i];
-    yieldExpr = createIIFE(factory, step.name, yieldExpr, step.expression);
-  }
+  const yieldExpr = wrapInMapSteps(factory, steps, returnExpr);
 
   if (bindSteps.length === 0) return yieldExpr;
 
@@ -488,11 +482,7 @@ function buildFlatMapParCombine(
 ): ts.Expression {
   const { factory } = ctx;
   const bindSteps = steps.filter((s): s is BindStep => s.kind === "bind");
-  const mapSteps = steps.filter((s): s is MapStep => s.kind === "map");
-  let yieldExpr = returnExpr;
-  for (let i = mapSteps.length - 1; i >= 0; i--) {
-    yieldExpr = createIIFE(factory, mapSteps[i].name, yieldExpr, mapSteps[i].expression);
-  }
+  const yieldExpr = wrapInMapSteps(factory, steps, returnExpr);
   return createSequentialBinds(factory, doMeta, bindSteps, yieldExpr);
 }
 

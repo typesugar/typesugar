@@ -315,7 +315,7 @@ export {
   type DoNotationMeta,
   type ScannerCheckerFailure,
 } from "./instance-scanner.js";
-export { isTypeDeclaration } from "./type-declarations.js";
+export { isGenericDeclaration, isTypeDeclaration } from "./type-declarations.js";
 export { tagAgreement, type TagAgreement } from "./tag-agreement.js";
 export {
   resolveInstance,
@@ -547,7 +547,6 @@ export {
 } from "./derived-values.js";
 
 export { BindingTypes } from "./binding-types.js";
-export { isGenericDeclaration } from "./type-declarations.js";
 
 // --- Unified Diagnostic Suppression Registration (PEP-034) ---
 export {
