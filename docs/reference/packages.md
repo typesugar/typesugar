@@ -587,12 +587,11 @@ digraph`...`; // tagged template
 (stronglyConnectedComponents(), detectCycles());
 (defineStateMachine(), verify());
 
-// GraphLike typeclass
+// The algorithms run on any graph type with an instance of
 (GraphLike, WeightedGraphLike);
-(graphLike, weightedGraphLike);
 
-// Generic algorithms (parameterized over GraphLike + Eq + Hash)
-(topoSortG, hasCyclesG, bfsG, dfsG, reachableG, hasPathG, shortestPathG, dijkstraWithG, sccG);
+// "@typesugar/graph/graphology": the instances for graphology's graphs
+(graphologyLike, graphologyWeighted);
 ```
 
 **Inspired by:** Boost.Graph

@@ -881,7 +881,10 @@ export function jsDocTagPosition(tag: ts.JSDocTag): "line start" | "mid-line" | 
   // line-start `@derive` example code. Treating every tag after `@example`
   // as code silently dropped a real `@derive`/`@impl`/`@typeclass` written
   // below an example.
-  if (inFence || prefix.includes("/**")) return "example";
+  // A second `*` is of a quoted comment, if one was opened above; else it is a bullet.
+  const quoted =
+    /^[ \t]*\*/.test(prefix) && text.slice(commentStart + 3, lineStart).includes("/**");
+  if (inFence || quoted || prefix.includes("/**")) return "example";
   if (/^[ \t]*$/.test(prefix)) return "line start";
   if (hasOpenBackticks(prefix)) return "example";
   // The text of a tag runs to the next one that starts a line.
