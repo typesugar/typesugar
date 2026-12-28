@@ -799,6 +799,7 @@ function transformTailRecursion(
 export const tailrecAttribute = defineAttributeMacro({
   name: "tailrec",
   module: "typesugar",
+  mustExpand: true,
   exportName: "tailrec",
   description:
     "Verify and optimize tail-recursive functions into stack-safe while loops (following Scala's @tailrec rules)",

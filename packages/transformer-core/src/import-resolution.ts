@@ -920,19 +920,6 @@ function macroImportedFrom(
   return null;
 }
 
-/** Is `symbol` the binding of `import { x as y }`, whose name `y` says nothing about what it is? */
-function isRenamedImport(symbol: ts.Symbol): boolean {
-  return !!symbol
-    .getDeclarations()
-    ?.some(
-      (d) =>
-        ts.isImportSpecifier(d) &&
-        d.propertyName &&
-        d.propertyName.text !== "default" &&
-        d.propertyName.text !== d.name.text
-    );
-}
-
 /** A name as a module exports it. */
 interface ModuleExport {
   module: string;
@@ -1263,12 +1250,6 @@ function macroOfSymbol(
       const macro = globalRegistry.getByModuleExport(moduleSpecifier, exportName, kind);
       if (macro && macro.kind === kind && isExported()) {
         return macro;
-      }
-      if (exportName !== macroName && !isRenamedImport(symbol)) {
-        const macroByName = globalRegistry.getByModuleExport(moduleSpecifier, macroName, kind);
-        if (macroByName && macroByName.kind === kind && isExported()) {
-          return macroByName;
-        }
       }
     }
   }
