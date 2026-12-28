@@ -92,6 +92,13 @@ export {
   type OperatorChainHooks,
 } from "./operator-chain-types.js";
 export {
+  createTypeTests,
+  typeTestErrors,
+  type JsonRules,
+  type TypeTestOptions,
+  type TypeTests,
+} from "./type-test.js";
+export {
   reflectAttribute,
   typeInfoMacro,
   fieldNamesMacro,

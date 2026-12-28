@@ -1097,6 +1097,9 @@ importers:
       '@typesugar/fp':
         specifier: workspace:*
         version: link:../fp
+      '@typesugar/macros':
+        specifier: workspace:*
+        version: link:../macros
       '@typesugar/typeclass':
         specifier: workspace:*
         version: link:../typeclass

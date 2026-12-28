@@ -345,6 +345,7 @@ as `T` or throw, and `validate<T>(x)` returns the `ValidatedNel`.
 | objects / interfaces                                                           | non-null object, then every property. Only an optional key may be missing: `{ a: number \| undefined }` needs the key `a`. If every property is optional, an array is rejected unless it has one of them |
 | index signatures                                                               | every own enumerable key the signature covers: all keys, numeric keys, or keys matching a pattern such as `` `data-${string}` ``                                                                         |
 | records (a `string` index signature, not extending a built-in such as `Error`) | as above, and the value must be a plain object or class instance, not an array, `Map`, `Date` or `Error`, even for `Record<string, any>`                                                                 |
+| template literals with one placeholder (`` `user-${string}` ``)                | the text before and after it; for `${number}`, also that the rest is a number                                                                                                                            |
 | functions, methods, constructors                                               | `typeof === "function"`, then the properties the type declares on it. The standard library's own (`name`, `caller`) are skipped                                                                          |
 | arrays, tuples                                                                 | `Array.isArray`, tuple length, every element. A hole counts as `undefined`                                                                                                                               |
 | `Map`, `Set`, `ReadonlyMap`, `ReadonlySet`                                     | `instanceof`, then every key and value                                                                                                                                                                   |
@@ -354,7 +355,8 @@ as `T` or throw, and `validate<T>(x)` returns the `ValidatedNel`.
 
 Types that cannot be checked precisely are a **compile-time error**: type
 parameters and mapped types over one (`Partial<T>`), a type TypeScript could not
-resolve (a missing import), template literal types, `unique symbol`, variadic
+resolve (a missing import), template literal types with more than one
+placeholder or one that isn't `string` or `number`, `unique symbol`, variadic
 tuples, and similar. If the error is ignored, the generated check rejects the
 part it can't check: every value of an unsupported type, or every key of an
 object whose index pattern is unsupported.

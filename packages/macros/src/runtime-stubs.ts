@@ -845,3 +845,6 @@ export { Eq, Ord, Clone, Debug, Hash, Default, Json, TypeGuard, Show } from "./d
 // Semigroup/Monoid markers are the primitive-instance groups in primitives.ts
 // (also TypeScript-free), the same objects the macros root exports.
 export { Semigroup, Monoid } from "./primitives.js";
+
+// For `formatPath` of `@typesugar/validate`, which runs in the application.
+export { memberLabel } from "./member-label.js";

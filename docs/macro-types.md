@@ -252,7 +252,7 @@ companion only in files that import the syntax marker (`@typesugar/std/syntax/eq
 | `Json`      | `Config.Json.toJson(a)` (a plain object), `fromJson(value)` (a parsed value) |
 | `Default`   | `Config.Default.default()`                                                   |
 | `Hash`      | `Config.Hash.hash(a): number`                                                |
-| `TypeGuard` | `Config.TypeGuard.is(x): boolean`                                            |
+| `TypeGuard` | `Config.TypeGuard.is(x): x is Config`                                        |
 | `Arbitrary` | `arbitraryConfig` — a generator for property-based tests                     |
 
 ### Example

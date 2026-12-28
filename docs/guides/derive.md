@@ -244,7 +244,7 @@ summon<Default<Options>>().default();
 
 ### Json — Serialization and Deserialization
 
-`toJson` produces a plain object. `fromJson` takes an already-parsed object (use `JSON.parse` on a string first), checks that every required field is present and has the right type, and throws otherwise (`Missing required field id`). Optional fields may be absent. It returns a plain object, not a class instance.
+`toJson` produces a plain object. `fromJson` takes an already-parsed object (use `JSON.parse` on a string first), checks that every required field is present and has its type, down to the elements of an array and the fields of a nested object, and throws otherwise (`Missing required field id`, `Field name must be string`). Optional fields may be absent. It returns a plain object, not a class instance.
 
 ```typescript
 /** @derive(Json) */
@@ -290,7 +290,7 @@ summon<Json<Post>>().fromJson({ id: 1, tags: {}, votes: [] });
 // throws: Field tags must be Set<string>, written as an array
 ```
 
-Of the other values inside a field, `fromJson` checks only what it has to convert: an array's elements and a nested object's fields are taken as they are. The other built-ins that JSON can't hold, such as a `RegExp`, an `Error` or a `Uint8Array`, aren't converted. Nor is a `Date` in a union with `string`: `string | Date` is read back as the string. `Pick<Set<string>, "has">` is an object with a `has` function, not a `Set`. In an array, tuple, `Set` or `Map` that is converted, JSON's `null` is read as `undefined` if the type has `undefined` and not `null`.
+`fromJson` checks a value for the type TypeScript has for the field, as [`is<T>()`](/guides/validate) does, except where JSON differs. A field that is always a function isn't in the JSON, so it isn't missed. A type with a `toJSON` of its own, or a field read by a `Json` instance of its own, is taken as it comes. The other built-ins that JSON can't hold, such as a `RegExp`, an `Error` or a `Uint8Array`, aren't converted, so `fromJson` throws for them; `NaN` and `Infinity`, which JSON writes as `null`, are read back as an error too. Nor is a `Date` in a union with `string` converted: `string | Date` is read back as the string. `Pick<Set<string>, "has">` is an object with a `has` function, not a `Set`. In an array, tuple, `Set` or `Map` that is converted, JSON's `null` is read as `undefined` if the type has `undefined` and not `null`.
 
 `fromJson` has to know what to read back, so `@derive(Json)` is an error ([TS9106](/errors/TS9106)) where the JSON doesn't say:
 
@@ -339,7 +339,18 @@ function handle(data: unknown) {
 }
 ```
 
-For a field declared as a function, it checks that the value is one, not what it takes or returns. For a discriminated union, it checks only the tag.
+It checks the value for the type TypeScript has for each field, as [`is<T>()`](/guides/validate) does: the elements of an array, `Set` or `Map`, the fields of a nested object, and those of a union's member. An alias counts as what it stands for. For a field declared as a function, it checks that the value is one, not what it takes or returns.
+
+A `TypeGuard` in scope for the type of a field, or of a value inside one, is used for that value. Written by hand, its `is` has to say what it narrows to:
+
+```typescript
+/** @impl */
+const shortString: TypeGuard<string> = {
+  is: (value): value is string => typeof value === "string" && value.length < 100,
+};
+```
+
+A type that can't be checked, such as a `unique symbol`, or `interface Grow<T> { next?: Grow<T[]> }`, which has no end, is an error ([TS9106](/errors/TS9106)).
 
 ### Semigroup — Associative Combination
 
@@ -426,7 +437,7 @@ type Shape = { tag: "circle"; radius: number } | { tag: "rect"; width: number; h
 
 That field can have any name. It must be required in every member, with a string-literal type and a different value in each; if several qualify, the first one the first member declares is used. If none does, the derive is an error ([TS9103](../errors/TS9103.md)) that says why. So is one for a union with `null` or `undefined` as a member. Without `strictNullChecks`, the derive sees a `null` that the union, or an alias it names, is written with. It doesn't see one that comes from `Exclude`, `Api["item"]` or `typeof x`, and that instance fails on `null`. A member can itself be a union, whose members then count one by one: write an instance for a member, not for the inner union.
 
-Two members with the same value are an error too, even if another field tells them apart. `Json`, `TypeGuard` and `Show` read only the tag, so they accept such members. `Clone` checks the union it is derived for, but not one inside a field.
+Two members with the same value are an error too, even if another field tells them apart. `Json`, `TypeGuard` and `Show` accept such members: `Show` reads only the tag, and the other two take a value that has the fields of one of them. `Clone` checks the union it is derived for, but not one inside a field.
 
 The generated Eq checks the tag first, then compares variant-specific fields. Ord puts the members in the order they are written: `Low | High` makes every `Low` less than every `High`. A union that TypeScript computes, such as `Exclude<Level, High>`, has no written order, so `Ord` refuses it: write the union out. Debug formats each variant. `Default`, `Semigroup` and `Monoid` can't be derived for a sum type: there is no obvious default variant, and no obvious way to combine two different ones.
 
@@ -536,7 +547,7 @@ What a `Set`, a `Map`, an array or a `Date` holds is only reached through its me
 
 A file can name a symbol that it declares or imports as a `const`, and the well-known ones such as `Symbol.toStringTag`. A key declared in a `.d.ts`, such as Immer's `immerable`, counts when a class gives the field a value (`[immerable] = true`). If the constant has a name that the generated code uses itself, such as `a` or `value`, the error says to rename it.
 
-A brand is accepted, because it holds nothing: a symbol-keyed field with one possible value (`readonly [brand]: "UserId"`, or an object of such values, `readonly [brand]: { readonly UserId: true }`), also an optional one when its key is a `declare const` in your own source. In a union, the rule applies only where the derive reads the members' fields: `TypeGuard` checks only the tag, so it accepts them all.
+A brand is accepted, because it holds nothing: a symbol-keyed field with one possible value (`readonly [brand]: "UserId"`, or an object of such values, `readonly [brand]: { readonly UserId: true }`), also an optional one when its key is a `declare const` in your own source. In a union, the rule applies only where the derive reads the members' fields.
 
 Write the instance by hand for such a type, with `/** @impl Eq<T> */`, and leave out the part that doesn't matter.
 

@@ -843,8 +843,6 @@ export const cloneTree = derived<Clone<Tree<number>>>();
 interface Box<K extends string, T> { kind: K; v: T }
 type Rec<T> = Box<"a", Rec<T>[]> | Box<"b", T>;
 export const cloneRec = derived<Clone<Rec<number>>>();
-type Grow<T> = Box<"a", Grow<T[]>[]> | Box<"b", T>;
-export const guardGrow = derived<TypeGuard<Grow<number>>>();
 const tree: Tree<number> = { k: "branch", kids: [{ k: "leaf", v: 1 }] };
 const copy = cloneTree.clone(tree);
 const doc: Doc = { root: { k: "branch", kids: [{ k: "leaf", v: "x" }] } };
@@ -853,7 +851,6 @@ const result = [
   (copy as { kids: unknown }).kids === tree.kids,
   Doc.Clone.clone(doc),
   cloneRec.clone({ kind: "a", v: [{ kind: "b", v: 1 }] }),
-  guardGrow.is({ kind: "b" }),
 ];`
       )
     ).toEqual([
@@ -861,8 +858,12 @@ const result = [
       false,
       { root: { k: "branch", kids: [{ k: "leaf", v: "x" }] } },
       { kind: "a", v: [{ kind: "b", v: 1 }] },
-      true,
     ]);
+    expect(
+      errorsOf(`interface Box<K extends string, T> { kind: K; v: T }
+type Grow<T> = Box<"a", Grow<T[]>[]> | Box<"b", T>;
+export const guardGrow = derived<TypeGuard<Grow<number>>>();`)[0]
+    ).toContain("nested too deeply");
   });
 
   it("Ord follows the written order of one generic type used twice", () => {

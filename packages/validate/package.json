@@ -85,6 +85,7 @@
     "@standard-schema/spec": "^1.1.0",
     "@typesugar/core": "workspace:*",
     "@typesugar/fp": "workspace:*",
+    "@typesugar/macros": "workspace:*",
     "@typesugar/typeclass": "workspace:*",
     "typescript": "workspace:@typesugar/typescript@*"
   },
