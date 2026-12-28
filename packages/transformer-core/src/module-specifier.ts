@@ -2,7 +2,7 @@
  * Which module specifier a file imports another file by, decided by module
  * resolution rather than guessed from paths (PR #116 review).
  *
- * Used for the companion functions of an `@opaque` / `@adt` type: method sugar
+ * Used for the companion functions of an `@opaque` type: method sugar
  * rewrites `x.map(f)` to `map(x, f)` and must import `map` from a module that
  * really resolves, from the file being transformed, to the file that declares
  * it. Every candidate other than the consumer's own existing import is checked

@@ -1,6 +1,7 @@
 # PEP-014: ADT Macro for Zero-Cost Discriminated Unions
 
-**Status:** Done
+**Status:** Withdrawn. `@adt` was removed on 2026-12-28 (Dean): TypeScript doesn't know the constructors it
+generates, so a program that calls one fails the default check. `@derive(Destructure)` generates constructors that work.
 **Date:** 2026-03-15
 **Author:** Dean Povey
 **Depends on:** PEP-011 (SFINAE Diagnostic Resolution), PEP-012 (Type Macros)

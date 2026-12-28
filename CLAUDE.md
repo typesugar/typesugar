@@ -27,7 +27,9 @@ PEP for migration):
   AST-based — a scoped visitor + one printer call — per the Wave 4 review;
   only the final text hand-off remains string-shaped.)
 - `auto-derive.ts` — cached derivation output (the in-memory cache stores strings;
-  changing it to store AST is the bigger refactor).
+  changing it to store AST is the bigger refactor). Only for the strategies that return text, as those
+  in this file do: moving them to syntax trees is part of that refactor, and the text form goes with it. A
+  new one returns a syntax tree, as sql's `Read` does, which is neither parsed nor cached.
 - `specialize.ts` — `parseAsStandaloneExpression`/`loadPrimitiveIntrinsicsFromReflection`
   (PEP-052 Wave 7): the 16 primitive-typeclass intrinsics (`eqNumber.equals` →
   `===`, etc.) are populated by reflecting `primitives.ts`'s REAL, live exports
@@ -184,7 +186,7 @@ Two shapes exist in this codebase; only one is safe against this bug:
   was added) — unsafe by construction for anything synthesized mid-pass.
 
 A third shape is safe for things that are NOT synthesized: **derive from the
-declaration, cached per program by declaration identity**. `@opaque`/`@adt`
+declaration, cached per program by declaration identity**. `@opaque`
 type rewrites work this way (PEP-060 D2): `@typesugar/core`'s
 `getTypeRewriteForType` resolves a value's type through the checker to its
 declaration, and a per-`ts.Program` index derives the rewrite from that
@@ -341,7 +343,8 @@ One specific exception (Dean, 2026-12-27): `@typesugar/std/globals` (`packages/s
 for std's functions, for a ts-patched `tsc` only. That checks the source before typesugar runs, so it can't be given the
 function call. Nothing that std exports loads the file; a project lists it in its tsconfig. The transformer reports each
 `n.clamp` that it didn't rewrite (TS9062, `transformer-core/src/std-globals.ts`), by the declaration that the name
-resolves to. If ts-patch support goes, the file and that check go with it.
+resolves to. The methods of std's own `Range` are there too, in the global interface `TypesugarRangeMethods` that `Range`
+extends (`packages/std/src/data/range.ts`), empty without that file. If ts-patch support goes, all of this goes with it.
 
 ## One spelling for each job
 

@@ -35,10 +35,10 @@
  * }
  *
  * // Auto-generates:
- * // - ReadUser: Read<User> from field Get instances
- * // - WriteUser: Write<User> from field Put instances
+ * // - User.Read: Read<User> from field Get instances
+ * // - User.Write: Write<User> from field Put instances
  *
- * const user = ReadUser.read(row);
+ * const user = User.Read.read(row);
  * ```
  *
  * ## Zero-Cost Specialization
@@ -586,7 +586,7 @@ export namespace Meta {
  *   email: string;   // uses Get.string
  * }
  *
- * // Generates ReadUser that reads each field using its Get instance
+ * // Generates User.Read, which reads each field using its Get instance
  * ```
  *
  * ## Composition
@@ -594,7 +594,7 @@ export namespace Meta {
  * Read instances can be composed:
  *
  * ```typescript
- * const readPair: Read<[User, Post]> = Read.product(ReadUser, ReadPost);
+ * const readPair: Read<[User, Post]> = Read.product(User.Read, Post.Read);
  * ```
  */
 export interface Read<A> {
@@ -776,12 +776,12 @@ export namespace Read {
  *   email: string;   // uses Put.string
  * }
  *
- * // Generates WriteUser that writes each field using its Put instance
+ * // Generates User.Write, which writes each field using its Put instance
  * ```
  */
 export interface Write<A> {
   /** Convert a value to an array of SQL parameters in column order */
-  readonly write: (value: A) => readonly unknown[];
+  write(value: A): readonly unknown[];
   /** The column names in parameter order */
   readonly columns: readonly string[];
   /**
@@ -791,8 +791,15 @@ export interface Write<A> {
    * `setTyped`, which writes only the fields present in a partial value.
    */
   readonly fields?: readonly string[];
-  readonly extractors?: readonly ((value: A) => unknown)[];
+  readonly extractors?: readonly Extractor<A>[];
 }
+
+/**
+ * Reads one field of an `A`. A method's type, as `write` is one: TypeScript compares the
+ * parameters of these both ways, so that a class with a `Write` can extend another that has one
+ * (else TS2417, for its static side).
+ */
+type Extractor<A> = { extract(value: A): unknown }["extract"];
 
 /** Write typeclass companion with constructors and combinators */
 export namespace Write {
@@ -854,8 +861,6 @@ export namespace Write {
   export function tuple<T extends readonly unknown[]>(
     ...writes: { [K in keyof T]: Write<T[K]> }
   ): Write<T> {
-    // Generic over the instances' value types, not over `Write<unknown>[]`:
-    // Write is contravariant, so `Write<User>` is not a `Write<unknown>`.
     const ws = writes as readonly Write<unknown>[];
     return {
       columns: ws.flatMap((w) => w.columns),

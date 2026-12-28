@@ -212,7 +212,7 @@ TypeScript, which also writes the JavaScript and the `.d.ts` files
 - **Code a macro discarded** (an argument it read at compile time, a decorator on an
   interface) is checked as written.
 
-- **`@opaque` and `@adt` types** are checked as declared: the calls and member reads the
+- **`@opaque` types** are checked as declared: the calls and member reads the
   JavaScript doesn't have (`Some(42)`, `m.value`) are still in the text that is checked. So
   a use of an opaque type's hidden members is an error, and so is an implicit conversion in your own code
   (`const o: Option<number> = maybeNull`): write `fromNullable(maybeNull)` or an

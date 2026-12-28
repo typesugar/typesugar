@@ -31,7 +31,6 @@ import "./hkt.js"; // Higher-Kinded Type F<_> syntax support
 import "./retired.js"; // Removed decorators, to say what to write instead
 import "./extension.js"; // Standalone extension methods for concrete types
 import "./opaque.js"; // @opaque type macro (PEP-012)
-import "./adt.js"; // @adt macro for algebraic data types (PEP-014)
 
 // --- Diagnostic suppression rules ---
 // NOTE: diagnostic-suppression-rules.ts is NOT imported as a side-effect module.
@@ -109,7 +108,6 @@ export {
   derivedMacro,
   extendMacro,
   isExtendFallbackCall,
-  resolveFieldInstance,
   tryExpandGenericDerive,
   withDeriveMembers,
   type DeriveMember,
@@ -146,15 +144,6 @@ export {
   analyzeForFlattening,
   SpecializationCache,
   createHoistedSpecialization,
-  getResultAlgebras,
-  registerResultAlgebra,
-  getResultSources,
-  registerResultSource,
-  resultAlgebraKey,
-  resultSourceKey,
-  type ResultAlgebra,
-  type ResultSource,
-  type DeclarationRef,
   type DictMethodMap,
   type DictMethod,
   type InlineFailureReason,
@@ -247,6 +236,8 @@ export {
 } from "./generic.js";
 
 // --- Scala 3-style typeclass derivation via Mirror/Generic ---
+export { writeFieldInstance, type FieldInstances, type MadeFrom } from "./field-instances.js";
+export { type TypeForCode } from "./instance-emission.js";
 export {
   type GenericDerivation,
   type DerivationResult,
@@ -258,6 +249,7 @@ export {
   hasGenericDerivation,
   tryDeriveViaGeneric,
   clearDerivationCaches,
+  functionProperties,
   makePrimitiveChecker,
 } from "./auto-derive.js";
 
@@ -372,6 +364,7 @@ export {
   type Receiver,
   type ReceiverView,
 } from "./method-instance.js";
+export { primitiveKindOf } from "./type-matching.js";
 export { askingContext, type AskingContext } from "./instance-resolver.js";
 // --- Import-scoped extension providers (shared by the rewrite and the ExtensionMethodCall rule) ---
 export {
@@ -516,9 +509,6 @@ export {
   deriveOpaqueInterfaceRewrite,
   opaqueTagType,
 } from "./opaque.js";
-
-// --- ADT macro (PEP-014) ---
-export { adtAttribute, deriveAdtTypeRewrite } from "./adt.js";
 
 // --- Diagnostic Suppression Rules ---
 export {

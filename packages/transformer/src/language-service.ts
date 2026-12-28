@@ -1001,7 +1001,7 @@ function init(modules: { typescript: typeof ts }) {
       return programMapper(fileName).toOriginal(transformedPos);
     };
     {
-      // The TypeRewriteAssignment rule finds @opaque/@adt types through the
+      // The TypeRewriteAssignment rule finds @opaque types through the
       // type-rewrite index, whose providers may not be registered yet when the
       // editor asks for diagnostics before any file has been transformed.
       ensureTypeRewriteProviders();
