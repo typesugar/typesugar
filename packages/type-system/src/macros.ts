@@ -47,6 +47,8 @@ import {
   type EffectKind,
 } from "./effects.js";
 
+export { canHoldRefined } from "./refined-reach.js";
+
 /**
  * Every macro in this file is scoped to this module (TSP-1): it only fires on an
  * identifier imported from `@typesugar/type-system`, never on a same-named

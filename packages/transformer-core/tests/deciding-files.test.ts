@@ -71,6 +71,21 @@ export declare function list<G, N>(g: G, GL?: Given<GraphLike<G, N>>): N[];`;
   expect(next({ ...files, "given.ts": given })).toEqual(["list.ts", "main.ts"]);
 });
 
+it("a file that isn't there while something behind its imports changes", () => {
+  const next = project();
+  const given = (type: string) => ({
+    "given.ts": type,
+    "mid.ts": `export type { Given } from "./given.js";`,
+  });
+  const list = `import type { Given } from "./mid.js";
+/** @typeclass */ export interface GraphLike<G, N> { nodes(g: G): N[] }
+export declare function list<G, N>(g: G, GL?: Given<GraphLike<G, N>>): N[];`;
+  const typesugars = given(`export type { Implicit as Given } from "@typesugar/macros";`);
+  expect(next({ ...given("export type Given<T> = T;"), "list.ts": list })).toEqual([]);
+  expect(next(typesugars)).toEqual([]);
+  expect(next({ ...typesugars, "list.ts": list })).toEqual(["list.ts"]);
+});
+
 it("a global that comes, and one that goes", () => {
   const next = project();
   const files = { ...FILES, "list.ts": DECIDING };

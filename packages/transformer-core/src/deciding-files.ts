@@ -9,9 +9,8 @@
  */
 
 import * as ts from "typescript";
-import { forEachDescendant } from "@typesugar/core";
-import { takesDecidingInstance } from "@typesugar/macros";
-import { importedFile, importsOf } from "./module-imports.js";
+import { fileImportsOf, forEachDescendant } from "@typesugar/core";
+import { mayDeclareImplicits, takesDecidingInstance } from "@typesugar/macros";
 
 type FilesThatMayAsk = (file: ts.SourceFile) => boolean;
 
@@ -30,38 +29,31 @@ interface Answer {
   readonly declares: boolean;
   readonly imports: Files;
   readonly globals: Files;
+  /** When it was made. One that rests on a later answer is out of date: its file wasn't there for that. */
+  readonly round: number;
 }
 
 /** Kept from program to program: a dev server makes one for each file that it loads. */
 const answers = new WeakMap<ts.SourceFile, Answer>();
+let rounds = 0;
 
 function findFiles(program: ts.Program): FilesThatMayAsk {
-  const files = program.getSourceFiles().filter((f) => !program.isSourceFileDefaultLibrary(f));
-  const globals = files.filter(declaresGlobally);
-  const imports = new Map(files.map((file) => [file, importedFiles(program, file)]));
-  const importers = new Map<ts.SourceFile, ts.SourceFile[]>(files.map((file) => [file, []]));
-  imports.forEach((all, file) => all.forEach((imported) => importers.get(imported)?.push(file)));
-  /** `start`, and all who see one of them, also through others. */
-  const whoSee = (start: Files): ReadonlySet<ts.SourceFile> => {
-    const found = new Set(start);
-    // A set also gives what is added while it is gone through.
-    for (const file of found) {
-      if (globals.includes(file)) return new Set(files);
-      importers.get(file)!.forEach((importer) => found.add(importer));
-    }
-    return found;
-  };
-
+  const { files, globals, importsOf, whoSee } = fileImportsOf(program);
   const changed = files.filter((file) => {
     const answer = answers.get(file);
     return (
-      !answer || !isSame(answer.imports, imports.get(file)!) || !isSame(answer.globals, globals)
+      !answer ||
+      !isSame(answer.imports, importsOf(file)) ||
+      !isSame(answer.globals, globals) ||
+      [...answer.imports, ...globals].some((seen) => (answers.get(seen)?.round ?? 0) > answer.round)
     );
   });
+  const round = ++rounds;
   const checker = program.getTypeChecker();
   for (const file of whoSee(changed)) {
-    const declares = takesDecidingInstance(checker, functionsToAsk(file));
-    answers.set(file, { declares, imports: imports.get(file)!, globals });
+    const declares =
+      mayDeclareImplicits(program, file) && takesDecidingInstance(checker, functionsToAsk(file));
+    answers.set(file, { declares, imports: importsOf(file), globals, round });
   }
   const found = whoSee(files.filter((file) => answers.get(file)!.declares));
   return (file) => found.has(file);
@@ -69,24 +61,6 @@ function findFiles(program: ts.Program): FilesThatMayAsk {
 
 const isSame = (a: Files, b: Files): boolean =>
   a === b || (a.length === b.length && a.every((file, i) => file === b[i]));
-
-function importedFiles(program: ts.Program, file: ts.SourceFile): Files {
-  return importsOf(file).flatMap((specifier) => {
-    const name = importedFile(program, file, specifier);
-    return (name !== undefined && program.getSourceFile(name)) || [];
-  });
-}
-
-/** Has `file` something for files that don't import it: a script, `declare global`, `declare module`, `export as namespace`? */
-function declaresGlobally(file: ts.SourceFile): boolean {
-  if (!ts.isExternalModule(file)) return true;
-  return file.statements.some(
-    (st) =>
-      ts.isNamespaceExportDeclaration(st) ||
-      (ts.isModuleDeclaration(st) &&
-        (ts.isStringLiteral(st.name) || !!(st.flags & ts.NodeFlags.GlobalAugmentation)))
-  );
-}
 
 const functionsOf = new WeakMap<ts.SourceFile, readonly ts.SignatureDeclaration[]>();
 

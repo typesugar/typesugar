@@ -127,12 +127,13 @@ function isArgumentOfMacro(node: ts.Node, sf: ts.SourceFile, checker: ts.TypeChe
   for (let n = node; n.parent; n = n.parent) {
     const call = n.parent;
     if (!ts.isCallExpression(call) || call.expression === n) continue;
-    const callee = ts.isPropertyAccessExpression(call.expression)
-      ? call.expression.name
-      : call.expression;
+    const [callee, on] = ts.isPropertyAccessExpression(call.expression)
+      ? [call.expression.name, call.expression.expression]
+      : [call.expression];
     if (!ts.isIdentifier(callee)) continue;
     const symbol = checker.getSymbolAtLocation(callee);
-    const macro = symbol && resolveSymbolToMacro(checker, sf, symbol, callee.text, "expression");
+    const macro =
+      symbol && resolveSymbolToMacro(checker, sf, symbol, callee.text, "expression", on);
     if (macro && !(macro.name === "match" && macro.module === "@typesugar/std")) return true;
   }
   return false;

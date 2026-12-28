@@ -15,8 +15,10 @@ import {
   isInOptedOutScope,
   isProjectSource,
   isUnchecked,
+  notedFor,
   rewrittenArgumentCount,
   skipWrappers,
+  symbolsAtLocations,
 } from "@typesugar/core";
 import {
   findImportedExtensionMatches,
@@ -68,19 +70,38 @@ export function leftGlobalCalls(params: {
   const found: LeftAsMethod[] = [];
   for (const file of B.getSourceFiles()) {
     if (!isProjectSource(B, file) || !inScope(file.fileName)) continue;
+    // Whether it has a call to look at. What is reported about one can rest on other errors.
+    const hasNone = notedFor<true>(B)("no methods of a declare global", file.fileName);
+    if (hasNone.last) continue;
+    let hasCall = false;
+    const calls: { node: ts.CallExpression; callee: ts.PropertyAccessExpression }[] = [];
     const sourceFile = A.getSourceFile(file.fileName);
     if (!sourceFile || isUnchecked(sourceFile)) continue;
     // The expansion asked the same, and says what failed.
     const warn = () => {};
     const written = { checker: A.getTypeChecker(), program: A, sourceFile, warn };
     const expanded = { checker, program: B, sourceFile: file, warn };
+    const named = new Map<string, boolean>();
+    /** Few names are an extension's. That is asked first, as each method is a question to the checker. */
+    const canBeLeft = (name: string): boolean => {
+      const known = named.get(name);
+      if (known !== undefined) return known;
+      const can = hasExtensionNamed(written, name);
+      named.set(name, can);
+      return can;
+    };
     forEachDescendant(file, (node) => {
       if (!ts.isCallExpression(node)) return;
       const callee = skipWrappers(node.expression);
       if (!ts.isPropertyAccessExpression(callee)) return;
+      if (canBeLeft(callee.name.text)) calls.push({ node, callee });
+    });
+    const names = calls.map(({ callee }) => callee.name);
+    symbolsAtLocations(checker, names).forEach((method, i) => {
+      const { node, callee } = calls[i];
       const { name, expression: value } = callee;
-      const method = checker.getSymbolAtLocation(name);
       if (!method || !isGlobalAugmentationStub(method)) return;
+      hasCall = true;
 
       const type = checker.getNonNullableType(checker.getTypeAtLocation(value));
       const isFor = (count?: number) =>
@@ -92,7 +113,6 @@ export function leftGlobalCalls(params: {
         return signatures.some((sig) => acceptsArgumentCount(sig, node.arguments.length));
       };
       if (!isFor(rewrittenArgumentCount(node)) && (isMethods() || !isFor())) return;
-      if (!hasExtensionNamed(written, name.text)) return;
       const { tracker } = operatorActivation(B, file);
       if (isInOptedOutScope(file, node, tracker, "extensions")) return;
       const isSaid = ({ file: at, start, length = 0, code }: ts.Diagnostic) =>
@@ -109,6 +129,7 @@ export function leftGlobalCalls(params: {
       const error = { file, start, length, code: NO_SUCH_PROPERTY, category, messageText };
       found.push(leftAsMethod(error, name.text));
     });
+    if (!hasCall) hasNone.last = true;
   }
   return found;
 }

@@ -70,6 +70,7 @@ PEP for migration):
   parsed again with `ts.createSourceFile` (all of them, when another copy of
   TypeScript made the first program, as under `tspc` or in the editor). A checker only takes types from a
   program's own source, so a `ts.factory` node can't be asked about instead.
+  With `checker: "project"` the changed texts go to TypeScript 7.1 instead (`registerProgramWithTexts`).
   Only answers leave the module (does `value` read the representation or a
   member of it), never its types, nodes or text; it replaced code that worked
   out types by hand and got ordinary ones wrong. Not a migration target.
@@ -138,12 +139,13 @@ approve-macros` (PEP-055) CLI command's `typesugar.config.ts` writer. When
   text and adds only the function's name, the brackets and the comma, a test for a `?.`
   (`chain-start.ts`), and an import for a method of an `@opaque` type or for an instance. For the
   same reason it adds the instance that says a type which nothing else in a call does:
-  `nodeList(links)` becomes `nodeList(links, linksGraph)` (PEP-076). Each round chooses that again
-  from the call's arguments and place (`deciding-instances.ts`), never from the instance that is
-  written there, so the order of the rounds doesn't matter. Where TypeScript makes another one of a
-  generic instance than the call asks for, its types are written too: `setSink<number>()`. It finds
-  the calls in the AST and types of the program before. A macro that shows its argument to the
-  user asks for `sourceTextOf(node)`, not `node.getText()`.
+  `nodeList(links)` becomes `nodeList(links, linksGraph)` (PEP-076). That is chosen
+  while the call has no instance in it (`deciding-instances.ts`), as one in it says something of
+  the call's types too, and once the types of its arguments are known: `pick` comes last in
+  `const n = first(xs); pick([n], 1)`. It is chosen again if they are others in the end. Where
+  TypeScript makes another one of a generic instance than the call asks for, its types are written too:
+  `setSink<number>()`. It finds the calls in the AST and types of the program before. A macro that
+  shows its argument to the user asks for `sourceTextOf(node)`, not `node.getText()`.
 
 ## Guard every file the transformer must run on
 
@@ -254,12 +256,17 @@ that file's imports, resolved through the checker to a module export, never by a
 build-wide table keyed by the name. Two packages may offer the same name; they conflict
 only in a file that imports both under one name, and that is an error in that file.
 
-One documented exception: a side-effect import of a syntax module (the `syntax/*`
+One documented exception about names: a side-effect import of a syntax module (the `syntax/*`
 activation modules carrying `@syntax-labels`, e.g. `import "@typesugar/std/syntax/do"`)
 activates all of its labels under their own names, because label syntax is used as a set
 and some labels are reserved words (`import { let }` is a module syntax error). To rename
 one, import it by name (`import { let as doLet } from "@typesugar/std/syntax/do"`); a named
 import beats the side-effect one. See PEP-066 §6.
+
+A second exception is about versions: `@typesugar/macros` has the macros of `typesugar` itself, which are
+part of the transformer, so the transformer's version runs whichever one the import leads to. TS9708 reports
+an import that leads to another version. For every other macro package the import decides the version too
+(`MacroRegistry.copyFor`).
 
 A table is fine as a cache keyed by declaration identity (a symbol resolved through the
 checker), never as the source of truth keyed by a name. An `@opaque` type's methods need no
@@ -379,6 +386,17 @@ project's TypeScript 7.1 (`packages/transformer/src/project-checker/`). A member
 is an error, TS9706, so a macro that starts using another checker method, or an internal field of
 a type or symbol, has to work there too. Internals go through `@typesugar/core`'s
 `checker-internals.ts`. `project-checker.test.ts` expands the check corpus and the examples with both checkers.
+
+There, a question is a message to another process, and a declaration file is parsed when something reads its
+syntax. So, in code that runs for every file or every value:
+
+- To learn where a symbol is declared, use `declaringFiles`, `declaringFileOf` or `declaredOnceAt`
+  (`checker-internals.ts`). Reading `symbol.declarations` parses those files.
+- To learn what one name means, use `checker.resolveName`, not `getSymbolsInScope`, which lists every DOM global.
+- To search the program's declaration files, look for the word in `file.text` before reading `file.statements`.
+- What is found about one file and what it can see may be kept over an edit with `keepFor(program)`
+  (`@typesugar/core` `kept.ts`): text, numbers and places only, never a type, symbol or node. TypeScript's
+  diagnostics of a file may be kept too: they hold that file's node, and go when it is parsed again.
 
 When you do catch a checker failure and choose to degrade rather than
 propagate, **the user needs to see that something was skipped** — a

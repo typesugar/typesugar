@@ -314,8 +314,11 @@ Possible causes:
    \`Eq<Set<Money>>\` uses \`eqSet\`, which needs an \`Eq<Money>\`. The notes show the way
 4. There is an instance only for a union that the type is a part of:
    \`Eq<string | number>\` isn't an \`Eq<string>\`
-5. Auto-derivation failed (e.g., a field lacks a required instance)
-6. The type is opaque or from a library without typeclass support
+5. There is one in a module that this file doesn't import. The help has the import
+6. The type is a type parameter of the function around the call, so only the caller
+   has the instance. The help has the parameter to add
+7. Auto-derivation failed (e.g., a field lacks a required instance)
+8. The type is opaque or from a library without typeclass support
 
 Solutions:
 - Add @derive({typeclass}) to the type definition
@@ -614,6 +617,60 @@ the two.`,
   seeAlso: "https://typesugar.org/errors/TS9015",
 };
 
+export const TS9016: DiagnosticDescriptor = {
+  code: 9016,
+  severity: "error",
+  category: DiagnosticCategory.TypeclassResolution,
+  messageTemplate: "No call can fill in `{name}`, so its default `implicit()` throws",
+  explanation: `typesugar fills in a parameter whose default is \`implicit()\` and nothing else,
+at each call that leaves it out. Where a call can't see such a parameter, \`implicit()\`
+runs, and that only throws. This is so for a default that
+
+- is part of a destructured parameter: \`{ S = implicit() }: { S?: Show<A> }\`
+- does more: \`S: Show<A> = given ?? implicit()\`
+- only the implementation of an overloaded function has
+- the type of the function doesn't show: \`const f: (a: A) => string = (a, S = implicit()) => …\`
+
+Make it a parameter of its own with \`= implicit()\`. In an overload or a function
+type, write \`S?: Implicit<Show<A>>\`. A caller can still pass another instance by hand.`,
+  seeAlso: "https://typesugar.org/errors/TS9016",
+};
+
+export const TS9017: DiagnosticDescriptor = {
+  code: 9017,
+  severity: "error",
+  category: DiagnosticCategory.TypeclassResolution,
+  messageTemplate: "{value} is passed for `{name}`, and its default `implicit()` then throws",
+  explanation: `typesugar fills in a parameter with \`= implicit()\` only at a call that leaves it
+out. For an argument that is \`undefined\`, JavaScript runs the default, which throws.
+
+Leave the argument out to get the instance that is in scope. For a value that may be
+\`undefined\`, which is a warning, decide first what to do without one:
+
+  given ? show(user, given) : show(user)`,
+  seeAlso: "https://typesugar.org/errors/TS9017",
+};
+
+export const TS9018: DiagnosticDescriptor = {
+  code: 9018,
+  severity: "error",
+  category: DiagnosticCategory.TypeclassResolution,
+  messageTemplate: "`{function}` needs `{name}`, and is used here without it",
+  explanation: `typesugar fills in a parameter with \`= implicit()\` at each call of the function.
+Here the function goes into a place whose type doesn't have that parameter, and a call
+of what is in that place leaves it out:
+
+  const make: (pool: Pool) => Transactor = fromPool;
+  make(pool); // fromPool would run without its instance
+
+Write a function that calls it. The instance is filled in there:
+
+  const make = (pool: Pool): Transactor => fromPool(pool);
+
+For a class, write one that extends it, with a constructor that calls \`super()\`.`,
+  seeAlso: "https://typesugar.org/errors/TS9018",
+};
+
 // Coherence Checking (9050-9059)
 
 export const TS9050: DiagnosticDescriptor = {
@@ -707,7 +764,7 @@ export const TS9054: DiagnosticDescriptor = {
   category: DiagnosticCategory.TypeclassResolution,
   messageTemplate: "{subject} now {answer}. typesugar 0.5 {before}",
   explanation: `The code does something else than it did with typesugar 0.5. This warning is for the
-upgrade only, and goes in a later release. There are three reasons for it.
+upgrade only, and goes in a later release. There are four reasons for it.
 
 1. A value has no \`@impl\` tag. In 0.5 its type was enough. Now nothing uses it by
 itself, and the code gets another instance, or none:
@@ -743,6 +800,15 @@ instance, or declare another one in the file, as the help shows.
 
 With an instance of \`Json\`, the stored form changes too: JSON that an earlier
 version wrote may no longer be read back.
+
+4. A method call runs something else. \`x.m()\` and \`extend(x).m()\` now run the instance
+that \`summon\` gives. In 0.5, \`x.m()\` ran the first import with a long tag, such as
+\`/** @impl Show<P> */\`, also one for a wider type. If no instance fits now and the
+value has the method itself, as a \`Record<string, any>\` can, that is called. To call
+the value's own method where an instance has one too, write \`x["m"]()\`. A method that
+the type itself declares always comes first in \`x.m()\`: to call an instance's, write
+\`showP.show(x)\`. An imported function \`m\` can also be what ran before, or what runs
+now: to call it, write \`m(x)\`.
 
 It doesn't warn where 0.5 found no instance and derived one in place, which was
 TS9009. If one in scope fits now, that one is used.`,
@@ -1844,8 +1910,9 @@ Reasons:
   instance in your own source.
   A call that makes an instance from others, such as eqSet(eqString), is not
   reported outside a function, where it runs once.
-- The function is imported: only a function declared in the same file is
-  specialized, since its body could use helpers private to its own module.
+- The function is declared in another file: only a function of the file with
+  the call is specialized, since its body could use helpers private to its
+  own module.
 - The call is written as a method (xs.sortedBy(numberOrd), an extension). For a
   hot path, declare the function in the same file and call it:
   sortedBy(xs, numberOrd).
@@ -2028,6 +2095,24 @@ A labeled-block macro has a \`syntaxModule\` instead, which exports its labels.
 If the source of your macro package says the \`module\` and the error stays, its built macros file is
 from before that: delete the file that the error names, and build the package again.`,
   seeAlso: "https://typesugar.org/errors/TS9707",
+};
+
+export const TS9708: DiagnosticDescriptor = {
+  code: 9708,
+  severity: "warning",
+  category: DiagnosticCategory.ImportResolution,
+  messageTemplate:
+    "'{package}' comes with version {imported} of @typesugar/macros here, but the typesugar that runs is version {running}, and it runs its own macros",
+  explanation: `Where a project has two versions of a macro package, each file runs the macros of the version
+that it imports. \`@typesugar/macros\`, which has the macros of the \`typesugar\` package, is the
+exception: its macros are part of the transformer. So this file is checked against the types of one
+version, and its macros are expanded by another.
+
+Solutions:
+1. Run the typesugar that is installed in the project, with \`npx typesugar\`, not a global one
+2. Install one version of typesugar and all \`@typesugar/*\` packages. \`typesugar doctor --verbose\`
+   lists the versions that are loaded, and where they are`,
+  seeAlso: "https://typesugar.org/errors/TS9708",
 };
 
 // ============================================================================
@@ -2235,6 +2320,9 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9013, TS9013],
   [9014, TS9014],
   [9015, TS9015],
+  [9016, TS9016],
+  [9017, TS9017],
+  [9018, TS9018],
 
   // Coherence Checking (9050-9059)
   [9050, TS9050],
@@ -2318,6 +2406,7 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9705, TS9705],
   [9706, TS9706],
   [9707, TS9707],
+  [9708, TS9708],
 
   // Operator System (9800-9899)
   [9800, TS9800],

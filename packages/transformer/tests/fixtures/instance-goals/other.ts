@@ -14,6 +14,9 @@ interface Same<A, B> { a: A; b: B }
 /** @impl Eq<Same<A, A>> */ export declare function eqSame<A>(E: Eq<A>): Eq<Same<A, A>>;
 interface Sub<A, B extends A> { a: A; b: B }
 /** @impl Eq<Sub<A, B>> */ export declare function eqSub<A, B extends A>(E: Eq<A>): Eq<Sub<A, B>>;
+interface Duo<A, B> { a: A; b: B }
+/** @impl Eq<Duo<A, A>> */ export declare function eqDuoOfOne<A>(E: Eq<A>): Eq<Duo<A, A>>;
+/** @impl Eq<Duo<A, B>> */ export declare function eqDuo<A, B>(EA: Eq<A>, EB: Eq<B>): Eq<Duo<A, B>>;
 /** @derive(Eq) */ interface Money { cents: number }
 /** @derive(Eq) */ interface Tree { children: Set<Tree> }
 interface Goals {
@@ -32,6 +35,8 @@ interface Goals {
   m: Eq<Set<Money>>; // => eqSet(Money.Eq)
   n: Eq<Set<number>>; // => eqSet(eqNumber)
   o: Eq<Set<Tree>>; // => eqSet(Tree.Eq)
+  p: Eq<Duo<string, string>>; // => eqDuoOfOne(eqString)
+  q: Eq<Duo<string, number>>; // => eqDuo(eqString, eqNumber)
 }
 export function inside(): void {
   /** @derive(Eq) */ interface Local { a: string }

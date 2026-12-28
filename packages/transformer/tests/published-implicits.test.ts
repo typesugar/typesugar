@@ -20,6 +20,8 @@ const LIB = `import { implicit, type Implicit } from "typesugar";
 /** @typeclass */ export interface Show<A> { show(a: A): string }
 export interface Dog { bark: string }
 /** @impl */ export const showNumber: Show<number> = { show: (n) => "#" + n };
+export interface Twin<A> { two: [A, A] }
+/** @impl */ export function showTwin<A>(S: Show<A> = implicit()): Show<Twin<A>> { return { show: (t) => t.two.map(S.show).join("&") }; }
 /** Shows it. */
 export function shown<A>(a: A, S: Show<A> = implicit()): string { return S.show(a); }
 export const arrow = <A>(a: A, S: Show<A> = implicit()): string => S.show(a);
@@ -230,6 +232,10 @@ describe("a call of a published function", () => {
 export const out = lib.shown({ bark: "wuff" } as Dog);`;
     expect(outOf(main)).toBe("wuff");
   });
+  it("with a generic instance that takes one itself", () => {
+    const main = "export const out = lib.shown<lib.Twin<number>>({ two: [1, 2] });";
+    expect(outOf(main)).toBe("#1&#2");
+  });
   it("in a generic function that has the instance", () => {
     const main = `import { implicit } from "typesugar";
 function twice<A>(a: A, S: Show<A> = implicit()) { return lib.shown(a) + new lib.Walker(a).at() + new lib.Box(a).show(); }
@@ -296,12 +302,28 @@ void [aliased, orUndefined]; ${call};`);
     }
   );
   it("that passes undefined is an error", () => {
-    expect(errorsOf("shown(1, undefined);")).toContain("undefined is passed for 'S'");
-    expect(errorsOf("first(undefined, 1);")).toContain("undefined is passed for 'S'");
+    expect(errorsOf("shown(1, undefined);")).toContain("`undefined` is passed for `S`");
+    expect(errorsOf("first(undefined, 1);")).toContain("`undefined` is passed for `S`");
   });
 });
 
 describe("Implicit", () => {
+  it.each(["S: Implicit<Show<A>> = implicit()", "S: Implicit<Show<A>>", "S?: Implicit<Show<A>>"])(
+    "in a generic instance says what it needs: %s",
+    (parameter) => {
+      const source = `import { implicit, summon, type Implicit } from "typesugar"; void implicit;
+/** @typeclass */ interface Show<A> { show(a: A): string }
+interface Twin<A> { two: [A, A] }
+/** @impl */ export const showNumber: Show<number> = { show: (n) => "#" + n };
+/** @impl */ export function showTwin<A>(${parameter}): Show<Twin<A>> {
+  return { show: (t) => t.two.map(S!.show).join("&") };
+}
+export const out = summon<Show<Twin<number>>>().show({ two: [1, 2] });`;
+      const { "main.ts": code } = transformAll({ "main.ts": source }).code;
+      expect(transformErrors(transformAll({ "main.ts": source }))).toEqual({});
+      expect(run({ "main.ts": code }, "main.ts", PACKAGES).out).toBe("#1&#2");
+    }
+  );
   it("is typesugar's, not another type of that name", () => {
     const source = `type Implicit<T> = T;
 interface Show<A> { show(a: A): string }
@@ -364,6 +386,6 @@ new Over(1);`;
     const { "main.ts": errors = [] } = transformErrors(
       transformAll({ "main.ts": `${WALKER}\n${over}` })
     );
-    expect(errors.join()).toContain("Write 'S?: Implicit<Show<number>>' in the overload");
+    expect(errors.join()).toContain("[TS9016] No call can fill in `S`");
   });
 });

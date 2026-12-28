@@ -7,6 +7,7 @@ interface Part { part: number }
 interface Pack { pack: number }
 interface Tin { tin: number }
 interface Jar { jar: number }
+interface Coin { cents: number }
 interface Row<A> { v: A }
 declare const eqSize: Eq<Size>;
 /** @imp */ declare const eqPart: Eq<Part>;
@@ -16,6 +17,7 @@ declare const eqTinToo: Eq<Tin>;
 declare function eqRow<A>(E: Eq<A>): Eq<Row<A>>;
 declare const eqDays: Eq<Set<Date>>;
 declare const eqAnyCase: Eq<string>;
+declare const eqCoin: Eq<Coin>;
 declare const eqLot: Eq<Lot>;
 export const eqJar = derived<Eq<Jar>>();
 interface Goals {
@@ -33,3 +35,4 @@ interface Goals {
 }
 /** @derive(Eq) */ interface Sizes { size: Size } // => no instance: Eq<Size> | no @impl on eqSize
 /** @derive(Eq) */ interface Days { days: Set<Date>; name: string } // => days: eqSet(eqDate), name: in place | TS9054 0.5.0 used eqDays
+/** @derive(Eq) */ interface Purse { coins: Coin[] } // => no instance: Eq<Coin[]> needs Eq<Coin> | no @impl on eqCoin

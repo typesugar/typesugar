@@ -1,14 +1,27 @@
 import { defineConfig } from "vitest/config";
 import typesugar from "unplugin-typesugar/vite";
 import path from "path";
-import { fileURLToPath } from "url";
+import { fileURLToPath, pathToFileURL } from "url";
 import TimedSequencer from "./scripts/timed-sequencer";
+import { oldBuilds } from "./scripts/source-stamp.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+// CI tests the build of the same run.
+const old = process.env.CI ? [] : oldBuilds(__dirname);
+const stopOnOldBuild = path.resolve(__dirname, "scripts/stop-on-old-build.mjs");
+if (old.length > 0) {
+  // The test processes and the ones they start inherit this.
+  process.env.OLD_BUILDS = old.join(path.delimiter);
+  console.warn(
+    `Older than their source, run \`pnpm build\`: ${old.map((dir) => path.basename(dir)).join(", ")}`
+  );
+}
 
 export default defineConfig({
   plugins: [
     typesugar({
+      tsconfig: "tsconfig.vitest.json",
       verbose: false,
       // Globs, matched against the absolute module path (relative ones resolve
       // against the repo root). These used to be substring matches, so
@@ -30,6 +43,16 @@ export default defineConfig({
         "**/__tests__/**",
       ],
     }),
+    {
+      // The first source that the plugin expands takes several seconds. Here that doesn't
+      // count against the time limit of the test that asks for it. Only on CI: a local run
+      // of one test file may not need it.
+      name: "expand-before-tests",
+      async configureServer(server) {
+        if (process.env.CI)
+          await server.transformRequest("/packages/std/src/index.ts", { ssr: true });
+      },
+    },
   ],
   resolve: {
     alias: {
@@ -38,6 +61,14 @@ export default defineConfig({
     },
   },
   test: {
+    server: {
+      deps: {
+        // Node loads the workspace's built packages. Vitest only leaves files under
+        // node_modules to Node, and the links to these lead to packages/*/dist, so it
+        // would transform each bundle and run it in every test file's worker.
+        external: [/\/packages\/[^/]+\/dist\//],
+      },
+    },
     projects: [
       // Root-level tests (legacy — will gradually move into packages)
       {
@@ -65,6 +96,12 @@ export default defineConfig({
     ],
 
     pool: "forks",
+    env:
+      old.length > 0
+        ? {
+            NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import=${pathToFileURL(stopOnOldBuild).href}`,
+          }
+        : {},
 
     // Locally: serialize everything to avoid OOM (each fork gets 2GB heap).
     // CI: parallelize across files for speed.
