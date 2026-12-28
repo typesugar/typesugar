@@ -247,7 +247,7 @@ export {
 } from "./generic.js";
 
 // --- Scala 3-style typeclass derivation via Mirror/Generic ---
-export { instanceForField, type FieldInstances, type MadeFrom } from "./field-instances.js";
+export { writeFieldInstance, type FieldInstances, type MadeFrom } from "./field-instances.js";
 export { type TypeForCode } from "./instance-emission.js";
 export {
   type GenericDerivation,
@@ -260,6 +260,7 @@ export {
   hasGenericDerivation,
   tryDeriveViaGeneric,
   clearDerivationCaches,
+  functionProperties,
   makePrimitiveChecker,
 } from "./auto-derive.js";
 

@@ -4,7 +4,7 @@
  * Verifies that an external typeclass (not a builtin) can:
  * 1. Register a GenericDerivation strategy
  * 2. Work with @derive just like builtin typeclasses
- * 3. Write a syntax tree, and find its fields' instances with instanceForField
+ * 3. Write a syntax tree, and find its fields' instances with writeFieldInstance
  *
  * This proves the framework is general — no special-casing of builtin names.
  */
@@ -15,9 +15,9 @@ import type * as ts from "typescript";
 import { packageNameOfFile } from "@typesugar/core";
 import { transformCode } from "@typesugar/transformer/pipeline";
 import {
-  instanceForField,
   makePrimitiveChecker,
   registerGenericDerivation,
+  writeFieldInstance,
   type FieldInstances,
 } from "@typesugar/macros";
 
@@ -160,8 +160,8 @@ describe("a strategy that writes a syntax tree", () => {
       const f = ctx.factory;
       const cells: FieldInstances = {
         typeclass: here("Cell"),
-        orElse: here("Both"),
-        otherwise: ({ type }) => {
+        alsoFrom: here("Both"),
+        makeFrom: ({ type }) => {
           const rest = ctx.typeChecker.getNonNullableType(type);
           const make = (cell: ts.Expression) =>
             f.createCallExpression(f.createIdentifier("orNull"), undefined, [cell]);
@@ -170,7 +170,7 @@ describe("a strategy that writes a syntax tree", () => {
       };
       const all = meta.fieldNames!.map((name) => {
         const field = ctx.typeChecker.getTypeOfSymbol(type.getProperty(name)!);
-        return instanceForField(ctx, cells, name, field);
+        return writeFieldInstance(ctx, cells, name, field);
       });
       const list = f.createArrayLiteralExpression(all);
       return f.createObjectLiteralExpression([
@@ -183,7 +183,7 @@ describe("a strategy that writes a syntax tree", () => {
     },
   });
 
-  const derive = (fields: string, instances: string) => {
+  const derive = (fields: string, instances: string, after = "") => {
     const code = `
 interface Row<A> { cells: unknown[]; of: A }
 interface Cell<A> { show(a: A): string }
@@ -193,7 +193,8 @@ class Money { cents = 1 }
 class Point { x = 1 }
 ${instances}
 /** @derive(Row) */
-interface Order { ${fields} }`;
+interface Order { ${fields} }
+${after}`;
     const { code: out, diagnostics } = transformCode(code, {
       fileName: "test.ts",
       compilerOptions: { strict: true },
@@ -219,9 +220,14 @@ interface Order { ${fields} }`;
   });
 
   it.each([
-    ["is missing", "price: Money", "", /Row.*Order/],
-    ["is missing, for the part that isn't null", "at: Point | null", cell, /Row.*Order/],
-    ["comes later", "price: Money", "", /Row.*Order/, cell],
+    ["is missing", "price: Money", "", /Row.*Order[^]*Cell<Money>/],
+    [
+      "is missing, for the part that isn't null",
+      "at: Point | null",
+      cell,
+      /Row.*Order[^]*Cell<Point>/,
+    ],
+    ["comes later", "price: Money", "", /Row.*Order[^]*cellMoney/, cell],
     ["ties", "price: Money", `${cell}\n${cell.replace("cellMoney", "other")}`, /Cell<Money>/],
     [
       "ties for the other typeclass",
@@ -230,7 +236,7 @@ interface Order { ${fields} }`;
       /Both<Point>/,
     ],
   ])("reports a field whose instance %s", (_, fields, instances, message, after = "") => {
-    const { errors } = derive(`${fields} }\n${after}\ninterface Rest {`, instances);
+    const { errors } = derive(fields, instances, after);
     expect(errors).toEqual([expect.stringMatching(message)]);
   });
 });

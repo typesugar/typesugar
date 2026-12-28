@@ -3615,9 +3615,8 @@ export function withDeriveMembers(
  *
  * This is the shared logic that both transformers call when @derive(Foo) isn't
  * handled by a registered derive macro.  It calls the
- * GenericDerivation strategy to get a code string, wraps it in a const
- * declaration, converts to a companion namespace (same as builtins), and
- * returns parsed statements.
+ * GenericDerivation strategy to get the instance, as text or as a syntax tree,
+ * and returns the companion namespace that has it (same as builtins).
  *
  * `typeclass` is the typeclass the derive's name resolves to at the
  * annotated declaration (PEP-060 item 13), which picks the strategy;
@@ -3666,12 +3665,15 @@ export function tryExpandGenericDerive(
   // resolve field instances by identity.)
   const isTypeclassValue = (n: ts.Node): n is ts.Identifier =>
     ts.isIdentifier(n) && (n.text === deriveName || n.text === typeclass.name);
-  const hasSelfRef = (function checkSelfRef(n: ts.Node): boolean {
-    if (ts.isPropertyAccessExpression(n) && isTypeclassValue(n.expression)) return true;
-    return ts.forEachChild(n, checkSelfRef) || false;
-  })(expr);
-  // Any member of the namespace, also one that another derive writes, could shadow a name of the file's.
-  const isHoisted = hasSelfRef || !!result.hasFileNames;
+  const readsTypeclass =
+    !result.hasFileNames &&
+    (function reads(n: ts.Node): boolean {
+      if (ts.isPropertyAccessExpression(n) && isTypeclassValue(n.expression)) return true;
+      return ts.forEachChild(n, reads) || false;
+    })(expr);
+  // A syntax tree has the file's own names, and any member of the namespace, also one that another
+  // derive writes, could shadow one of those.
+  const isHoisted = readsTypeclass || !!result.hasFileNames;
 
   // Don't emit a type annotation (e.g. `Eq<Point>`) — the typeclass name may
   // be a value (frozen object) rather than a generic type. TypeScript infers
@@ -3697,7 +3699,7 @@ export function tryExpandGenericDerive(
   // never ran for type-checking or `typesugar expand`. Dropping it makes the
   // companion form (`TypeName.Eq.equals`) type-check for all three node kinds.
 
-  if (hasSelfRef && !result.hasFileNames) {
+  if (readsTypeclass) {
     // The value must be bound in the file, as a VALUE: `import type { Ord }`
     // (enough for the derive to resolve) is erased, so `Ord.number` read
     // through it would throw. Nothing is imported on the strategy's behalf:
@@ -3749,7 +3751,7 @@ export function tryExpandGenericDerive(
   } else if (isHoisted) {
     // Hoist: const _PointEq = { ... Eq.number ... };
     //        namespace Point { export const Eq = _PointEq; }
-    const hoistedName = `_${typeName}${deriveName}`;
+    const hoistedName = ctx.tryShortName(`_${typeName}${deriveName}`).text;
 
     const hoistedDecl = ts.factory.createVariableStatement(
       undefined,

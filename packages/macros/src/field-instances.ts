@@ -7,8 +7,9 @@
  * compares a `name: string` with `===`, unless the file has an `Eq<string>` of
  * its own in scope ({@link ownInstance}). {@link fieldInstance} is for any other
  * type, in the derives that use generic instances ({@link TakesApart}). For the
- * rest, that lookup is still `resolveInstance`'s, and {@link settleTie} orders what
- * it calls ambiguous.
+ * rest of std's, that lookup is still `resolveInstance`'s, and {@link settleTie}
+ * orders what it calls ambiguous. A derive that writes a syntax tree and handles
+ * nothing in place, as sql's `Read`, has {@link writeFieldInstance} for every type.
  *
  * Types are compared through the checker, never by name (CLAUDE.md "Deciding
  * what a type is"). Shape (CLAUDE.md "Resolving things a macro just
@@ -26,6 +27,7 @@ import {
   choose,
   bestFor,
   eitherOf,
+  findInstance,
   findPart,
   fittingInstances,
   insteadOf,
@@ -529,21 +531,32 @@ function recordUse(
   goal: Goal,
   { isNew, inPlace, skipsStd }: { isNew: boolean; inPlace: () => boolean; skipsStd: boolean }
 ): void {
-  const { field, uses } = progress;
-  const { identity } = found.instance;
-  if (uses.some((u) => u.field === field && u.found.instance.identity === identity)) return;
   const search = (without: Without): Search => searchOf(ctx, tc, without);
   const present = withoutNull(goal);
   // Without one for `A | null`, the derive uses the one for `A`.
   const without = (): Found | "in place" | undefined =>
     (present && winnerFor(ctx, tc, present, t, skipsStd)) ?? (inPlace() ? "in place" : undefined);
-  const instead = insteadOf(found, goal, (leftOut) => {
+  addUse(ctx, { type: t, goal, found, isNew }, search, (leftOut) => {
     const best = bestFor(ctx, found.sought, goal, search(leftOut));
     if (!isFailure(best)) return withNeeds(ctx, found.sought, best, search(leftOut));
     return best.why === "ambiguous" ? undefined : lookingWithout(leftOut, without);
   });
+}
+
+/** Adds `use`, once for a field. `lookUp` says what the field would use without what is left out. */
+function addUse(
+  ctx: MacroContext,
+  use: Pick<FieldUse, "type" | "goal" | "found" | "isNew">,
+  search: (without: Without) => Search,
+  lookUp: (without: Without) => Found | "in place" | Failure | undefined
+): void {
+  const { field, uses } = progress;
+  const { found, goal } = use;
+  const { identity } = found.instance;
+  if (uses.some((u) => u.field === field && u.found.instance.identity === identity)) return;
+  const instead = insteadOf(found, goal, lookUp);
   const parts = found.needs.flatMap((need) => broughtIn(ctx, need, search, found));
-  uses.push({ field, type: t, goal, found, isNew, instead, parts });
+  uses.push({ field, ...use, instead, parts });
 }
 
 // ============================================================================
@@ -678,56 +691,75 @@ export function fieldFailure(failure: Failure): FieldFailure {
 // Lookups by a derive that writes a syntax tree
 // ============================================================================
 
-/** Which instances a derive uses for its fields, and what it does where none fits: {@link instanceForField}. */
+/** Which instances a derive uses for its fields, and what it does where none fits: {@link writeFieldInstance}. */
 export interface FieldInstances {
   readonly typeclass: TypeclassKey;
-  /** One whose instances serve too, asked for a type that `typeclass` has none for. */
-  readonly orElse?: TypeclassKey;
-  /** How the derive makes one for a type that neither has: with the one for another type. */
-  readonly otherwise?: (sought: TypeForCode) => MadeFrom | undefined;
+  /**
+   * A typeclass whose instances serve too, for a type that `typeclass` has none for. Once an
+   * instance counts for each typeclass that its own extends (PEP-073, Wave 5), this goes. @internal
+   */
+  readonly alsoFrom?: TypeclassKey;
+  /** What to make one from, for a type that has none: the one for another type. */
+  readonly makeFrom?: (sought: TypeForCode) => MadeFrom | undefined;
 }
 
-/** An instance made from the one for `type`, or that one itself. */
+/** An instance that `make` makes from the one for `type`. */
 export interface MadeFrom {
   readonly type: ts.Type;
-  readonly make?: (instance: ts.Expression) => ts.Expression;
+  readonly make: (instance: ts.Expression) => ts.Expression;
 }
 
 /**
- * The code for the instance that `summon` would find for the field `name`. For a derivation that is
- * in progress: without an instance it ends there, with an error that says what the field lacks.
+ * Writes the instance that `summon` would find for the field `name`. For a derivation that is in
+ * progress: without an instance it ends there, with an error that says what the field lacks.
  */
-export function instanceForField(
+export function writeFieldInstance(
   ctx: MacroContext,
-  { typeclass, orElse, otherwise }: FieldInstances,
+  { typeclass, alsoFrom, makeFrom }: FieldInstances,
   name: string,
   type: ts.Type
 ): ts.Expression {
   const { within, levels } = progress;
-  const write = (part: Part): ts.Expression =>
-    isTakenApart(part) ? part.apart(false) : buildFound(ctx, part, { within });
-  const search: Search = newSearch({
-    at: within,
-    levels,
-    takeApart: (sought, steps) => {
-      if (!sameTypeclassRef(sought.typeclass, typeclass)) return undefined;
-      if (orElse) {
-        const alsoSought = { typeclass: orElse, type: sought.type };
-        const other = findPart(ctx, alsoSought, newSearch({ at: within, levels }), steps);
-        if (!isFailure(other)) return () => write(other);
-        if (other.why !== "missing" || other.sought !== alsoSought) return other;
-      }
-      const from = otherwise?.(typeForCode(ctx, sought.type, within));
-      if (!from) return undefined;
-      const needs = { typeclass: sought.typeclass, type: from.type };
-      const inner = findPart(ctx, needs, search, [...steps, { sought, needs }]);
-      if (isFailure(inner)) return inner;
-      return () => from.make?.(write(inner)) ?? write(inner);
-    },
+  const write = (part: Part): ts.Expression => {
+    if (isTakenApart(part)) return part.apart(false);
+    const { type: sought } = part.sought;
+    const use = { type: sought, goal: goalOf(sought), found: part, isNew: false };
+    addUse(ctx, use, searchFor, (without) => foundWithout(without, sought));
+    return buildFound(ctx, part, { within });
+  };
+  const searchFor = (without = progress.without): Search => {
+    const how = { without, at: within, levels };
+    const search: Search = newSearch({
+      ...how,
+      takeApart: (sought, steps) => {
+        if (!sameTypeclassRef(sought.typeclass, typeclass)) return undefined;
+        if (alsoFrom) {
+          const alsoSought = { typeclass: alsoFrom, type: sought.type };
+          const other = findPart(ctx, alsoSought, newSearch(how), steps);
+          if (!isFailure(other)) return () => write(other);
+          if (other.why !== "missing" || other.sought !== alsoSought) return other;
+        }
+        const from = makeFrom?.(typeForCode(ctx, sought.type, within));
+        if (!from) return undefined;
+        const needs = { typeclass: sought.typeclass, type: from.type };
+        const inner = findPart(ctx, needs, search, [...steps, { sought, needs }]);
+        return isFailure(inner) ? inner : () => from.make(write(inner));
+      },
+    });
+    return search;
+  };
+  const foundWithout = (without: Without, sought: ts.Type): Found | "in place" | Failure => {
+    const part = findPart(ctx, { typeclass, type: sought }, searchFor(without));
+    if (isFailure(part) || !isTakenApart(part)) return part;
+    const how = { without, at: within };
+    const other = alsoFrom && findInstance(ctx, { typeclass: alsoFrom, type: sought }, how);
+    return other && isFound(other) ? other : "in place";
+  };
+  return inField(name, () => {
+    const found = findPart(ctx, { typeclass, type }, searchFor());
+    if (isFailure(found)) throw fieldFailure(found);
+    return write(found);
   });
-  const found = findPart(ctx, { typeclass, type }, search);
-  if (isFailure(found)) throw new FieldFailure(name, found);
-  return write(found);
 }
 
 // ============================================================================

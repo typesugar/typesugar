@@ -57,14 +57,15 @@
  *   typeclassName: "Show",
  *   fieldTypeclass: { module: "my-package", name: "Show" },
  *   hasFieldInstance: makePrimitiveChecker(new Set(["number", "string", ...])),
- *   deriveProduct(ctx, typeName, meta) {
- *     return `{ show: (a: ${typeName}) => ... }`;
+ *   deriveProduct(ctx, typeName, meta, { type, typeNode }) {
+ *     // { show: (a: Point) => ... }
+ *     return ctx.factory.createObjectLiteralExpression([...]);
  *   },
  * });
  * ```
  *
- * A new strategy returns a syntax tree instead of text, with each field's instance from
- * `instanceForField` (`packages/sql/src/derive.ts`).
+ * `writeFieldInstance` gives the instance for each field (`packages/sql/src/derive.ts` uses it).
+ * The strategies in this file return text instead; a new one returns a syntax tree.
  *
  * The strategy applies to the typeclass that package declares under that name
  * (PEP-060 item 13): `@derive(Show)` and `derived<Show<Point>>()` resolve
@@ -284,9 +285,9 @@ export interface GenericDerivation {
 
   /**
    * The typeclass required for each element type (≈ MirroredElemTypes), as
-   * `(module, name)`: e.g. std's `Show` for Show derivation, `Get` for Read
-   * derivation. Field instances are looked up by that declaration, never by
-   * the name alone. null if no per-element typeclass is needed.
+   * `(module, name)`: e.g. std's `Show` for Show derivation. Field instances
+   * are looked up by that declaration, never by the name alone. null if none
+   * is needed, or if the strategy looks them up itself with `writeFieldInstance`.
    */
   readonly fieldTypeclass: TypeclassKey | null;
 
@@ -367,10 +368,12 @@ export interface GenericDerivation {
    *
    * @param ctx - The macro context
    * @param typeName - The type being derived for (e.g., "User")
-   * @param meta - The Generic metadata (field names, types, etc.)
+   * @param meta - The Generic metadata (field names, types, etc.), without the fields that hold
+   *   functions: `functionProperties` gives those
    * @param derived - The type itself
-   * @returns The instance, as a syntax tree (whose field instances come from `instanceForField`)
-   *   or as TypeScript code, or null if not possible
+   * @returns The instance, as a syntax tree or as TypeScript code, or null if not possible. A name
+   *   in a tree is what the file calls the value: one from another module comes from
+   *   `ctx.ensureImport`, and a field's instance from `writeFieldInstance`
    */
   deriveProduct(
     ctx: MacroContext,
@@ -386,9 +389,15 @@ export interface GenericDerivation {
    * @param ctx - The macro context
    * @param typeName - The type being derived for
    * @param meta - The Generic metadata (discriminant, variants, etc.)
-   * @returns TypeScript code string for the instance, or null if not possible
+   * @param derived - The type itself
+   * @returns As for {@link deriveProduct}
    */
-  deriveSum?(ctx: MacroContext, typeName: string, meta: GenericMeta): string | null;
+  deriveSum?(
+    ctx: MacroContext,
+    typeName: string,
+    meta: GenericMeta,
+    derived: TypeForCode
+  ): ts.Expression | string | null;
 }
 
 /**
@@ -1271,7 +1280,7 @@ function generateDerivationCode(
     return strategy.deriveProduct(ctx, typeName, meta, derived);
   }
   if (meta.kind !== "sum" || !strategy.deriveSum) return null;
-  return strategy.deriveSum(ctx, typeName, meta);
+  return strategy.deriveSum(ctx, typeName, meta, derived);
 }
 
 // ============================================================================
@@ -1337,8 +1346,11 @@ function dataProperties(
   return out;
 }
 
-/** The fields {@link dataProperties} leaves out because their values are functions. */
-function functionProperties(ctx: MacroContext, type: ts.Type): DataProperty[] {
+/**
+ * The fields that {@link dataProperties}, and so a `GenericMeta`, leaves out because their values
+ * are functions. A strategy handles them, or refuses the type (`rejectsFunctionFields`).
+ */
+export function functionProperties(ctx: MacroContext, type: ts.Type): DataProperty[] {
   return type
     .getProperties()
     .filter(
