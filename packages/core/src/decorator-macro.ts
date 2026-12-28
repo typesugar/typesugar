@@ -12,7 +12,10 @@ import type { DeriveMacro, MacroDefinition, MacroKind } from "./types.js";
 
 /** The macro that a decorator names. */
 export interface DecoratorMacro {
-  /** The name its package exports it by: `derive` for `d`, after `import { derive as d } …`. */
+  /**
+   * The name its package exports it by: `derive` for `d`, after `import { derive as d } …`. For a
+   * member of an exported object both names: `config.when`.
+   */
   name: string;
   /** Is it typesugar's `@derive` (or `@deriving`), which is no registered macro? */
   isDerive: boolean;
@@ -20,8 +23,31 @@ export interface DecoratorMacro {
   isTypesugars: boolean;
 }
 
+/** What a call or a decorator may name a macro with: `derive` or `T.derive`. */
+export type MacroCallee =
+  | ts.Identifier
+  | (ts.PropertyAccessExpression & { readonly expression: ts.Identifier });
+
+export function isMacroCallee(node: ts.Expression): node is MacroCallee {
+  return (
+    ts.isIdentifier(node) ||
+    (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression))
+  );
+}
+
+/** The name in `callee`, without what it is a member of: `derive` for `T.derive`. */
+export function macroCalleeName(callee: MacroCallee): string {
+  return (ts.isIdentifier(callee) ? callee : callee.name).text;
+}
+
+/** What `decorator` names, called or not. Undefined for any other expression, such as `@a.b.c`. */
+export function decoratorCallee({ expression }: ts.Decorator): MacroCallee | undefined {
+  const callee = ts.isCallExpression(expression) ? expression.expression : expression;
+  return isMacroCallee(callee) ? callee : undefined;
+}
+
 /**
- * The macro that the decorator name `id` can mean. Undefined when it is known
+ * The macro that the decorator `@callee` can mean. Undefined when it is known
  * to mean something else: the file's own declaration, or an import that leads
  * to no macro.
  *
@@ -30,14 +56,18 @@ export interface DecoratorMacro {
  * function derive(…)`), which is how a file types a macro that it doesn't
  * import.
  *
- * `id` is a node of the checker's own program, or a synthetic one.
+ * `callee` is a node of the checker's own program, or a synthetic one.
  */
 export function decoratorMacro(
   checker: ts.TypeChecker,
-  id: ts.Identifier
+  callee: MacroCallee
 ): DecoratorMacro | undefined {
+  if (ts.isPropertyAccessExpression(callee)) return memberMacro(checker, callee);
+  const id = callee;
   const symbol = isSyntheticNode(id) ? undefined : checker.getSymbolAtLocation(id);
-  if (symbol && symbol.flags & ts.SymbolFlags.Alias) return importedMacro(checker, id, symbol);
+  if (symbol && symbol.flags & ts.SymbolFlags.Alias) {
+    return macroAmong(importSteps(checker, id.getSourceFile(), symbol));
+  }
   const isOwn = symbol?.getDeclarations()?.some((d) => !isAmbient(d));
   if (isOwn) return undefined;
   return { name: id.text, isDerive: isDeriveName(id.text), isTypesugars: true };
@@ -46,17 +76,36 @@ export function decoratorMacro(
 /**
  * The name that typesugar exports `decorator` by, for a macro that reads the
  * decorators of a declaration itself, such as `@since(2)` on a field. As
- * {@link decoratorMacro} decides it; undefined for any other decorator, and
- * for `@ns.name`, which no macro expands.
+ * {@link decoratorMacro} decides it; undefined for any other decorator.
  */
 export function typesugarDecoratorName(
   checker: ts.TypeChecker,
   decorator: ts.Decorator
 ): string | undefined {
-  const { expression } = decorator;
-  const callee = ts.isCallExpression(expression) ? expression.expression : expression;
-  const macro = ts.isIdentifier(callee) ? decoratorMacro(checker, callee) : undefined;
+  const callee = decoratorCallee(decorator);
+  const macro = callee && decoratorMacro(checker, callee);
   return macro?.isTypesugars ? macro.name : undefined;
+}
+
+/**
+ * The macro that `T.derive` names, with a namespace import `T`, or `config.when`, with an import of
+ * the object `config`. The second is registered as `config.when`.
+ */
+function memberMacro(
+  checker: ts.TypeChecker,
+  { expression: object, name: { text: member } }: MacroCallee & ts.PropertyAccessExpression
+): DecoratorMacro | undefined {
+  const binding = isSyntheticNode(object) ? undefined : checker.getSymbolAtLocation(object);
+  if (!binding || !(binding.flags & ts.SymbolFlags.Alias)) return undefined;
+  const file = object.getSourceFile();
+  if (!binding.getDeclarations()?.some(ts.isNamespaceImport)) {
+    const steps = importSteps(checker, file, binding);
+    return macroAmong(steps, (exported) => `${exported}.${member}`);
+  }
+  const macro = macroAmong(importSteps(checker, file, binding, member), () => member);
+  if (macro) return macro;
+  const exported = checker.tryGetMemberInModuleExports(member, checker.getAliasedSymbol(binding));
+  return exported && macroAmong(importSteps(checker, file, exported));
 }
 
 /** Is `name` that of the derive macro, or its older one? */
@@ -64,13 +113,16 @@ export function isDeriveName(name: string): boolean {
   return name === "derive" || name === "deriving";
 }
 
-/** The macro that `id`, which an import binds to `binding`, leads to. */
-function importedMacro(
-  checker: ts.TypeChecker,
-  id: ts.Identifier,
-  binding: ts.Symbol
+/**
+ * The macro that the first of `steps` to reach one leads to. `registeredAs` gives the name that a
+ * macro is registered by, from the export's.
+ */
+function macroAmong(
+  steps: Iterable<{ readonly name: string; readonly modules: readonly string[] }>,
+  registeredAs = (exported: string) => exported
 ): DecoratorMacro | undefined {
-  for (const { name, modules } of importSteps(checker, id.getSourceFile(), binding)) {
+  for (const { name: exported, modules } of steps) {
+    const name = registeredAs(exported);
     for (const module of modules) {
       const isTypesugars = isTypesugarModule(module);
       if (isTypesugars || macroOf(module, name, "attribute")) {
