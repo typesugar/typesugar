@@ -13,7 +13,7 @@
 import * as ts from "typescript";
 import { resolveModuleInProgram } from "@typesugar/core";
 import { mentions, typeclassArguments } from "./type-arguments.js";
-import type { TypeclassRef } from "./typeclass-identity.js";
+import { memberOf, resolveDottedNameAt, type TypeclassRef } from "./typeclass-identity.js";
 import { nullsHidden } from "./union-members.js";
 
 /** "nothing": the type isn't a typeclass applied to something, so the tag decides alone. */
@@ -428,20 +428,11 @@ class TagReader {
       const name = ts.isImportTypeNode(node) ? node.qualifier : node.typeName;
       return this.unalias(name && checker.getSymbolAtLocation(name));
     }
-    const member = (module: ts.Symbol | undefined, name: string) =>
-      this.unalias(module && checker.getExportsOfModule(module).find((e) => e.name === name));
     if (ts.isImportTypeNode(node)) {
       const names = node.qualifier?.getText().split(".") ?? [];
-      return names.reduce(member, this.moduleOf(node, scope));
+      return this.unalias(memberOf(checker, this.moduleOf(node, scope), names));
     }
-    const [first, ...rest] = node.typeName.getText().split(".");
-    // `resolveName`, as the checker reads a name: for an exported declaration
-    // of the file, `getSymbolsInScope` lists a stand-in without its type.
-    const meaning = rest.length > 0 ? ts.SymbolFlags.Namespace : ts.SymbolFlags.Type;
-    return rest.reduce(
-      member,
-      this.unalias(checker.resolveName(first, scope.node, meaning, false))
-    );
+    return this.unalias(resolveDottedNameAt(checker, node.typeName.getText(), scope.node));
   }
 }
 
@@ -454,7 +445,7 @@ function isNothing(node: ts.TypeNode): boolean {
 }
 
 /** One type, though a literal of an enum or a `const` can have a fresh and a regular object. */
-function isSameLiteral(a: ts.Type, b: ts.Type): boolean {
+export function isSameLiteral(a: ts.Type, b: ts.Type): boolean {
   const regular = (t: ts.Type) => (t as Partial<ts.FreshableType>).regularType ?? t;
   return regular(a) === regular(b);
 }

@@ -87,7 +87,6 @@ import {
   globalRegistry,
 } from "@typesugar/core";
 import {
-  comprehensionBindSource,
   resolveDoNotationInstance,
   STD_FLATMAP,
   STD_PAR_COMBINE,
@@ -100,10 +99,9 @@ import {
   type BindStep,
   type MapStep,
   extractReturnExpr,
-  inferTypeConstructor,
   collectReferencedIdentifiers,
   createArrowFn,
-  createIIFE,
+  wrapInMapSteps,
   createStyleAwareCall,
   createMetadataJoin,
   createSequentialBinds,
@@ -112,7 +110,10 @@ import {
   reportNoInstance,
   importSelfReceiver,
   isStaticStyle,
-  bindTypeOf,
+  kindOfBind,
+  reportBindsNotTaken,
+  warnParCombinePassedOver,
+  warnParCombineWithoutAll,
 } from "./comprehension-utils.js";
 import { reportSuspensionsInCallbacks } from "./comprehension-suspensions.js";
 
@@ -141,7 +142,6 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     mainBlock: ts.LabeledStatement,
     continuation: ts.LabeledStatement | undefined
   ): ts.Expression | undefined {
-    const { typeChecker } = ctx;
     const label = mainBlock.label.text;
 
     if (!ts.isBlock(mainBlock.statement)) {
@@ -199,22 +199,10 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
 
     // Infer the type constructor from the first bind step
     const firstBind = steps.find((s): s is BindStep => s.kind === "bind")!;
-    // A bind of a stored comprehension is typed as that comprehension's own bind.
-    const { source: bindSource, problem } = comprehensionBindSource(firstBind.effect, ctx.program);
-    if (problem) {
-      ctx.reportError(firstBind.effect, problem);
-      return undefined;
-    }
-    let typeConstructorName = inferTypeConstructor(bindSource, typeChecker, ctx.sourceFile, ctx);
-
-    if (!typeConstructorName) {
-      ctx.reportError(
-        firstBind.effect,
-        "Could not infer type constructor from expression. " +
-          "Make sure the expression has a known type (Array, Promise, Option, etc.)"
-      );
-      return undefined;
-    }
+    const kind = kindOfBind(ctx, firstBind);
+    if (!kind) return undefined;
+    let typeConstructorName = kind.brand;
+    const bindType = kind.type;
 
     // PEP-052 Wave 3: instance resolution is scope-based — an instance
     // declared in this file or exported by any imported module (the std
@@ -222,7 +210,6 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     // global registry; the static fallback serves the std builtins in hosts
     // that cannot resolve modules. A brand with no ParCombine instance falls
     // through to the generic applicative chain (same as before the flip).
-    const bindType = bindTypeOf(bindSource, typeChecker);
     const found = resolveDoNotationInstance(
       ctx,
       STD_PAR_COMBINE,
@@ -236,7 +223,7 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     const inferred = typeConstructorName;
     // Found by type: go on as the brand the instance is declared for.
     if (found?.brand) typeConstructorName = found.brand;
-    const scoped = found ?? resolveStdDoFallback(ctx, "ParCombine", typeConstructorName);
+    const scoped = found ?? resolveStdDoFallback(ctx, "ParCombine", typeConstructorName, bindType);
     // remove-in 0.7.0: this and its calls, with TS9054
     const reportOther = (typeclass: typeof STD_FLATMAP, now: typeof scoped): boolean =>
       reportOtherInDo(ctx, firstBind.effect, {
@@ -248,6 +235,7 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
       });
     if (scoped) reportOther(STD_PAR_COMBINE, scoped);
     else {
+      warnParCombinePassedOver(ctx, mainBlock, steps, kind);
       // No ParCombine instance. A brand whose FlatMap instance is STATIC
       // style (fp's Option/Either/IO/List — the values carry no methods, so
       // `fa.map(...).ap(fb)` would throw) combines its independent binds
@@ -262,22 +250,23 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
       );
       if (isAmbiguousDoNotationInstance(flatMapFound)) return undefined;
       if (flatMapFound?.brand) typeConstructorName = flatMapFound.brand;
-      const flatMap = flatMapFound ?? resolveStdDoFallback(ctx, "FlatMap", typeConstructorName);
+      const flatMap =
+        flatMapFound ?? resolveStdDoFallback(ctx, "FlatMap", typeConstructorName, bindType);
       const { doMeta } = flatMap ?? {};
       const isStatic = isStaticStyle(doMeta);
       // Without one, the chain calls `.map` on the first value, and `.ap` on what that
       // returns: only a missing `.map` is an error.
-      const isAny = !bindType || !!(bindType.flags & ts.TypeFlags.Any);
-      if (!isStatic && !isAny && !bindType.getProperty("map")) {
+      if (!isStatic && bindType && !bindType.getProperty("map")) {
         reportNoInstance(ctx, "ParCombine", typeConstructorName, firstBind.effect, bindType);
         return undefined;
       }
       if (!reportOther(STD_PAR_COMBINE, undefined)) reportOther(STD_FLATMAP, flatMap);
-      if (flatMap && doMeta && isStatic) {
+      if (flatMap && isStatic) {
+        reportBindsNotTaken(ctx, "FlatMap", flatMap, steps);
         const meta = importSelfReceiver(ctx, flatMap, doMeta, typeConstructorName, mainBlock);
         return checked(buildFlatMapParCombine(ctx, steps, returnExpr, meta), meta);
       }
-      return checked(buildApplicativeChain(ctx.factory, steps, returnExpr));
+      return checked(buildApplicativeChain(ctx, steps, returnExpr));
     }
     if (scoped.doMeta?.unrecognized?.length) {
       ctx.reportWarning(
@@ -295,15 +284,14 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     // 2. A std-local AST builder (Array/Iterable cartesian products etc.).
     // 3. The generic applicative chain.
     if (scoped.doMeta?.all && scoped.doMeta.receiver) {
+      reportBindsNotTaken(ctx, "ParCombine", scoped, steps);
       const meta = importSelfReceiver(ctx, scoped, scoped.doMeta, typeConstructorName, mainBlock);
       return checked(buildStaticAllParCombine(ctx, steps, returnExpr, meta), meta);
     }
-    const parCombineBuilder = getStdParCombineBuilder(typeConstructorName);
-    const result = parCombineBuilder
-      ? parCombineBuilder(ctx, steps, returnExpr)
-      : buildApplicativeChain(ctx.factory, steps, returnExpr);
-
-    return checked(result, scoped.doMeta);
+    const stdBuilder = getStdParCombineBuilder(ctx, typeConstructorName, bindType);
+    if (stdBuilder && found) warnParCombineWithoutAll(ctx, mainBlock, steps, found);
+    const build = stdBuilder ?? buildApplicativeChain;
+    return checked(build(ctx, steps, returnExpr), scoped.doMeta);
   },
 });
 
@@ -472,13 +460,7 @@ function buildStaticAllParCombine(
 ): ts.Expression {
   const { factory } = ctx;
   const bindSteps = steps.filter((s): s is BindStep => s.kind === "bind");
-  const mapSteps = steps.filter((s): s is MapStep => s.kind === "map");
-
-  let yieldExpr = returnExpr;
-  for (let i = mapSteps.length - 1; i >= 0; i--) {
-    const step = mapSteps[i];
-    yieldExpr = createIIFE(factory, step.name, yieldExpr, step.expression);
-  }
+  const yieldExpr = wrapInMapSteps(factory, steps, returnExpr);
 
   if (bindSteps.length === 0) return yieldExpr;
 
@@ -509,11 +491,7 @@ function buildFlatMapParCombine(
 ): ts.Expression {
   const { factory } = ctx;
   const bindSteps = steps.filter((s): s is BindStep => s.kind === "bind");
-  const mapSteps = steps.filter((s): s is MapStep => s.kind === "map");
-  let yieldExpr = returnExpr;
-  for (let i = mapSteps.length - 1; i >= 0; i--) {
-    yieldExpr = createIIFE(factory, mapSteps[i].name, yieldExpr, mapSteps[i].expression);
-  }
+  const yieldExpr = wrapInMapSteps(factory, steps, returnExpr);
   return createSequentialBinds(factory, doMeta, bindSteps, yieldExpr);
 }
 

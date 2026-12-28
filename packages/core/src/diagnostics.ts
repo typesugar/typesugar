@@ -1442,6 +1442,7 @@ Fix one of:
 2. Declare an instance in this file:
      /** @impl FlatMap<MyType> */
      const flatMapMyType = { map: ..., flatMap: ... };
+   A union or an object type needs a name for that: type MyType<A> = Ok<A> | Err;
 3. For a third-party monad, import any module that exports its
    @impl-annotated instance.`,
   seeAlso: "https://typesugar.org/errors/TS9225",
@@ -1745,6 +1746,78 @@ do something else without a word:
      (user?.profile().save)();          // error
      user?.profile().save();`,
   seeAlso: "https://typesugar.org/errors/TS9233",
+};
+export const TS9234: DiagnosticDescriptor = {
+  code: 9234,
+  severity: "warning",
+  category: DiagnosticCategory.MacroSyntax,
+  messageTemplate:
+    "This par: doesn't use the ParCombine instance '{instance}', which may be meant for its binds",
+  explanation: `A par: block combines its binds with the ParCombine instance for their type.
+One is in scope that may be meant for them, but its tags don't say so, or don't
+say how, so it isn't used. The binds are then combined in another way, mostly one
+after another through a FlatMap instance. That stops at the first failure, so a
+ParCombine that collects every error has no effect:
+
+  type Result<T, E> = Ok<T> | Err<E>;
+  type Checked = Ok<number> | Err<string[]>;
+  interface ResultF { readonly _tag: "Result" }
+  /** @impl FlatMap<Checked> ... */
+  /** @impl ParCombine<ResultF> ... */
+  seq: {
+    par: { a << Result.parse(x); b << Result.parse(y); }   // only the first error
+  }
+  yield: { a + b }
+
+It happens in three cases:
+- The instance is for a tag (ResultF), and the binds go by another name, such as
+  an alias (Checked), or the tag is in a namespace (Tags.ResultF). A tag says
+  nothing about the type that it stands for.
+- The binds' type is an alias with a FlatMap instance of its own, and the
+  ParCombine is for the class that every member of the alias is.
+- The instance is for Array, Promise, Iterable or AsyncIterable, and has no all=
+  in its @do-methods tag. par: then uses its own output for that type.
+
+Fix one of:
+1. To combine the binds, declare the ParCombine for their type:
+     /** @impl ParCombine<Checked> ... */
+   A ParCombine for the union that the alias is made of (Result) works too.
+2. To run them one after another, write them in seq:, without par:.
+3. For a built-in type, say what combines the binds, or remove the instance:
+     /** @impl ParCombine<Array>
+      *  @do-methods all=all map=map style=static receiver=mine */`,
+  seeAlso: "https://typesugar.org/errors/TS9234",
+};
+export const TS9235: DiagnosticDescriptor = {
+  code: 9235,
+  severity: "error",
+  category: DiagnosticCategory.MacroSyntax,
+  messageTemplate:
+    "The {typeclass} instance '{instance}' isn't for every value of this bind: it doesn't take {types}",
+  explanation: `seq: gives the values of its binds to the functions of a FlatMap instance, and par:
+to the all function of a ParCombine instance. This bind can hold a value of a type
+that the instance isn't declared for, so the function would fail on it, or go on
+as if it had succeeded:
+
+  type Loading = Task<number> | Failed;
+  /** @impl ParCombine<Task>
+   *  @do-methods all=all map=map style=static receiver=tasks */
+  par: { a << Task.load(); b << Task.load(); }   // Task.load(): Loading
+  yield: { a + b }
+
+A type that has every member that Task requires counts as one. Not checked are an
+instance for a tag, which doesn't say its type (interface TaskF { _tag: "Task" }),
+one for an alias of an object type, one for a built-in type (Promise.all takes
+any value), and one whose methods are called on the value itself (without
+style=static or all=), as TypeScript finds those missing.
+
+Fix one of:
+1. Declare the instance for the whole type, with functions that handle each member
+   (also when the one you have does so already):
+     /** @impl ParCombine<Loading> ... */
+2. Turn the other values into the type that the instance takes, in the bind:
+     a << toTask(Task.load());`,
+  seeAlso: "https://typesugar.org/errors/TS9235",
 };
 
 export const TS9236: DiagnosticDescriptor = {
@@ -2165,6 +2238,29 @@ Solutions:
   seeAlso: "https://typesugar.org/errors/TS9708",
 };
 
+export const TS9709: DiagnosticDescriptor = {
+  code: 9709,
+  severity: "error",
+  category: DiagnosticCategory.ImportResolution,
+  messageTemplate:
+    "TypeScript skipped {tag} here{others}, so typesugar can't see it. Build with `typesugar build`",
+  explanation: `typesugar reads tags such as \`/** @derive(Eq) */\` from what TypeScript parsed. The \`tsc\`
+command parses only the JSDoc comments that have \`@see\` or \`@link\`. ts-patch turns that off for
+typesugar when it makes a program that has typesugar's \`transform\` plugin, but \`tsc\` can have
+parsed the file before that. The JavaScript is then wrong: a derive or an instance is missing,
+or an operator is left as it is.
+
+\`typesugar build\` and \`typesugar watch\` read all tags. To stay with a ts-patched \`tsc\`:
+- if you added the plugin to tsconfig.json while \`--watch\` was running, start the watch again
+- with \`tsc -b\`, add the plugin to the tsconfig.json of every project in the build. A project
+  without it that is built first leaves its packages' \`.d.ts\` files without tags for the next
+
+TypeScript keeps the error and the wrong output in its \`.tsbuildinfo\` file, and comes back with
+them. So also build once with \`tspc -b --force\` (\`tsc -b --force\` after \`ts-patch install\`).
+Without \`-b\`, in a project with \`incremental\` or \`composite\`, delete the \`.tsbuildinfo\` file.`,
+  seeAlso: "https://typesugar.org/errors/TS9709",
+};
+
 // ============================================================================
 // Error Catalog: Operator System (9800-9899)
 // ============================================================================
@@ -2430,6 +2526,8 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9231, TS9231],
   [9232, TS9232],
   [9233, TS9233],
+  [9234, TS9234],
+  [9235, TS9235],
   [9236, TS9236],
 
   // HKT Issues (9300-9399)
@@ -2458,6 +2556,7 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9706, TS9706],
   [9707, TS9707],
   [9708, TS9708],
+  [9709, TS9709],
 
   // Operator System (9800-9899)
   [9800, TS9800],

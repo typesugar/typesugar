@@ -21,6 +21,7 @@ import {
   type MacroContextImpl,
   nameInFile,
   packageNameOfSourceFile,
+  recordProjectRead,
   TS9062,
 } from "@typesugar/core";
 import { isGlobalAugmentationStub } from "@typesugar/macros";
@@ -78,6 +79,7 @@ export function reportOnlyDeclared(
     "It is only declared, for a ts-patched tsc: the value has no such method when it runs."
   );
 
+  recordProjectRead(); // The help says what an import would do, and any file can be the one that loads std.
   const isOff = isInOptedOutScope(file, name, globalResolutionScope, "extensions");
   if (!isOff && extensionIfImported(program, access, STD)) {
     error.help(extensionImportHint(method, STD));

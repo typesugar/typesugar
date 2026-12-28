@@ -39,6 +39,8 @@ export interface ProjectState {
   readonly installed: string;
   /** The text of every one of them. */
   readonly texts: string;
+  /** Which files they are, and what each imports from a package or a declaration file. */
+  readonly imports: string;
 }
 
 /** Everything the expansion of one file rests on. Plain data: it is stored as JSON. */
@@ -57,6 +59,8 @@ export interface ResultRecord {
   readonly installed: string;
   /** {@link ProjectState.texts}, if a macro looked at every file of the project. */
   readonly projectTexts?: string;
+  /** {@link ProjectState.imports}, if a macro looked at those of every file. */
+  readonly projectImports?: string;
   /** What macros asked apart from files. */
   readonly answers: readonly RecordedAnswer[];
   /** What was read that can't be asked again: the result isn't used in another process. */
@@ -75,6 +79,10 @@ export interface CurrentState {
   answer(question: Question, name: string): string;
 }
 
+/** Can an edit of any file of the project change the result? */
+export const restsOnEveryFile = ({ projectTexts, projectImports }: ResultRecord): boolean =>
+  projectTexts !== undefined || projectImports !== undefined;
+
 /**
  * Is everything that `record` names as it was? Whether the result may be used at
  * all is another question (`notCacheable`).
@@ -85,10 +93,11 @@ export function stillHolds(record: ResultRecord, contentHash: string, now: Curre
     if (now.hashOf(file, stored) !== stored) return false;
   }
   if (!leadToTheSame(record.imports, now.leadsTo)) return false;
-  const ofWholeProject = record.projectTexts !== undefined;
-  const { forAll, installed, texts } = now.project(ofWholeProject);
+  const { projectTexts, projectImports } = record;
+  const { forAll, installed, texts, imports } = now.project(restsOnEveryFile(record));
   if (record.forAll !== forAll || record.installed !== installed) return false;
-  if (ofWholeProject && record.projectTexts !== texts) return false;
+  if (projectTexts !== undefined && projectTexts !== texts) return false;
+  if (projectImports !== undefined && projectImports !== imports) return false;
   return record.answers.every(([question, name, answer]) => now.answer(question, name) === answer);
 }
 
@@ -103,7 +112,7 @@ export function apartFromDependencies(record: ResultRecord): {
   restsOnMoreThanFiles?: true;
 } {
   const macroFiles = new Set<string>();
-  let more = record.notCacheable.length > 0 || record.projectTexts !== undefined;
+  let more = record.notCacheable.length > 0 || restsOnEveryFile(record);
   for (const [question, name, answer] of record.answers) {
     if (question === "bytes" && answerNow(question, name) === answer) macroFiles.add(name);
     else more = true;
@@ -129,8 +138,9 @@ export function apartFromDependencies(record: ResultRecord): {
  * rejects in the source. "8": a diagnostic can be information (TS9602), which was
  * a warning. "9": entries carry one record of everything they rest on (PEP-075).
  * "10": generic instances are used, and built once per block or file (PEP-073).
+ * "11": a record can rest on what the project's files import, and not on their texts.
  */
-const FORMAT_VERSION = "10";
+const FORMAT_VERSION = "11";
 
 let cachedTypesugarVersion: string | undefined;
 

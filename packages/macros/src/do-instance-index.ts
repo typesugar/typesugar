@@ -27,7 +27,7 @@
  */
 
 import * as ts from "typescript";
-import { baseTypeName, brandMatchesForType, instanceCoversType } from "./instance-resolver.js";
+import { brandMatchesForType, instanceCoversType } from "./instance-resolver.js";
 import { instanceScanner, isAutomatic, type ScannedInstance } from "./instance-scanner.js";
 import { STD_FLATMAP, STD_PAR_COMBINE } from "./typeclass-identity.js";
 
@@ -67,6 +67,6 @@ export function getDoInstanceModule(
   return instancesWithModule(program).find(
     (inst) =>
       (type && instanceCoversType(checker, inst, type, brand)) ??
-      brandMatchesForType(baseTypeName(inst.forTypeString), brand)
+      brandMatchesForType(inst.forTypeString, brand)
   )?.homeModule;
 }

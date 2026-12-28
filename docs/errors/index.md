@@ -78,6 +78,8 @@ compiler.
 | [TS9231](./TS9231.md) | Warning | `'{name}' in this pattern is a new name that matches any value, not the constant '{name}'` |
 | [TS9232](./TS9232.md) | Error | `{form} was removed: {instead}` |
 | [TS9233](./TS9233.md) | Error | `This ?. can't be kept: {why}` |
+| [TS9234](./TS9234.md) | Warning | `This par: doesn't use the ParCombine instance '{instance}', which may be meant for its binds` |
+| [TS9235](./TS9235.md) | Error | `The {typeclass} instance '{instance}' isn't for every value of this bind: it doesn't take {types}` |
 | [TS9236](./TS9236.md) | Error | `'{name}' isn't expanded here: it only works {where}` |
 
 ## Derive
@@ -133,6 +135,7 @@ compiler.
 | [TS9705](./TS9705.md) | Warning | ``This file uses typesugar but has no `import "typesugar/required";`, so a build that skips the transformer would not fail`` |
 | [TS9707](./TS9707.md) | Error | `` macro package '{package}' can't be used: the definition of {macros}, there or in a package that it loads, has no `module`. Add the package that exports it, as in `module: "my-macros"` `` |
 | [TS9708](./TS9708.md) | Warning | `'{package}' comes with version {imported} of @typesugar/macros here, but the typesugar that runs is version {running}, and it runs its own macros` |
+| [TS9709](./TS9709.md) | Error | `` TypeScript skipped {tag} here{others}, so typesugar can't see it. Build with `typesugar build` `` |
 
 ## Internal
 

@@ -13,7 +13,7 @@
  */
 
 import type { Numeric, Ord } from "@typesugar/std";
-import { makeOrd } from "@typesugar/std";
+import { makeOrd, pow as powNumeric } from "@typesugar/std";
 import { parseDecimalString } from "./decimal-string.js";
 import { roundBigInt } from "./rounding.js";
 
@@ -371,22 +371,7 @@ export function pow(bd: BigDecimal, exp: number): BigDecimal {
     throw new RangeError("BigDecimal.pow: exponent must be a non-negative integer");
   }
 
-  if (exp === 0) return { unscaled: 1n, scale: 0 };
-  if (exp === 1) return bd;
-
-  let result: BigDecimal = { unscaled: 1n, scale: 0 };
-  let base = bd;
-  let e = exp;
-
-  while (e > 0) {
-    if (e % 2 === 1) {
-      result = numericBigDecimal.mul(result, base);
-    }
-    e = Math.floor(e / 2); // not `>>>= 1`, which truncates exponents >= 2^32
-    if (e > 0) base = numericBigDecimal.mul(base, base);
-  }
-
-  return normalize(result);
+  return exp === 1 ? bd : normalize(powNumeric(bd, exp, numericBigDecimal));
 }
 
 /**

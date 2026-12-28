@@ -70,6 +70,21 @@ describe("summon and implicit()", () => {
     `);
   });
 
+  it("to one of the file whose tag names a type in a namespace, which 0.5 didn't read", () => {
+    const shapes = `import type { Eq } from "@typesugar/std";
+export declare namespace Shapes { class Point { readonly x: number } }
+/** @impl */ export const eqPoint: Eq<Shapes.Point> = ${EQ};`;
+    const main = `import { summon } from "typesugar";
+import type { Eq } from "@typesugar/std";
+import type { Shapes } from "./shapes.js";
+/** @impl Eq<Shapes.Point> */ const mine = ${EQ};
+export const eq = summon<Eq<Shapes.Point>>();`;
+    const [warning, ...others] = saidIn({ "shapes.ts": shapes, "main.ts": main }, ["main.ts"]);
+    // TypeScript names a type without its namespace.
+    expect(warning).toContain("[TS9054] This Eq<Point> is now mine. typesugar 0.5 used eqPoint");
+    expect(others).toEqual([]);
+  });
+
   it("to one that covers the type", () => {
     const code = `enum Color { Red, Blue }\nconst close: Eq<number> = ${EQ};\nexport const eq = summon<Eq<Color>>();`;
     expect(said(code)).toMatchInlineSnapshot(`

@@ -31,7 +31,7 @@ import {
   monoidArray,
   semigroupString,
 } from "../typeclasses/semigroup.js";
-import type { Apply, IdF } from "../hkt.js";
+import type { IdF, Kind } from "../hkt.js";
 import * as fp from "../index.js";
 
 describe("List / NEL: Nil inside Option (#4)", () => {
@@ -303,7 +303,7 @@ describe("accumulating n logs or errors copies each element a constant number of
 });
 
 it("IdF stands for the exported Id class", () => {
-  const boxed: Apply<IdF, number> = new fp.Id(1);
+  const boxed: Kind<IdF, number> = new fp.Id(1);
   expect(boxed.value).toBe(1);
 });
 

@@ -283,7 +283,7 @@ describe("a tag's argument that is not a literal", () => {
   });
 
   it("is documentation where nothing is imported", () => {
-    const source = `/** @schema(x) */\nexport interface User { id: number }\n/** @pure(y) */\nexport function f() {}\n`;
+    const source = `/** @service(x) */\nexport interface User { id: number }\n/** @pure(y) */\nexport function f() {}\n`;
     expect(expand(source).errors).toEqual([]);
   });
 

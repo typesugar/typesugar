@@ -10,7 +10,7 @@
  */
 
 import type { Monoid } from "./semigroup.js";
-import type { Kind } from "../hkt.js";
+import type { HigherKinded, Kind } from "../hkt.js";
 
 // ============================================================================
 // Foldable
@@ -21,7 +21,7 @@ import type { Kind } from "../hkt.js";
  *
  * @typeclass
  */
-export interface Foldable<F> {
+export interface Foldable<F> extends HigherKinded<F> {
   readonly foldLeft: <A, B>(fa: Kind<F, A>, b: B, f: (b: B, a: A) => B) => B;
   readonly foldRight: <A, B>(fa: Kind<F, A>, b: B, f: (a: A, b: B) => B) => B;
 }

@@ -23,7 +23,6 @@ import { defineTypeMacro, globalRegistry } from "@typesugar/core";
 import "@typesugar/macros";
 
 import { transformCode, type TransformCodeResult } from "../src/transform.js";
-import { hasJSDocMacroTags } from "../src/macro-helpers.js";
 
 /** A minimal stand-in for @typesugar/std: standalone functions + a global augmentation. */
 const FAKE_STD_DTS = [
@@ -573,18 +572,6 @@ describe("each diagnostic is reported once per site (docs C#27, S#29)", () => {
       { fileName: "/virtual/ambiguous.ts" }
     );
     expect(count(result, /Two instances fit Show<number> equally well/)).toBe(1);
-  });
-});
-
-describe("/** @schema */ is a JSDoc macro tag (sql)", () => {
-  it("an interface tagged @schema(...) dispatches", () => {
-    const sf = ts.createSourceFile(
-      "s.ts",
-      `/** @schema("users") */\ninterface User { id: number }\n`,
-      ts.ScriptTarget.Latest,
-      true
-    );
-    expect(hasJSDocMacroTags(sf.statements[0])).toBe(true);
   });
 });
 

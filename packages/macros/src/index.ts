@@ -303,7 +303,7 @@ export {
   type DoNotationMeta,
   type ScannerCheckerFailure,
 } from "./instance-scanner.js";
-export { isTypeDeclaration } from "./type-declarations.js";
+export { isGenericDeclaration, isTypeDeclaration } from "./type-declarations.js";
 export { tagAgreement, type TagAgreement } from "./tag-agreement.js";
 export {
   resolveInstance,
@@ -314,10 +314,13 @@ export {
   buildInstanceReference,
   buildInstanceReferenceAt,
   buildModuleReferenceAt,
+  buildDottedReference,
   buildImportedReference,
   clearResolverCache,
   findInstanceInScopeByName,
   resolveDoNotationInstance,
+  parCombinePassedOver,
+  partsNotTaken,
   isAmbiguousDoNotationInstance,
   type AmbiguousDoNotationInstance,
   brandMatchesForType,
@@ -522,6 +525,7 @@ export {
   createExtensionImportRule,
   operatorTypeclassesIn,
   comprehensionBindSource,
+  namesBoundAround,
 } from "./diagnostic-suppression-rules.js";
 export {
   isDerivedValueExport,
@@ -529,6 +533,8 @@ export {
   isDerivedValueSymbol,
   usesDerivedValue,
 } from "./derived-values.js";
+
+export { BindingTypes } from "./binding-types.js";
 
 // --- Unified Diagnostic Suppression Registration (PEP-034) ---
 export {

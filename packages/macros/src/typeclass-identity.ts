@@ -158,11 +158,7 @@ export function resolveTypeclassNameAt(
     rest = name.split(".");
     sym = resolveFirstSegment(checker, rest, location);
   }
-  for (const part of rest) {
-    if (sym && sym.flags & ts.SymbolFlags.Alias) sym = checker.getAliasedSymbol(sym);
-    sym = sym?.exports?.get(ts.escapeLeadingUnderscores(part));
-  }
-  const start = sym;
+  const start = memberOf(checker, sym, rest);
   const tc = followTypeclassSymbol(checker, start);
   // An import from a module the host can't resolve: `(module, name)`.
   if (!tc) return unresolvedImportRef(checker, start);
@@ -172,6 +168,29 @@ export function resolveTypeclassNameAt(
   // file names; it counts as unresolved.
   if (isDeclaredOnlyInDefaultLib(tc)) return undefined;
   return { name: typeclassKeyName(checker, start, tc), symbol: tc };
+}
+
+/** The symbol that a name written at `location` means there, `Point` or `Shapes.Point`, a type. */
+export function resolveDottedNameAt(
+  checker: ts.TypeChecker,
+  name: string,
+  location: ts.Node
+): ts.Symbol | undefined {
+  const parts = name.split(".");
+  return memberOf(checker, resolveFirstSegment(checker, parts, location), parts);
+}
+
+/** What `parts` lead to from `symbol`, each an export of the one before it. */
+export function memberOf(
+  checker: ts.TypeChecker,
+  symbol: ts.Symbol | undefined,
+  parts: readonly string[]
+): ts.Symbol | undefined {
+  for (const part of parts) {
+    if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+    symbol = symbol && checker.tryGetMemberInModuleExports(part, symbol);
+  }
+  return symbol;
 }
 
 /**

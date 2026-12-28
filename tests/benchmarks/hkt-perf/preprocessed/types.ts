@@ -1,15 +1,4 @@
-/**
- * Preprocessed output: No HKT, just concrete types
- *
- * This is what typesugar's preprocessor outputs when it resolves
- * all Kind<F, A> applications to their concrete types.
- *
- * Characteristics:
- * - No type-level computation for Kind resolution
- * - Direct types everywhere
- * - Fastest type-checking (baseline)
- * - What macros compile to at runtime
- */
+/** The benchmark's data types, for functions that are written for one type each: the baseline. */
 
 // Data types (same as other versions)
 export type Option<A> = { readonly _tag: "Some"; readonly value: A } | { readonly _tag: "None" };

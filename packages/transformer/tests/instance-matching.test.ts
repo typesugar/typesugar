@@ -453,3 +453,47 @@ export const eq = summon<Eq<Box<number>>>();
     expect(code).toContain("ordBox(eqNumber)");
   });
 });
+
+describe("a tag that names a type in a namespace, without a type beside it", () => {
+  const SHAPES = `import { summon } from "typesugar";
+/** @typeclass */ export interface Size<A> { size(a: A): number }
+export namespace Shapes {
+  export class Point { constructor(readonly x: number) {} }
+  export class Round extends Point { constructor(readonly r: number) { super(0); } }
+}
+/** @impl Size<Shapes.Point> */ export const point = { size: () => 1 };
+`;
+
+  it("is as good as one that says its type beside it", () => {
+    const { said } = mainOf({
+      "main.ts": `${SHAPES}/** @impl */ const other: Size<Shapes.Point> = { size: () => 2 };
+export const size = summon<Size<Shapes.Point>>();
+`,
+    });
+    // TypeScript names a type without its namespace.
+    expect(said).toContain("[TS9052] Two instances fit Size<Point> equally well");
+  });
+
+  it("gives way to one that is for less", () => {
+    const { said, code } = mainOf({
+      "main.ts": `${SHAPES}/** @impl Size<Shapes.Round> */ const round = { size: () => 2 };
+export const [a, b] = [summon<Size<Shapes.Round>>(), summon<Size<Shapes.Point>>()];
+`,
+    });
+    expect(said).toBe("");
+    expect(code).toContain("[a, b] = [round, point]");
+  });
+
+  it("gives way to one of the file, when it is imported", () => {
+    const { said, code } = mainOf({
+      "shapes.ts": SHAPES,
+      "main.ts": `import { summon } from "typesugar";
+import { type Shapes, type Size } from "./shapes.js";
+/** @impl Size<Shapes.Point> */ const mine = { size: () => 2 };
+export const size = summon<Size<Shapes.Point>>();
+`,
+    });
+    expect(said).toBe("");
+    expect(code).toContain("size = mine");
+  });
+});

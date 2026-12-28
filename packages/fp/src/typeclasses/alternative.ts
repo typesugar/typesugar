@@ -12,7 +12,7 @@
 
 import type { Applicative } from "./applicative.js";
 import type { FlatMap } from "./monad.js";
-import type { Kind } from "../hkt.js";
+import type { HigherKinded, Kind } from "../hkt.js";
 import type { Either } from "../data/either.js";
 import { isLeft } from "../data/either.js";
 import { type Acc, emptyAcc, snoc, accToArray } from "../internal/acc.js";
@@ -26,7 +26,7 @@ import { type Acc, emptyAcc, snoc, accToArray } from "../internal/acc.js";
  *
  * @typeclass
  */
-export interface SemigroupK<F> {
+export interface SemigroupK<F> extends HigherKinded<F> {
   readonly combineK: <A>(x: Kind<F, A>, y: Kind<F, A>) => Kind<F, A>;
 }
 

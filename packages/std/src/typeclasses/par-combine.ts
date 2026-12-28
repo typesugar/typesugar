@@ -33,7 +33,9 @@ import type { MacroContext } from "@typesugar/core";
 import type { BindStep, MapStep } from "../macros/comprehension-utils.js";
 import {
   createArrowFn,
-  createIIFE,
+  isNamesake,
+  wrapInMapSteps,
+  createMethodCall,
   createTupleBindingPattern,
 } from "../macros/comprehension-utils.js";
 import {
@@ -99,7 +101,7 @@ registerBuiltin(
   parCombineAsyncIterable as ParCombine<unknown>,
   buildAsyncIterableAll
 );
-registerBuiltin("Array", parCombineArray as ParCombine<unknown>, buildArrayParCombine);
+registerBuiltin("Array", parCombineArray as ParCombine<unknown>, buildCartesianProduct);
 registerBuiltin("Iterable", parCombineIterable as ParCombine<unknown>, buildIterableParCombine);
 
 // remove-in 1.0.0: getParCombine
@@ -114,12 +116,17 @@ export function getParCombine(name: string): ParCombine<unknown> | undefined {
 }
 
 /**
- * Get the std-local zero-cost AST builder for a type-constructor brand, if any.
- * Consumed by the par:/yield: macro to emit optimized code for std builtins
- * (Promise, AsyncIterable, Array, Iterable).
+ * Get the std-local zero-cost AST builder for binds of `type`, whose name is
+ * `brand`, if any. Consumed by the par:/yield: macro to emit optimized code for
+ * std builtins (Promise, AsyncIterable, Array, Iterable), and not for another
+ * type of that name.
  */
-export function getStdParCombineBuilder(brand: string): ParCombineBuilder | undefined {
-  return parCombineRegistry.get(brand)?.builder;
+export function getStdParCombineBuilder(
+  ctx: MacroContext,
+  brand: string,
+  type: ts.Type | undefined
+): ParCombineBuilder | undefined {
+  return isNamesake(ctx, brand, type) ? undefined : parCombineRegistry.get(brand)?.builder;
 }
 
 // ============================================================================
@@ -133,13 +140,7 @@ function buildPromiseAll(
 ): ts.Expression {
   const { factory } = ctx;
   const bindSteps = steps.filter((s): s is BindStep => s.kind === "bind");
-  const mapSteps = steps.filter((s): s is MapStep => s.kind === "map");
-
-  let yieldExpr = returnExpr;
-  for (let i = mapSteps.length - 1; i >= 0; i--) {
-    const step = mapSteps[i];
-    yieldExpr = createIIFE(factory, step.name, yieldExpr, step.expression);
-  }
+  const yieldExpr = wrapInMapSteps(factory, steps, returnExpr);
 
   if (bindSteps.length === 0) return yieldExpr;
 
@@ -192,13 +193,7 @@ function buildAsyncIterableAll(
 ): ts.Expression {
   const { factory } = ctx;
   const bindSteps = steps.filter((s): s is BindStep => s.kind === "bind");
-  const mapSteps = steps.filter((s): s is MapStep => s.kind === "map");
-
-  let yieldExpr = returnExpr;
-  for (let i = mapSteps.length - 1; i >= 0; i--) {
-    const step = mapSteps[i];
-    yieldExpr = createIIFE(factory, step.name, yieldExpr, step.expression);
-  }
+  const yieldExpr = wrapInMapSteps(factory, steps, returnExpr);
 
   if (bindSteps.length === 0) return yieldExpr;
 
@@ -312,127 +307,61 @@ function buildAsyncIterableAll(
   );
 }
 
-function buildArrayParCombine(
+/**
+ * Every combination of what the binds hold, the first bind's outermost:
+ *
+ *     ((as, bs) => as.flatMap((a) => bs.map((b) => expr)))(effectA, effectB)
+ *
+ * Each effect is evaluated once, and TypeScript infers `a` and `b` from the
+ * call's arguments. `toArray` makes an array of an effect that isn't one, once
+ * all of them are evaluated: `(x, y, as = Array.from(x), bs = Array.from(y)) => …`.
+ */
+function buildCartesianProduct(
   ctx: MacroContext,
   steps: (BindStep | MapStep)[],
-  returnExpr: ts.Expression
+  returnExpr: ts.Expression,
+  toArray?: (effect: ts.Expression) => ts.Expression
 ): ts.Expression {
   const { factory } = ctx;
-  const bindSteps = steps.filter((s): s is BindStep => s.kind === "bind");
-  const mapSteps = steps.filter((s): s is MapStep => s.kind === "map");
+  const binds = steps.filter((s): s is BindStep => s.kind === "bind");
+  const body = wrapInMapSteps(factory, steps, returnExpr);
+  if (binds.length === 0) return body;
 
-  let yieldExpr = returnExpr;
-  for (let i = mapSteps.length - 1; i >= 0; i--) {
-    const step = mapSteps[i];
-    yieldExpr = createIIFE(factory, step.name, yieldExpr, step.expression);
+  if (binds.length === 1) {
+    const [{ name, effect }] = binds;
+    const array = toArray?.(effect) ?? effect;
+    return createMethodCall(factory, array, "map", createArrowFn(factory, name, body));
   }
-
-  if (bindSteps.length === 0) return yieldExpr;
-
-  // Cartesian product: reduce with flatMap
-  // [[1,2], [3,4]] -> [[1,3],[1,4],[2,3],[2,4]]
-  if (bindSteps.length === 1) {
-    return factory.createCallExpression(
-      factory.createPropertyAccessExpression(bindSteps[0].effect, factory.createIdentifier("map")),
+  const parameter = (name: ts.Identifier, initializer?: ts.Expression) =>
+    factory.createParameterDeclaration(
       undefined,
-      [createArrowFn(factory, bindSteps[0].name, yieldExpr)]
+      undefined,
+      name,
+      undefined,
+      undefined,
+      initializer
     );
-  }
-
-  // (effects as unknown[][]).reduce((acc, arr) => acc.flatMap(combo => arr.map(item => [...combo, item])), [[]])
-  const effectsArray = factory.createArrayLiteralExpression(bindSteps.map((s) => s.effect));
-  const spreadComboAndItem = factory.createArrayLiteralExpression([
-    factory.createSpreadElement(factory.createIdentifier("combo")),
-    factory.createIdentifier("item"),
-  ]);
-  const reduceCallback = factory.createArrowFunction(
+  const effects = toArray ? binds.map(() => ctx.generateUniqueName("effect")) : [];
+  const names = binds.map(() => ctx.generateUniqueName("values"));
+  const product = binds.reduceRight((inner, bind, i) => {
+    const method = i === binds.length - 1 ? "map" : "flatMap";
+    return createMethodCall(factory, names[i], method, createArrowFn(factory, bind.name, inner));
+  }, body);
+  const combine = factory.createArrowFunction(
     undefined,
     undefined,
     [
-      factory.createParameterDeclaration(undefined, undefined, factory.createIdentifier("acc")),
-      factory.createParameterDeclaration(undefined, undefined, factory.createIdentifier("arr")),
+      ...effects.map((name) => parameter(name)),
+      ...names.map((name, i) => parameter(name, toArray?.(effects[i]))),
     ],
     undefined,
     factory.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
-    factory.createCallExpression(
-      factory.createPropertyAccessExpression(
-        factory.createIdentifier("acc"),
-        factory.createIdentifier("flatMap")
-      ),
-      undefined,
-      [
-        factory.createArrowFunction(
-          undefined,
-          undefined,
-          [
-            factory.createParameterDeclaration(
-              undefined,
-              undefined,
-              factory.createIdentifier("combo")
-            ),
-          ],
-          undefined,
-          factory.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
-          factory.createCallExpression(
-            factory.createPropertyAccessExpression(
-              factory.createIdentifier("arr"),
-              factory.createIdentifier("map")
-            ),
-            undefined,
-            [
-              factory.createArrowFunction(
-                undefined,
-                undefined,
-                [
-                  factory.createParameterDeclaration(
-                    undefined,
-                    undefined,
-                    factory.createIdentifier("item")
-                  ),
-                ],
-                undefined,
-                factory.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
-                spreadComboAndItem
-              ),
-            ]
-          )
-        ),
-      ]
-    )
+    product
   );
-
-  const reduceCall = factory.createCallExpression(
-    factory.createPropertyAccessExpression(effectsArray, factory.createIdentifier("reduce")),
-    undefined,
-    [
-      reduceCallback,
-      factory.createArrayLiteralExpression([factory.createArrayLiteralExpression([])]),
-    ]
-  );
-
-  // .map(([a, b, c]) => yieldExpr)
-  const destructuredParam = factory.createParameterDeclaration(
-    undefined,
-    undefined,
-    createTupleBindingPattern(
-      factory,
-      bindSteps.map((s) => s.name)
-    )
-  );
-
   return factory.createCallExpression(
-    factory.createPropertyAccessExpression(reduceCall, factory.createIdentifier("map")),
+    factory.createParenthesizedExpression(combine),
     undefined,
-    [
-      factory.createArrowFunction(
-        undefined,
-        undefined,
-        [destructuredParam],
-        undefined,
-        factory.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
-        yieldExpr
-      ),
-    ]
+    binds.map((bind) => bind.effect)
   );
 }
 
@@ -442,151 +371,7 @@ function buildIterableParCombine(
   returnExpr: ts.Expression
 ): ts.Expression {
   const { factory } = ctx;
-  const bindSteps = steps.filter((s): s is BindStep => s.kind === "bind");
-  const mapSteps = steps.filter((s): s is MapStep => s.kind === "map");
-
-  let yieldExpr = returnExpr;
-  for (let i = mapSteps.length - 1; i >= 0; i--) {
-    const step = mapSteps[i];
-    yieldExpr = createIIFE(factory, step.name, yieldExpr, step.expression);
-  }
-
-  if (bindSteps.length === 0) return yieldExpr;
-
-  // Array.from each, then cartesian product
-  const arraysExpr = factory.createCallExpression(
-    factory.createPropertyAccessExpression(
-      factory.createArrayLiteralExpression(bindSteps.map((s) => s.effect)),
-      factory.createIdentifier("map")
-    ),
-    undefined,
-    [
-      factory.createArrowFunction(
-        undefined,
-        undefined,
-        [factory.createParameterDeclaration(undefined, undefined, factory.createIdentifier("it"))],
-        undefined,
-        factory.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
-        factory.createCallExpression(
-          factory.createPropertyAccessExpression(
-            factory.createIdentifier("Array"),
-            factory.createIdentifier("from")
-          ),
-          undefined,
-          [factory.createIdentifier("it")]
-        )
-      ),
-    ]
-  );
-
-  if (bindSteps.length === 1) {
-    return factory.createCallExpression(
-      factory.createPropertyAccessExpression(
-        factory.createCallExpression(
-          factory.createPropertyAccessExpression(
-            factory.createIdentifier("Array"),
-            factory.createIdentifier("from")
-          ),
-          undefined,
-          [bindSteps[0].effect]
-        ),
-        factory.createIdentifier("map")
-      ),
-      undefined,
-      [createArrowFn(factory, bindSteps[0].name, yieldExpr)]
-    );
-  }
-
-  const spreadComboAndItem = factory.createArrayLiteralExpression([
-    factory.createSpreadElement(factory.createIdentifier("combo")),
-    factory.createIdentifier("item"),
-  ]);
-  const reduceCallback = factory.createArrowFunction(
-    undefined,
-    undefined,
-    [
-      factory.createParameterDeclaration(undefined, undefined, factory.createIdentifier("acc")),
-      factory.createParameterDeclaration(undefined, undefined, factory.createIdentifier("arr")),
-    ],
-    undefined,
-    factory.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
-    factory.createCallExpression(
-      factory.createPropertyAccessExpression(
-        factory.createIdentifier("acc"),
-        factory.createIdentifier("flatMap")
-      ),
-      undefined,
-      [
-        factory.createArrowFunction(
-          undefined,
-          undefined,
-          [
-            factory.createParameterDeclaration(
-              undefined,
-              undefined,
-              factory.createIdentifier("combo")
-            ),
-          ],
-          undefined,
-          factory.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
-          factory.createCallExpression(
-            factory.createPropertyAccessExpression(
-              factory.createIdentifier("arr"),
-              factory.createIdentifier("map")
-            ),
-            undefined,
-            [
-              factory.createArrowFunction(
-                undefined,
-                undefined,
-                [
-                  factory.createParameterDeclaration(
-                    undefined,
-                    undefined,
-                    factory.createIdentifier("item")
-                  ),
-                ],
-                undefined,
-                factory.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
-                spreadComboAndItem
-              ),
-            ]
-          )
-        ),
-      ]
-    )
-  );
-
-  const reduceCall = factory.createCallExpression(
-    factory.createPropertyAccessExpression(arraysExpr, factory.createIdentifier("reduce")),
-    undefined,
-    [
-      reduceCallback,
-      factory.createArrayLiteralExpression([factory.createArrayLiteralExpression([])]),
-    ]
-  );
-
-  const destructuredParam = factory.createParameterDeclaration(
-    undefined,
-    undefined,
-    createTupleBindingPattern(
-      factory,
-      bindSteps.map((s) => s.name)
-    )
-  );
-
-  return factory.createCallExpression(
-    factory.createPropertyAccessExpression(reduceCall, factory.createIdentifier("map")),
-    undefined,
-    [
-      factory.createArrowFunction(
-        undefined,
-        undefined,
-        [destructuredParam],
-        undefined,
-        factory.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
-        yieldExpr
-      ),
-    ]
+  return buildCartesianProduct(ctx, steps, returnExpr, (effect) =>
+    createMethodCall(factory, factory.createIdentifier("Array"), "from", effect)
   );
 }

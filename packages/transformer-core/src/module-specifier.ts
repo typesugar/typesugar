@@ -503,9 +503,10 @@ function specifierExporting(
     return [main, ...others].find(isExportedFrom);
   };
   const named = (): string | undefined => {
-    recordProjectRead(); // Any file can have the import, and lose it.
     const root = packageOf(program, target.fileName)?.root;
-    for (const [specifier, files] of packageImportsIn(program)) {
+    // By name: which of two comes first isn't left to the order of the project's files.
+    const imports = [...packageImportsIn(program)].sort(([a], [b]) => (a < b ? -1 : 1));
+    for (const [specifier, files] of imports) {
       for (const file of files) {
         if (packageOf(program, file.fileName)?.root !== root) continue;
         // Without a file system, what it leads to from the other file is all there is to go by.
@@ -515,7 +516,11 @@ function specifierExporting(
     }
     return undefined;
   };
-  return exporting(loaded) ?? entry() ?? exporting(typesOnly) ?? named();
+  const own = exporting(loaded);
+  if (own) return own;
+  // The program has the modules that any file of the project imports, so another file can bring one in.
+  recordProjectRead("imports");
+  return entry() ?? exporting(typesOnly) ?? named();
 }
 
 const packageImportsByProgram = new WeakMap<
@@ -652,17 +657,20 @@ export function moduleSpecifierFor(
   if (otherPackage) {
     const isLinked = isLinkedSource(program, declaringFile);
     const own = () => packageSpecifierResolvingTo(program, consumer, declaringFile);
-    const exporting = () =>
-      isLinked || !projectSource
+    const exporting = () => {
+      // Source of another package is linked unless a file of the project imports it by its path.
+      if (projectSource) recordProjectRead("imports");
+      return isLinked || !projectSource
         ? specifierExporting(program, consumer, declaringFile, name)
         : undefined;
+    };
     const isByPath = !projectSource && declaringPackage?.json.exports === undefined;
     const found = isByPath ? (exporting() ?? own()) : (own() ?? exporting());
     if (found || isLinked) return found;
   }
 
   if (projectSource) return relativeSpecifier(program, consumer, declaringFile, style);
-  recordProjectRead(); // Any file can have the import that leads to it, and lose it.
+  recordProjectRead("imports"); // Any file can have the import that leads to it, and lose it.
   if (!reachedByPath(program).has(declaringFile) || isInstalledApart(consumer, declaringFile)) {
     return undefined;
   }

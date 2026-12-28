@@ -77,7 +77,7 @@ import {
 } from "../src/index.js";
 
 import type { Effect, Chunk, Option, Either, Stream } from "effect";
-import type { Apply } from "@typesugar/type-system";
+import type { Kind } from "@typesugar/type-system";
 
 // ============================================================================
 // 1. SERVICES AND LAYERS — found from their declarations
@@ -109,30 +109,29 @@ typeAssert<Extends<LayerInfo, { name: string; provides: string; requires: string
 // ============================================================================
 
 // EffectF<E, R> fixes the error and requirements, varying only the success type.
-// Apply<F, A> computes the applied type: Apply<EffectF<never, never>, number>
-// is Effect<number, never, never>. (Kind<F, A> is the phantom marker HKT
-// signatures use; it is not computed.)
+// Kind<F, A> is the applied type: Kind<EffectF<never, never>, number>
+// is Effect<number, never, never>.
 
-type PureNum = Apply<EffectF<never, never>, number>;
+type PureNum = Kind<EffectF<never, never>, number>;
 typeAssert<Equal<PureNum, Effect.Effect<number, never, never>>>();
 
-type HttpResult = Apply<EffectF<Error, never>, string>;
+type HttpResult = Kind<EffectF<Error, never>, string>;
 typeAssert<Equal<HttpResult, Effect.Effect<string, Error, never>>>();
 
 // ChunkF is a single-parameter type-level function
-type NumberChunk = Apply<ChunkF, number>;
+type NumberChunk = Kind<ChunkF, number>;
 typeAssert<Equal<NumberChunk, Chunk.Chunk<number>>>();
 
 // EffectOptionF wraps Effect's Option
-type MaybeString = Apply<EffectOptionF, string>;
+type MaybeString = Kind<EffectOptionF, string>;
 typeAssert<Equal<MaybeString, Option.Option<string>>>();
 
 // EffectEitherF<E> fixes the error type
-type StringResult = Apply<EffectEitherF<string>, number>;
+type StringResult = Kind<EffectEitherF<string>, number>;
 typeAssert<Equal<StringResult, Either.Either<number, string>>>();
 
 // StreamF<E, R> for streaming
-type EventStream = Apply<StreamF<Error, never>, string>;
+type EventStream = Kind<StreamF<Error, never>, string>;
 typeAssert<Equal<EventStream, Stream.Stream<string, Error, never>>>();
 
 // ============================================================================

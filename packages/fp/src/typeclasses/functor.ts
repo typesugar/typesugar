@@ -13,7 +13,7 @@
  * eliminated at compile time and method calls are inlined directly.
  */
 
-import type { Kind } from "../hkt.js";
+import type { HigherKinded, Kind, TypeFunction } from "../hkt.js";
 
 // ============================================================================
 // Functor
@@ -27,7 +27,7 @@ import type { Kind } from "../hkt.js";
  *
  * @typeclass
  */
-export interface Functor<F> {
+export interface Functor<F> extends HigherKinded<F> {
   readonly map: <A, B>(fa: Kind<F, A>, f: (a: A) => B) => Kind<F, B>;
 }
 
@@ -87,7 +87,7 @@ export function flap<F>(F: Functor<F>): <A, B>(a: A, fab: Kind<F, (a: A) => B>) 
  *
  * @typeclass
  */
-export interface Contravariant<F> {
+export interface Contravariant<F> extends HigherKinded<F> {
   readonly contramap: <A, B>(fa: Kind<F, A>, f: (b: B) => A) => Kind<F, B>;
 }
 
@@ -100,7 +100,7 @@ export interface Contravariant<F> {
  *
  * @typeclass
  */
-export interface Invariant<F> {
+export interface Invariant<F> extends HigherKinded<F> {
   readonly imap: <A, B>(fa: Kind<F, A>, f: (a: A) => B, g: (b: B) => A) => Kind<F, B>;
 }
 
@@ -121,17 +121,12 @@ export function makeFunctor<F>(
 // Compose Functors
 // ============================================================================
 
-/**
- * Compose two functors.
- *
- * Note: Uses `unknown` coercion because tuple-based type function composition
- * (`[F, G]`) doesn't have a proper HKT encoding. This is a known limitation.
- */
-export function composeFunctor<F, G>(F: Functor<F>, G: Functor<G>): Functor<[F, G]> {
-  return {
-    map: <A, B>(fga: Kind<[F, G], A>, f: (a: A) => B): Kind<[F, G], B> =>
-      F.map(fga as unknown as Kind<F, Kind<G, A>>, (ga: Kind<G, A>) =>
-        G.map(ga, f)
-      ) as unknown as Kind<[F, G], B>,
-  };
+/** `G` inside `F`: `Kind<ComposeF<ArrayF, OptionF>, number>` is `Option<number>[]`. */
+export interface ComposeF<F, G> extends TypeFunction {
+  readonly _: Kind<F, Kind<G, this["__kind__"]>>;
+}
+
+/** Compose two functors. */
+export function composeFunctor<F, G>(F: Functor<F>, G: Functor<G>): Functor<ComposeF<F, G>> {
+  return { map: (fga, f) => F.map(fga, (ga) => G.map(ga, f)) };
 }

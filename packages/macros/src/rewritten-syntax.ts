@@ -166,8 +166,8 @@ function macroTag(node: ts.Node): ts.JSDocTag | undefined {
   );
 }
 
-/** What an operator is rewritten to call, in the file it is written in, if anything. */
-function operatorInstance(
+/** What an operator is rewritten to call, in the file it is written in, if anything. Throws when it can't tell. */
+export function operatorInstance(
   program: ts.Program,
   node: ts.BinaryExpression | ts.PrefixUnaryExpression
 ): "dictionary" | "instance" | undefined {

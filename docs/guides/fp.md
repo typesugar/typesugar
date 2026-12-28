@@ -321,9 +321,8 @@ double(optionFunctor, Some(21)); // Some(42), i.e. 42
 ```
 
 `Functor`, `Monad` and `Kind` are types (`import type`); the instances are values such as
-`optionFunctor` and `optionMonad`. Known issue: plain `tsc` reports TS2345 on
-`double(optionFunctor, …)` because the concrete instance type doesn't unify with
-`Functor<F>`; the transformer's build of the same code type-checks and runs.
+`optionFunctor` and `optionMonad`. The result has the type that `F` gives: `double(optionFunctor, Some(21))`
+is an `Option<number>`, also for plain `tsc`.
 
 ## Zero-Cost Abstractions
 

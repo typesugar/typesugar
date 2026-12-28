@@ -9,7 +9,7 @@
  *     (isomorphic up to tuple nesting)
  */
 
-import type { Kind } from "../hkt.js";
+import type { HigherKinded, Kind } from "../hkt.js";
 import type { Functor } from "./functor.js";
 
 // ============================================================================
@@ -19,7 +19,7 @@ import type { Functor } from "./functor.js";
 /**
  * Semigroupal typeclass
  */
-export interface Semigroupal<F> {
+export interface Semigroupal<F> extends HigherKinded<F> {
   readonly product: <A, B>(fa: Kind<F, A>, fb: Kind<F, B>) => Kind<F, [A, B]>;
 }
 
