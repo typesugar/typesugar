@@ -63,7 +63,6 @@ import {
   isDerivedValueName,
 } from "./derived-values.js";
 import {
-  chainBinary,
   isPrimitiveByFlags,
   PRIMITIVE_RESULT_OPERATORS,
   isDerivedFor,
