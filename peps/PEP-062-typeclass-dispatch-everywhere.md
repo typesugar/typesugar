@@ -311,11 +311,15 @@ PEP-076 leaves out typeclasses with one type, because it reads other types from 
 
 #### Reading the wanted type
 
-For a call without its instance, TypeScript takes the whole wanted type for `F`, as the table shows. typesugar reads it there, from the type of the instance's parameter. This also gives the right type for a call in a callback or in another generic call. The type that TypeScript gives for the place has lost the `null` of an `Option<number>` in some of those, with `type Option<A> = A | null` ([programs](reviews/2026-12-return-type-instances/README.md)).
+For a call without its instance, TypeScript takes the whole wanted type for `F`, as the table shows. typesugar reads it there, from the type of the instance's parameter. This also gives the right type for a call in a callback or in another generic call, such as `const o: Option<number> = id(one())` ([programs](reviews/2026-12-return-type-instances/README.md)).
 
-- **`await` and `async` want what is inside the promise.** `async () => one()` for a `Promise<Option<number>>` wants an `Option<number>`: the awaited type of `F` is read.
-- **In a call whose own type parameters only this call decides,** such as `fold(half(4), …)`, TypeScript has nothing for `F`: `unknown`, or only a `null`. The declared type of `fold`'s parameter is taken, `Either<E, A>`, with its type parameters open.
-- **A call with others in it that lack their instance too** is read before them. In `trav([1], () => lift("a"))`, with a `trav` that is generic in `F` as well, the open `Kind` of the inner call gets into what TypeScript infers for the outer one. Such an `F`, with the marker in it, isn't used: the type that TypeScript gives for the place is right there. The inner calls are read once the outer one has its instance.
+**Where `F` says nothing, the type that TypeScript gives for the place is read.** `F` can be `unknown`, or only a `null`, or have the open `Kind` of another call in it. The markers of open `Kind`s are left out of the place's type. It is the second choice because it loses the `null` of an `Option<number>` in some callbacks, with `type Option<A> = A | null`.
+
+- **A call whose place is generic.** In `fold(half(4), size, …)`, the place says `Either<string, unknown>`. An `unknown` in the place's type is open: it fits what the function returns and the instance needs. So is a hole with nothing opposite it, as when only the `null` of `A | null` is there.
+- **A call with others in it that lack their instance too,** such as `trav([1], (n) => half(n))` with a `trav` that is generic in `F`, is read before them. They are read once it has its instance.
+- **Nothing is wanted** where the place's type is `any` or `unknown`, or only a marker was there: `const x = id(one())`, `console.log(one())`. That is the TS9001 of `const x = half(4)`, whichever instances are in scope.
+
+**`await` and `async` want what is inside the promise.** `async () => one()` for a `Promise<Option<number>>` wants an `Option<number>`: the awaited type of `F` is read.
 
 #### Only `F` is fixed
 
@@ -343,7 +347,7 @@ Some calls can't be written like this. They need their type arguments in the sou
 
 - The function has overloads. `Parameters` and `ReturnType` read only the last one.
 - It returns a type predicate or an `asserts`, which `ReturnType` loses.
-- It is no plain name (`make().lift(…)`), or is called with `?.`.
+- It isn't called by a name or a chain of names (`fp.lift(…)`), but as in `make().lift(…)` or with `?.`.
 - A constraint or default names a type that the file can't name.
 
 #### Matching `Kind<F, X>` with a type
@@ -391,7 +395,7 @@ A type function of your own is for what this form can't do: a hole that isn't th
 | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `const s: Set<number> = half(4)`                  | TS9001: no `MonadError<F, string>` where `F<number>` is `Set<number>`                                                                                      |
 | `const e: Either<number, number> = half(4)`       | The same, with a note: `eitherMonadError` makes an `Either<number, number>`, but its error is `number`, not `string`                                       |
-| `const x = half(4)`                               | TS9001: nothing says what `half` returns here. Give `x` a type, or write `half<EitherF<string>>(4)`. For a function with more type parameters, all of them |
+| `const x = half(4)`, `console.log(half(4))`       | TS9001: nothing says what `half` returns here. Give `x` a type, or write `half<EitherF<string>>(4)`. For a function with more type parameters, all of them |
 | Two instances that fit equally well, equally near | The ambiguity error that every typeclass has, with both names                                                                                              |
 | `make().lift(4)` where `F` isn't written          | It can't be worked out for this call, and why. Write the type arguments, `make().lift<OptionF, number>(4)`                                                 |
 | `const e: Either<string, string> = half(4)`       | TypeScript's own TS2322                                                                                                                                    |
@@ -430,7 +434,7 @@ What code that uses it gets, the same on the three versions ([programs and resul
 
 1. fp's instances get their real types, `Monad<OptionF>`, and the copies that stood in for them go. `Apply<F, A>` goes, as `Kind` does its job. Gate, on fp and effect: at most 3% more instructions, at most 25% more types instantiated, no TS2589.
 2. The function and a table of cases, with both checkers: unions with and without an alias, `Result`, `A | null` (also for `half`, `lift(e)`, `lift("a")` and `none()`, each with the wrong instance nearer), `Id`, another library's `Either`. Nothing uses it yet. Gate: the tests of generic instances pass unedited.
-3. The text, the errors, and Either's `@impl` tags, in `build`, `check --strict`, `watch`, the editor plugin and with the TypeScript 7.1 checker. Tests for each place that wants a type, for a call in a callback and in another generic call (`[1].map(() => one())`, `id(one())` and `fold(half(4), …)`, with `A | null` and an `Id` instance in scope), and for each call that can't be written. Until pull request 4, a call whose `F` comes from an argument stays as it is today. The guide, an example in `docs/examples`, and the entry for `function-calls.ts` in `CLAUDE.md`.
+3. The text, the errors, and Either's `@impl` tags, in `build`, `check --strict`, `watch`, the editor plugin and with the TypeScript 7.1 checker. Tests for each place that wants a type, for a call in a callback and in another generic call (all of `wanted/calls.ts` in the programs, with `A | null` and an `Id` instance in scope), and for each call that can't be written. Until pull request 4, a call whose `F` comes from an argument stays as it is today. The guide, an example in `docs/examples`, and the entry for `function-calls.ts` in `CLAUDE.md`.
 4. With an argument and a wanted type, the argument is asked first: its type isn't changed by the place. Nothing of its type is left out, as an `Either | null` can't be given for an `F<A>` of Either. TypeScript narrows `const some: Option<number> = 4` to `number`. So if the type of an argument fits nothing, or only a type function that is a hole, the place is asked, and then the argument's declared type.
 5. The check of `@impl` uses the same interface, so the expansion of `Kind` in printed text goes (`generateHKTExpandedType`), with its table of names, the rule that a name ending in `F` is a type function, and the entry in `CLAUDE.md`.
 6. The instances of ApplicativeError and MonadError in the [table under Decisions](#decisions) that are missing: Option, Validated, Promise. effect's Option gets the error type `void`, as that table has it. `MonadThrow<F>` and `ApplicativeThrow<F>`, aliases for an `unknown` error, with a test that the lookup sees through them.
@@ -445,7 +449,7 @@ One `half` can't serve both Either and Promise. `MonadError<F, string>` can't be
 
 - **Only the typeclass that is asked for is looked at.** An `eitherMonadError` in scope doesn't serve for an `Applicative<F>` until Wave 5 of PEP-073. fp has a `Monad` instance for Option and none for `Applicative`, so a function that asks for an `Applicative<F>` is an error for it. Ask for the `Monad<F>` until then.
 - **A promise where `await` or `async` wants what is inside.** For the promise itself, write `await one<PromiseF>()` or `return one<PromiseF>()`.
-- **Calls that need their type arguments written,** as TypeScript reads `F` wrongly or not at all: a function that returns `F<number> | null`, or `F` with two element types (`[F<number>, F<string>]`), `reduce` where both the start and the callback are such calls, and `id(both(lift(1), lift("a")))` for an `A | null`.
+- **Calls that need their type arguments written,** as TypeScript reads `F` wrongly or not at all: a function that returns `F<number> | null`, or `F` with two element types (`[F<number>, F<string>]`), `reduce` where both the start and the callback are such calls, and a call with others in it that is itself in a callback or a generic call, for an `A | null`: `id(both(lift(1), lift("a")))`. For a type such as Either, that last one works.
 - **ts-patch and ts-jest** check the source before typesugar runs, so they have the errors of a plain editor.
 - **A typeclass of your own that doesn't extend `HigherKinded<F>`:** typesugar fixes `F`, so its calls work. If you pass the instance of a subtypeclass by hand, write the type arguments: `lift<PromiseF, number>(4, promiseMonad)`.
 

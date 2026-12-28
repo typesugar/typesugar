@@ -16,13 +16,9 @@ All three versions give the same result. Every wanted error is there with both f
 
 ## What a call without its instance says
 
-`node wanted.mjs` reads the wanted type of the 27 calls in `wanted/calls.ts` with TypeScript 5.9.3 and 6.0.3, as the design does, and compares it with the comment at each call. All are right. It takes what TypeScript infers for `F`, with these exceptions:
+`node wanted.mjs` reads the wanted type of the 37 calls in `wanted/calls.ts` with TypeScript 5.9.3 and 6.0.3, as the design does, and compares it with the comment at each call. All are right. It takes what TypeScript infers for `F`, and for `await` and `async` the awaited type of that. Where `F` says nothing, it takes the type that TypeScript gives for the place (`getContextualType`), without the markers of open `Kind`s. A call in another one that lacks its instance too is only marked `later`; `e3` shows one whose outer call has its instance.
 
-- for `await` and `async`, the awaited type of that;
-- where TypeScript has nothing for `F`, the declared type of the parameter that the call is given for;
-- where a call in it lacks its instance too, the type that TypeScript gives for the place (`getContextualType`). The inner call is read once the outer one has its instance.
-
-The type for the place isn't right everywhere: in `[1].map(() => one())` for an `Option<number>[]`, with `type Option<A> = A | null`, it is `number & { __kind__: number }`.
+The type for the place isn't right everywhere, so it comes second: in `[1].map(() => one())` for an `Option<number>[]`, with `type Option<A> = A | null`, it is `number & { __kind__: number }`.
 
 ## Cost
 

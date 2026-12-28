@@ -10,6 +10,10 @@ declare function both<F, A, B>(a: Kind<F, A>, b: Kind<F, B>, M?: Monad<F>): Kind
 declare function trav<F, A, B>(xs: A[], f: (a: A) => Kind<F, B>, M?: Monad<F>): Kind<F, B[]>;
 declare function travO<A, B>(xs: A[], f: (a: A) => Option<B>): Option<B[]>; // `trav` with its instance
 declare function id<T>(x: T): T;
+declare function log(...xs: any[]): void;
+declare function run<E, A>(f: () => Either<E, A>, or: A): A;
+declare function flat<F, A, B>(fa: Kind<F, A>, f: (a: A) => Kind<F, B>, M?: Monad<F>): Kind<F, B>;
+declare function flatO<A, B>(fa: Option<A>, f: (a: A) => Option<B>): Option<B>; // `flat` with its instance
 declare function fold<E, A>(x: Either<E, A>, f: (e: E) => number, g: (a: A) => number): number;
 declare function size(e: string): number;
 declare function mapO<A, B>(x: Option<A>, f: (a: A) => B): Option<B>;
@@ -24,7 +28,10 @@ export const a3: { x?: Either<string, number> } = { x: half(4) }; // Either<stri
 export const a4: Option<Either<string, number>> = lift(e); // Option<Either<string, number>>
 export const a5: Option<"a" | "b"> = lift("a"); // Option<"a" | "b">
 export const a6: Option<number> = none(); // Option<number>
-export const a7 = one(); // unknown
+// Nothing is wanted
+export const a7 = one(); // nothing
+export const a8 = id(one()); // nothing
+log(one()); // nothing
 // In a callback, and in another generic call
 export const b1: Option<number>[] = [1].map(() => one()); // Option<number>
 export const b2: Option<number> = id(one()); // Option<number>
@@ -41,12 +48,21 @@ export async function b7() {
 }
 export const b8: Promise<Option<number>[]> = Promise.all([1].map(async () => one())); // Option<number>
 // In a call whose own type parameters only this call decides
-export const b9 = fold(half(4), size, id); // Either<E, A>
-export const b10 = mapO(lift(3), (n) => n); // Option<A>
+export const b9 = fold(half(4), size, id); // Either<string, unknown>
+export const b10 = mapO(lift(3), (n) => n); // null
+export const b11 = run(() => half(4), 0); // Either<unknown, 0>
 // A call with others in it that lack their instance too: the outer one is read first, and the inner ones once it has its instance
-export const b11: Option<string[]> = trav([1], () => lift("a")); // later, Option<string[]>
-export const b12: Option<[number, string]> = both(one(), lift("a")); // later, later, Option<[number, string]>
-export const b13: Option<string[]> = travO([1], () => lift("a")); // Option<string>
+export const e1: Option<string[]> = trav([1], () => lift("a")); // later, Option<string[]>
+export const e2: Option<[number, string]> = both(one(), lift("a")); // later, later, Option<[number, string]>
+export const e3: Option<string[]> = travO([1], () => lift("a")); // Option<string>
+export const e4: Either<string, number[]>[] = [1].map(
+  (k) => trav([k], (n) => half(n)) // later, Either<string, number[]>
+);
+export const e5: Either<string, number[]> = id(trav([1], (n) => half(n))); // later, Either<string, number[]>
+export const e6: Option<number[]> = flatO(
+  o,
+  (a) => flat(one(), (b) => lift([a, b])) // later, later, Option<number[]>
+);
 // In a function that is generic itself
 export function c1<G>(_: Monad<G>): Kind<G, number> {
   return one(); // G
