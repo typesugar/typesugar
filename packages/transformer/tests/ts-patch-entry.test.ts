@@ -102,6 +102,35 @@ export const m = max(1, 2, ordNumber);
     result.dispose();
   });
 
+  it.each([
+    [
+      "a function used without its instance",
+      `import { implicit, type Show } from "typesugar";
+function show(a: number, S: Show<number> = implicit()): string { return S.show(a); }
+export const f: (a: number) => string = show;
+`,
+      "[TS9018] `show` needs `S`",
+    ],
+    [
+      "a refined type made from an any",
+      `import type { Positive } from "@typesugar/type-system";
+export const p: Positive = JSON.parse("-1");
+`,
+      "This has type any, or holds one, and is used as the refined type Positive",
+    ],
+  ])("finds %s in a file that another transformer changed", (_, code, error) => {
+    const file = path.join(dir, "changed.ts");
+    fs.writeFileSync(file, code);
+    const program = ts.createProgram([file], options);
+    const added: ts.Diagnostic[] = [];
+    const extras = { ts, addDiagnostic: (d: ts.Diagnostic) => added.push(d) };
+    const other: ts.TransformerFactory<ts.SourceFile> = () => (sf) =>
+      ts.factory.updateSourceFile(sf, [...sf.statements, ts.factory.createEmptyStatement()]);
+    const before = [other, tsPatchEntry(program, {}, extras)];
+    program.emit(undefined, () => {}, undefined, false, { before });
+    expect(messages(added)).toContain(error);
+  });
+
   it("rejects a program from a TypeScript that numbers types differently", () => {
     const program = ts.createProgram([mainPath], options);
     const old = { ...ts, version: "5.9.3", versionMajorMinor: "5.9" } as unknown as typeof ts;

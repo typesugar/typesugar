@@ -18,7 +18,7 @@ export function mayDeclareImplicits(program: ts.Program, file: ts.SourceFile): b
   return getOrCreateWeak(known, program, () => whoSee(files.filter(namesImplicit))).has(file);
 }
 
-/** Can the function with `signature` have one? Asked before its declaration, for which its file is parsed. */
+/** Can the function with `signature` have one? Ask this before reading its declaration: that parses the file. */
 export function mayTakeImplicits(program: ts.Program, signature: ts.Signature): boolean {
   const file = declaringFileOf(signature);
   return !file || mayDeclareImplicits(program, file);

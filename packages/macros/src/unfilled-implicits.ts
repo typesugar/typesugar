@@ -110,8 +110,9 @@ function reportInPattern(ctx: MacroContext, name: ts.BindingName, report: Report
  */
 export function reportHiddenInstance(ctx: MacroContext, value: ts.Expression): void {
   if (!isPassedOn(value) || isSyntheticNode(value)) return;
-  // The value comes from the file or from one that it sees.
-  if (!mayDeclareImplicits(ctx.program, ctx.sourceFile)) return;
+  // The value comes from its file or from one that this sees. `ctx.sourceFile` can be the copy of a
+  // transformer that ran before.
+  if (!mayDeclareImplicits(ctx.program, value.getSourceFile())) return;
   const { typeChecker: checker } = ctx;
   const own = checker.getTypeAtLocation(value);
   // One overload without an instance may be the one that the place calls: that isn't an error.
