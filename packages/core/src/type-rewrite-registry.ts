@@ -1,5 +1,5 @@
 /**
- * Type rewrites: how an `@opaque` / `@adt` type erases at runtime.
+ * Type rewrites: how an `@opaque` type erases at runtime.
  *
  * PEP-060 D2 (decided 2026-12-06): a type's rewrite is found from the VALUE'S
  * TYPE, resolved through the checker to the declaration that made it opaque.
@@ -7,7 +7,7 @@
  *
  * - **Providers** ({@link registerTypeRewriteProvider}) derive an entry from a
  *   declaration itself: the `@opaque` interface in a project source file, an
- *   `@adt` type alias, an `@opaque`-tagged type in a published `.d.ts`.
+ *   `@opaque`-tagged type in a published `.d.ts`.
  *   transformer-core registers the built-in ones (as fallbacks); tests and
  *   tools may add their own, which take precedence. A provider is a function
  *   of the declaration, not a name.
@@ -23,7 +23,7 @@
  * Shape (CLAUDE.md "Resolving things a macro just generated"): the index is a
  * scan of the program's declarations as written, bound once per program. That
  * is safe here because nothing a provider reads is synthesized by a pass: the
- * `@opaque`/`@adt` tag, the declaration and its companion functions are all in
+ * `@opaque` tag, the declaration and its companion functions are all in
  * the source before any pass starts.
  *
  * Consumers: the transformer (method/constructor/accessor erasure), the
@@ -132,7 +132,7 @@ export interface TypeRewriteEntry {
 
   /**
    * Absolute path of the file that declares the type and its companion
-   * constructors/functions (a `.ts` source for a same-project `@opaque`/`@adt`,
+   * constructors/functions (a `.ts` source for a same-project `@opaque`,
    * or the `.d.ts` that carries the `@opaque` tag for a library type).
    *
    * Constructor and constant references (`Some(x)`, `None`) are erased only
@@ -486,7 +486,7 @@ export function getTypeRewriteForSymbol(
 
 /**
  * The rewrite of `type`: its alias symbol first (`type Opt<A> = ...` tagged
- * `@opaque`/`@adt`), then its own symbol (an `@opaque interface`). An alias
+ * `@opaque`), then its own symbol (an `@opaque interface`). An alias
  * of an opaque type (`type MyOpt<A> = Option<A>`) is not itself tagged, so it
  * falls through to the interface it resolves to.
  */

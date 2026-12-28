@@ -7,8 +7,9 @@
  * compares a `name: string` with `===`, unless the file has an `Eq<string>` of
  * its own in scope ({@link ownInstance}). {@link fieldInstance} is for any other
  * type, in the derives that use generic instances ({@link TakesApart}). For the
- * rest, that lookup is still `resolveInstance`'s, and {@link settleTie} orders what
- * it calls ambiguous.
+ * rest of std's, that lookup is still `resolveInstance`'s, and {@link settleTie}
+ * orders what it calls ambiguous. A derive that writes a syntax tree and handles
+ * nothing in place, as sql's `Read`, has {@link writeFieldInstance} for every type.
  *
  * Types are compared through the checker, never by name (CLAUDE.md "Deciding
  * what a type is"). Shape (CLAUDE.md "Resolving things a macro just
@@ -26,10 +27,12 @@ import {
   choose,
   bestFor,
   eitherOf,
+  findPart,
   fittingInstances,
   insteadOf,
   isFailure,
   isFound,
+  isTakenApart,
   nameOf,
   newSearch,
   nothingFits,
@@ -40,12 +43,14 @@ import {
   type Failure,
   type Fitting,
   type Found,
+  type Part,
   type PlacedInstance,
   type Search,
   type Step,
   type TakenApart,
   type Without,
 } from "./instance-lookup.js";
+import { buildFound, typeForCode, type TypeForCode } from "./instance-emission.js";
 import { isSameReference } from "./one-type.js";
 import { previousAnswer } from "./previous-answers.js";
 import {
@@ -60,7 +65,8 @@ import {
   type PrimitiveKind,
 } from "./type-matching.js";
 import { isSameType, membersOf } from "./same-type.js";
-import { sameTypeclassRef, type TypeclassRef } from "./typeclass-identity.js";
+import { sameTypeclassRef, typeclassOfKey, type TypeclassRef } from "./typeclass-identity.js";
+import type { TypeclassKey } from "./auto-derive.js";
 
 // ============================================================================
 // Which instances fit
@@ -524,21 +530,32 @@ function recordUse(
   goal: Goal,
   { isNew, inPlace, skipsStd }: { isNew: boolean; inPlace: () => boolean; skipsStd: boolean }
 ): void {
-  const { field, uses } = progress;
-  const { identity } = found.instance;
-  if (uses.some((u) => u.field === field && u.found.instance.identity === identity)) return;
   const search = (without: Without): Search => searchOf(ctx, tc, without);
   const present = withoutNull(goal);
   // Without one for `A | null`, the derive uses the one for `A`.
   const without = (): Found | "in place" | undefined =>
     (present && winnerFor(ctx, tc, present, t, skipsStd)) ?? (inPlace() ? "in place" : undefined);
-  const instead = insteadOf(found, goal, (leftOut) => {
+  addUse(ctx, { type: t, goal, found, isNew }, search, (leftOut) => {
     const best = bestFor(ctx, found.sought, goal, search(leftOut));
     if (!isFailure(best)) return withNeeds(ctx, found.sought, best, search(leftOut));
     return best.why === "ambiguous" ? undefined : lookingWithout(leftOut, without);
   });
+}
+
+/** Adds `use`, once for a field. `lookUp` says what the field would use without what is left out. */
+function addUse(
+  ctx: MacroContext,
+  use: Pick<FieldUse, "type" | "goal" | "found" | "isNew">,
+  search: (without: Without) => Search,
+  lookUp: (without: Without) => Found | "in place" | Failure | undefined
+): void {
+  const { field, uses } = progress;
+  const { found, goal } = use;
+  const { identity } = found.instance;
+  if (uses.some((u) => u.field === field && u.found.instance.identity === identity)) return;
+  const instead = insteadOf(found, goal, lookUp);
   const parts = found.needs.flatMap((need) => broughtIn(ctx, need, search, found));
-  uses.push({ field, type: t, goal, found, isNew, instead, parts });
+  uses.push({ field, ...use, instead, parts });
 }
 
 // ============================================================================
@@ -667,6 +684,95 @@ export function notePrevious(
 /** For a field that the derive can't handle in place, and that has no instance either. */
 export function fieldFailure(failure: Failure): FieldFailure {
   return new FieldFailure(progress.field, failure);
+}
+
+// ============================================================================
+// Lookups by a derive that writes a syntax tree
+// ============================================================================
+
+/** Which instances a derive uses for its fields, and what it does where none fits: {@link writeFieldInstance}. */
+export interface FieldInstances {
+  readonly typeclass: TypeclassKey;
+  /**
+   * A typeclass whose instances serve too, for a type that `typeclass` has none for. Once an
+   * instance counts for each typeclass that its own extends (PEP-073, Wave 5), this goes. @internal
+   */
+  readonly alsoFrom?: TypeclassKey;
+  /** What to make one from, for a type that has none: the one for another type. */
+  readonly makeFrom?: (sought: TypeForCode) => MadeFrom | undefined;
+}
+
+/** An instance that `make` makes from the one for `type`. */
+export interface MadeFrom {
+  readonly type: ts.Type;
+  readonly make: (instance: ts.Expression) => ts.Expression;
+}
+
+/**
+ * Writes the instance that `summon` would find for the field `name`. For a derivation that is in
+ * progress: without an instance it ends there, with an error that says what the field lacks.
+ */
+export function writeFieldInstance(
+  ctx: MacroContext,
+  { typeclass: key, alsoFrom: otherKey, makeFrom }: FieldInstances,
+  name: string,
+  type: ts.Type
+): ts.Expression {
+  const { within, levels } = progress;
+  const typeclass = typeclassOfKey(ctx, key);
+  const alsoFrom = otherKey && typeclassOfKey(ctx, otherKey);
+  /** The code for `part`, whose use it records for TS9053. */
+  const write = (part: Part): ts.Expression => {
+    if (isTakenApart(part)) return part.apart(false);
+    const { type: sought } = part.sought;
+    const use = { type: sought, goal: goalOf(sought), found: part, isNew: false };
+    addUse(ctx, use, searchFor, (without) => foundWithout(without, sought));
+    return buildFound(ctx, part, { within });
+  };
+  /** The instance of `alsoFrom` for `type`, or why it can't be used. Undefined if there is none. */
+  const findOther = (
+    type: ts.Type,
+    without?: Without,
+    steps?: readonly Step[]
+  ): Part | Failure | undefined => {
+    if (!alsoFrom) return undefined;
+    const sought = { typeclass: alsoFrom, type };
+    const other = findPart(ctx, sought, newSearch({ without, at: within, levels }), steps);
+    const isNone = isFailure(other) && other.why === "missing" && other.sought === sought;
+    return isNone ? undefined : other;
+  };
+  /** Where `typeclass` has none, it finds the one of `alsoFrom`, and then what `makeFrom` says. */
+  const searchFor = (without?: Without): Search => {
+    const search: Search = newSearch({
+      without,
+      at: within,
+      levels,
+      takeApart: (sought, steps) => {
+        if (!sameTypeclassRef(sought.typeclass, typeclass)) return undefined;
+        const other = findOther(sought.type, without, steps);
+        if (other) return isFailure(other) ? other : () => write(other);
+        const from = makeFrom?.(typeForCode(ctx, sought.type, within));
+        if (!from) return undefined;
+        const needs = { typeclass: sought.typeclass, type: from.type };
+        const inner = findPart(ctx, needs, search, [...steps, { sought, needs }]);
+        return isFailure(inner) ? inner : () => from.make(write(inner));
+      },
+    });
+    return search;
+  };
+  /** For TS9053: what is used for `sought` without what is left out. "in place" is one that `makeFrom` makes. */
+  const foundWithout = (without: Without, sought: ts.Type): Found | "in place" | Failure => {
+    const part = findPart(ctx, { typeclass, type: sought }, searchFor(without));
+    if (isFailure(part) || !isTakenApart(part)) return part;
+    // One of `alsoFrom` comes taken apart too, and the warning names it.
+    const other = findOther(sought, without);
+    return other && !isTakenApart(other) ? other : "in place";
+  };
+  return inField(name, () => {
+    const found = findPart(ctx, { typeclass, type }, searchFor());
+    if (isFailure(found)) throw fieldFailure(found);
+    return write(found);
+  });
 }
 
 // ============================================================================

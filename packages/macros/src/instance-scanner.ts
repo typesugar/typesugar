@@ -116,7 +116,8 @@ interface Applied {
  */
 function mayGiveInstances(symbol: ts.Symbol): boolean {
   const { Variable, ValueModule, Type, Namespace } = ts.SymbolFlags;
-  if (symbol.flags & (Variable | ValueModule) || mayMakeInstances(symbol)) return true;
+  if (symbol.flags & ValueModule || mayMakeInstances(symbol)) return true;
+  if (symbol.flags & Variable && mayBeInstance(symbol)) return true;
   return (symbol.flags & (Type | Namespace)) !== 0 && declaringFiles(symbol).some(mayDerive);
 }
 
@@ -125,20 +126,37 @@ export const mayMakeInstances = (symbol: ts.Symbol): boolean =>
   (symbol.flags & ts.SymbolFlags.Function) !== 0 &&
   declaringFiles(symbol).some((file) => mayHaveTag(file, "@impl"));
 
-/** What {@link mayDerive} found in a file. A changed file is another SourceFile. */
-const filesThatMayDerive = new WeakMap<ts.SourceFile, boolean>();
+/** Keeps what `read` finds in a file, asked for each of its exports. A changed file is another SourceFile. */
+function oncePerFile<T>(read: (file: ts.SourceFile) => T): (file: ts.SourceFile) => T {
+  const known = new WeakMap<ts.SourceFile, T>();
+  return (file) => getOrCreateWeak(known, file, () => read(file));
+}
 
-/** Can a declaration of `file` have a `@derive`? Asked for each type of a file, so found once. */
-const mayDerive = (file: ts.SourceFile): boolean =>
-  !file.isDeclarationFile ||
-  getOrCreateWeak(
-    filesThatMayDerive,
-    file,
-    () =>
-      mayHaveTag(file, "@derive") ||
-      mayHaveTag(file, "@deriving") ||
-      /(?:^|\*\/|\bexport)[ \t]*@/m.test(file.text) // A decorator, in one written by hand.
+/** Can a declaration of the file have a `@derive`? */
+const mayDerive = oncePerFile(
+  (file) =>
+    !file.isDeclarationFile ||
+    mayHaveTag(file, "@derive") ||
+    mayHaveTag(file, "@deriving") ||
+    /(?:^|\*\/|\bexport)[ \t]*@/m.test(file.text) // A decorator, in one written by hand.
+);
+
+/** Can the constant `symbol` be an instance: one with a tag, or of a type such as `Eq<Item>`? */
+const mayBeInstance = (symbol: ts.Symbol): boolean =>
+  declaringFiles(symbol).some(
+    (file) =>
+      !file.isDeclarationFile ||
+      mayHaveTag(file, "@impl") ||
+      namesOfAppliedTypes(file).has(symbol.name)
   );
+
+/** Each `eqItem` that the text has as `eqItem: Eq<`, the declarations {@link annotationOf} takes without a tag. */
+const namesOfAppliedTypes = oncePerFile(({ text }): ReadonlySet<string> => {
+  const gap = String.raw`(?://.*[\r\n\u2028\u2029]|\s|/\*(?:[^*]|\*(?!/))*\*/)*`;
+  // The name is looked up from the `:`: a search that starts with a name costs more than a parse.
+  const applied = `:(?<=([\\p{ID_Continue}$]+)${gap}:)${gap}[A-Z][a-zA-Z0-9]*${gap}<`;
+  return new Set(Array.from(text.matchAll(new RegExp(applied, "gu")), ([, name]) => name));
+});
 
 /** For the symbol of a variable and nothing else. */
 function placeOfVariable({ declarations = [] }: ts.Symbol): VariablePlace | undefined {

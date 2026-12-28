@@ -23,8 +23,7 @@
 
 // Runtime barrel: nothing here may import `typescript` or `@typesugar/core`
 // (which loads the compiler and cosmiconfig). Compile-time registrations —
-// the `@syntax-methods Show` marker fallback and the
-// Result algebras — live in `./macros` (`@typesugar/fp/macros`).
+// the `@syntax-methods Show` marker fallback — live in `./macros` (`@typesugar/fp/macros`).
 
 // ============================================================================
 // HKT Foundation
@@ -165,7 +164,7 @@ export {
 } from "./data/validated.js";
 
 // ============================================================================
-// RemoteData — Async data state (PEP-014 Wave 4 example)
+// RemoteData — Async data state
 // ============================================================================
 
 export type { RemoteDataF, NotAsked, Loading, Failure, Success } from "./data/remote-data.js";

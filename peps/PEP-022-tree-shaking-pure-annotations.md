@@ -26,7 +26,7 @@ typesugar generates significant amounts of code at compile time: typeclass insta
 **What's missing:**
 
 - The **transformer** has no automatic pure-annotation pass — every macro must manually call `markPure()` or splice the comment string
-- Generated code from `@adt`, `@opaque`, `@extension`, `@deriving`, and other macros may lack annotations
+- Generated code from `@opaque`, `@extension`, `@deriving`, and other macros may lack annotations
 - No way for macro authors to declare their output as pure — they must know about and manually use `markPure()`
 - `registerInstance()` calls are inherently side-effectful (mutate a `Map`), creating a floor on tree-shakeability even with `/*#__PURE__*/`
 - No user-facing `@pure` annotation for hand-written code
@@ -112,7 +112,6 @@ Built-in macros that should declare `pure: true`:
 
 - `@typeclass` instance generation
 - `@deriving` / auto-derivation output
-- `@adt` constructor and type guard generation
 - `@opaque` companion function generation
 - `specialize()` / `inlineMethod()` hoisted declarations
 - `@extension` standalone function generation
@@ -309,7 +308,6 @@ This is a soft warning, not an error — the user may know something the analyze
 - [ ] Update transformer macro dispatch to auto-annotate nodes when `pure: true`
 - [ ] Add `pure: true` to `@typeclass` instance generation output
 - [ ] Add `pure: true` to `@deriving` / auto-derivation output
-- [ ] Add `pure: true` to `@adt` constructor and type guard generation
 - [ ] Add `pure: true` to `@opaque` companion function generation
 - [ ] Add `pure: true` to `@extension` standalone function generation
 - [ ] Update `createHoistedSpecialization()` to use the flag instead of manual annotation
@@ -444,7 +442,6 @@ The `registerInstance()` call exists only as a runtime fallback (for code not pr
 | `packages/transformer/src/index.ts`         | Wave 1: auto-pure pass in `visitStatementContainer`        |
 | `packages/core/src/types.ts`                | Wave 2: `pure?: boolean` on `MacroExpansionResult`         |
 | `packages/macros/src/typeclass.ts`          | Wave 2: add `pure: true`, remove manual `markPure()` calls |
-| `packages/macros/src/adt.ts`                | Wave 2: add `pure: true` to expansion result               |
 | `packages/macros/src/opaque.ts`             | Wave 2: add `pure: true` to expansion result               |
 | `packages/macros/src/extension.ts`          | Wave 2: add `pure: true` to expansion result               |
 | `packages/macros/src/specialize.ts`         | Wave 2: use `pure` flag instead of manual annotation       |

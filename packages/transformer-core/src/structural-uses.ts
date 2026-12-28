@@ -1,5 +1,5 @@
 /**
- * An `@opaque` or `@adt` value used as a structural type (PEP-060 item 3).
+ * An `@opaque` value used as a structural type (PEP-060 item 3).
  *
  * TypeScript sees the interface, so it accepts a `Meters` for
  * `{ value: number }`, for `T extends { value: number }` and for any other type
