@@ -1,8 +1,7 @@
 /**
- * An operator uses the instance for a value whose type a macro decides, although the checker says
- * `any` for it: a name that a comprehension or a `match` arm binds, what a comprehension gives, or
- * what a derived constructor makes. Where the left operand's type isn't known and an instance may be
- * meant, it is a warning.
+ * An operator uses the instance for the type of a name that a comprehension binds, although the
+ * checker says `any` for it. Where the left operand's type isn't known and an instance may be meant,
+ * as for what a comprehension gives or a name that a `match` arm binds, it is a warning.
  */
 import { describe, it, expect } from "vitest";
 import type * as ts from "typescript";
@@ -66,8 +65,27 @@ describe("an operator on a name that a comprehension binds", () => {
       "a.filter((q) => q === b)",
       "eqPt.equals(q, b)",
     ],
+    [
+      "what a callback that reads one finds",
+      "a << pts;",
+      "pts.find((q) => q === a) === p",
+      "eqPt.equals(pts.find(",
+    ],
+    ["a function that states its type", "a << vs; d = twice(a);", "d + a", "numV.add(d, a)"],
+    [
+      "a function that returns another type",
+      "a << vs; d = seen(a);",
+      "d === p",
+      "eqPt.equals(d, p)",
+    ],
+    ["an overload of two arguments beside it", "a << [1];", "at(a) === p", "eqPt.equals(at(a), p)"],
   ])("%s", (_what, binds, value, expected) => {
-    const { code, errors, warnings } = inYield(binds, value);
+    const { code, errors, warnings } = expand(`
+const twice = (x: V): V => x + x;
+const seen = (x: V) => { const y = x + x; return y ? p : p; };
+declare function at(i: number): Pt;
+declare function at(i: number, other: string): V;
+export const r = seq: { ${binds} } yield: { ${value} };`);
     expect(errors).toEqual([]);
     expect(warnings).toEqual([]);
     expect(code).toContain(expected);
@@ -123,6 +141,19 @@ export const untyped = lib.create(() => untyped.port + 1);`);
     const { code, warnings } = inYield("a << [1]; b << [2];", "[a === b, a < b, a + b]");
     expect(code).toContain("[a === b, a < b, a + b]");
     expect(warnings).toEqual([]);
+    const steps = inYield(
+      "a << [1]; b = a + 1; c = a + 2; s = a + `:`;",
+      "[b === c, b + c, s + b]"
+    );
+    expect(steps.code).toContain("[b === c, b + c, s + b]");
+    expect(steps.warnings).toEqual([]);
+  });
+
+  it("finds the instance of an inner block's binds, made with a function that uses an operator", () => {
+    const { errors } = expand(`
+const sums = (x: V): V[] => [x + x, x];
+export const r = seq: { a << vs; t = sums(a); b << (seq: { c << t; } yield: { c }); } yield: { b };`);
+    expect(errors).toEqual([]);
   });
 });
 
@@ -161,31 +192,6 @@ declare const other: { y: string };
 const xs = seq: { a << pts; } yield: { a };
 export const r = [xs[0] === other, xs.length === 1, xs[0] === null];`);
     expect(warnings).toEqual([]);
-  });
-
-  it("tests one on the right, which the instance may not take", () => {
-    const { code } = expand(`
-const xs = seq: { a << pts; } yield: { a };
-export const r = p === xs[0];`);
-    expect(code).toContain("((l, r) => l === r || (r != null && eqPt.equals(l, r)))(p, xs[0])");
-  });
-
-  it("knows what a derived constructor makes", () => {
-    const { code, errors } = expand(`
-/** @derive(Destructure, Eq) */ export interface W { v: number }
-const a = W(1);
-export const r = seq: { x << pts; b = W(1); } yield: { [b === a, a === W(1)] };
-`);
-    expect(errors).toEqual([]);
-    expect(code.match(/W\.Eq\.equals\(/g)).toHaveLength(2);
-  });
-
-  it("doesn't take a parameter for a derived constructor", () => {
-    const { code, errors } = expand(`
-/** @derive(Destructure, Eq) */ export interface W { v: number }
-export const r = (W: (n: number) => any) => W(1) === p;`);
-    expect(errors).toEqual([]);
-    expect(code).toContain("W(1) === p");
   });
 
   it("names both operands when neither's type is known", () => {

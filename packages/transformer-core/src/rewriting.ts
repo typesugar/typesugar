@@ -1450,10 +1450,8 @@ export function tryRewriteTypeclassOperator(
     return operandTypeFailed(error);
   }
   if ((rightType.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) !== 0) return undefined;
-  let nullableRight: boolean;
+  const nullableRight = admitsNullish(rightType);
   try {
-    // One whose type isn't known can be nullish too.
-    nullableRight = admitsNullish(rightType) || isOperandUnknown(ctx, node.right, rightType);
     if (nullableRight) rightType = ctx.typeChecker.getNonNullableType(rightType);
   } catch (error) {
     return operandTypeFailed(error);

@@ -7,13 +7,12 @@
 
 import * as ts from "typescript";
 import { hasRestParameter, isSyntheticNode } from "@typesugar/core";
-import { isDerivedValueSymbol } from "./derived-values.js";
 import { boundByComprehension } from "./diagnostic-suppression-rules.js";
+import { BOOLEAN_RESULT_OPERATORS } from "./operators.js";
 import { operatorInstance, operatorResult } from "./rewritten-syntax.js";
 import { isTypeReference } from "./same-type.js";
 import { isSameLiteral } from "./tag-agreement.js";
 import { matchTypeParameters, mentions, type ReportParameter } from "./type-arguments.js";
-import { isTypeDeclaration } from "./type-declarations.js";
 
 /**
  * Reports `type` for a place of `parameter`: undefined when it isn't known. With
@@ -172,19 +171,21 @@ export class BindingTypes {
     node: ts.Node,
     find: (part: ts.Node) => T | false | undefined
   ): T | undefined {
+    if (isAlwaysBoolean(node)) return undefined;
     const found = find(node);
     if (found) return found;
     const search = (n: ts.Node) => this.inTypeOf(n, find);
     if (ts.isTypeNode(node)) return undefined;
+    if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) {
+      if (node.type) return undefined;
+      return ts.isBlock(node.body) ? firstOf(returnedIn(node.body), search) : search(node.body);
+    }
     if (ts.isAssertionExpression(node) && !ts.isConstTypeReference(node.type)) return undefined;
     if (ts.isConditionalExpression(node)) return search(node.whenTrue) ?? search(node.whenFalse);
     if (ts.isCallOrNewExpression(node)) {
       const inCallee = search(node.expression);
       if (inCallee || node.typeArguments) return inCallee;
-      const inArguments = node.arguments?.reduce(
-        (found: T | undefined, argument) => found ?? search(argument),
-        undefined
-      );
+      const inArguments = firstOf(node.arguments ?? [], search);
       if (!inArguments) return undefined;
       const callee = this.checker.getTypeAtLocation(node.expression);
       const says = this.fromSignatures(signaturesFor(node, callee), returned);
@@ -196,7 +197,6 @@ export class BindingTypes {
   /**
    * Does the checker's type of `node` rest on an operator, there or in a `const` that it reads,
    * that is rewritten to a typeclass's method? To the checker, `v * w` of two vectors is a number.
-   * That `v === w` is a boolean is right.
    */
   private usesRewrittenOperator(node: ts.Node): boolean {
     const isRewritten = this.inTypeOf(node, (part) => {
@@ -227,7 +227,6 @@ export class BindingTypes {
   }
 
   private givesInstanceType(operator: ts.BinaryExpression | ts.PrefixUnaryExpression): boolean {
-    if (this.checker.getTypeAtLocation(operator).flags & ts.TypeFlags.BooleanLike) return false;
     try {
       return operatorInstance(this.program, operator) !== undefined;
     } catch {
@@ -264,12 +263,15 @@ export class BindingTypes {
     if (ts.isTypeNode(node)) return false;
     if (ts.isCallOrNewExpression(node)) {
       const callee = this.checker.getTypeAtLocation(node.expression);
-      const [first, ...others] = signaturesFor(node, callee).map(returned);
+      const given = node.arguments ?? [];
+      const [first, ...others] = signaturesFor(node, callee)
+        .filter((signature) => takes(signature, given.length))
+        .map(returned);
       const differ = others.some(
         (type) =>
           type !== first && !(this.constructorOnly && type.symbol && type.symbol === first.symbol)
       );
-      if (differ && node.arguments?.some((argument) => this.boundNameIn(argument))) return true;
+      if (differ && given.some((argument) => this.boundNameIn(argument))) return true;
     }
     return ts.forEachChild(node, (child) => this.guessesOverload(child)) === true;
   }
@@ -310,36 +312,35 @@ export class BindingTypes {
     if (ts.isBinaryExpression(e)) return this.madeByOperator(e);
     if (ts.isCallOrNewExpression(e)) {
       if (ts.isOptionalChain(e)) return undefined;
-      const made = this.madeByDerive(e);
-      if (made) return made;
       const signatures = signaturesFor(e, this.typeOf(e.expression));
       return this.fromSignatures(signatures, returned, { allowOwn: this.constructorOnly });
     }
     return undefined;
   }
 
-  /** The type of `v * w`, for an operator that is rewritten to a method which gives another `V`. */
+  /** The type of `v * w`, for an operator that is rewritten to a method which gives another `V`, and of a sum. */
   private madeByOperator(e: ts.BinaryExpression): ts.Type | undefined {
     try {
       const type = operatorResult(this.program, e);
-      return type === true ? undefined : type;
+      if (type) return type === true ? undefined : type;
     } catch {
       return undefined; // The rewrite of the operator itself says what failed.
     }
+    return e.operatorToken.kind === ts.SyntaxKind.PlusToken ? this.typeOfSum(e) : undefined;
   }
 
-  /** The type of `W(1)`, for the constructor that `@derive(Destructure) interface W` declares. */
-  private madeByDerive({ expression: callee }: CallOrNew): ts.Type | undefined {
-    if (!ts.isIdentifier(callee)) return undefined;
+  /** `n + 1`: a number for two of them, a string if one is. */
+  private typeOfSum({ left, right }: ts.BinaryExpression): ts.Type | undefined {
     const { checker } = this;
-    // A value is another `W`, such as a parameter: to the checker, the constructor is only a type.
-    if (checker.resolveName(callee.text, callee, ts.SymbolFlags.Value, false)) return undefined;
-    let type = checker.resolveName(callee.text, callee, ts.SymbolFlags.Type, false);
-    if (!type || !isDerivedValueSymbol(checker, type)) return undefined;
-    if (type.flags & ts.SymbolFlags.Alias) type = checker.getAliasedSymbol(type);
-    // Which `Box<A>` it makes isn't known here.
-    const isGeneric = type.declarations?.some((d) => isTypeDeclaration(d) && d.typeParameters);
-    return isGeneric ? undefined : checker.getDeclaredTypeOfSymbol(type);
+    const [a, b] = [left, right].map((operand) => {
+      const type = this.typeOf(operand);
+      return type && checker.getBaseTypeOfLiteralType(type);
+    });
+    if (!a || !b) return undefined;
+    if (a.flags & ts.TypeFlags.String || b.flags & ts.TypeFlags.String) {
+      return a.flags & ts.TypeFlags.String ? a : b;
+    }
+    return a === b && a.flags & (ts.TypeFlags.Number | ts.TypeFlags.BigInt) ? a : undefined;
   }
 
   private typeOfMember(access: Access): ts.Type | undefined {
@@ -455,6 +456,41 @@ export class BindingTypes {
   private passedByMap(type: ts.Type | undefined): ts.Type | undefined {
     return this.passedToCallback(this.propertyOf(type, "map"), 0, 0);
   }
+}
+
+/** Whatever it compares, and with an instance too. */
+function isAlwaysBoolean(node: ts.Node): boolean {
+  if (ts.isPrefixUnaryExpression(node)) return node.operator === ts.SyntaxKind.ExclamationToken;
+  return ts.isBinaryExpression(node) && BOOLEAN_RESULT_OPERATORS.has(node.operatorToken.kind);
+}
+
+/** What the function with this body returns, not one inside it. */
+function returnedIn(body: ts.Node): ts.Expression[] {
+  const returned: ts.Expression[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isReturnStatement(node)) returned.push(...(node.expression ? [node.expression] : []));
+    else if (!ts.isFunctionLike(node) && !ts.isClassLike(node)) ts.forEachChild(node, visit);
+  };
+  visit(body);
+  return returned;
+}
+
+function firstOf<A, B>(list: readonly A[], find: (item: A) => B | undefined): B | undefined {
+  for (const item of list) {
+    const found = find(item);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+/** Can `signature` be called with `count` arguments? */
+function takes(signature: ts.Signature, count: number): boolean {
+  const parameters = signature.getParameters();
+  if (count > parameters.length) return hasRestParameter(signature);
+  return parameters.slice(count).every(({ valueDeclaration: declared }) => {
+    if (!declared || !ts.isParameter(declared)) return true;
+    return declared.questionToken || declared.initializer || declared.dotDotDotToken;
+  });
 }
 
 /** The name that `access` reads, where it is written: `x` in `p.x` and `p["x"]`, `0` in `pair[0]`. */

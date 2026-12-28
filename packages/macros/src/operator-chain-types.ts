@@ -18,7 +18,12 @@
 
 import * as ts from "typescript";
 import type { AskingContext } from "./instance-resolver.js";
-import { isSyntheticNode, sourceTextOf, type TypeclassRefSet } from "@typesugar/core";
+import {
+  getOrCreateWeak,
+  isSyntheticNode,
+  sourceTextOf,
+  type TypeclassRefSet,
+} from "@typesugar/core";
 import { getOperatorCandidates } from "./typeclass-index.js";
 import { getOperatorString, PRIMITIVE_RESULT_OPERATORS } from "./operators.js";
 import { resolveOperatorInstance, type ResolvedInstance } from "./instance-resolver.js";
@@ -49,12 +54,8 @@ export function chainBinary(e: ts.Expression): ts.BinaryExpression | undefined {
 /** One for a program: what it has found out about a name is used for each operand made from that name. */
 const operandTypes = new WeakMap<ts.Program, BindingTypes>();
 
-function operandTypesIn(program: ts.Program): BindingTypes {
-  let types = operandTypes.get(program);
-  if (!types)
-    operandTypes.set(program, (types = new BindingTypes(program, { withoutGuesses: true })));
-  return types;
-}
+const operandTypesIn = (program: ts.Program): BindingTypes =>
+  getOrCreateWeak(operandTypes, program, () => new BindingTypes(program, { withoutGuesses: true }));
 
 /**
  * The type of `operand`, as it is written: what a comprehension binds, for a name that one around it
@@ -99,14 +100,12 @@ export function isOperandUnknown(
   );
 }
 
-/** Can `operand` be null or undefined, by its type? One that isn't known can, an operator's result can't. */
+/** Can `operand` be null or undefined, by its type? An operator's result can't. */
 function mayBeNullish(
   ctx: Pick<AskingContext, "typeChecker" | "program">,
   operand: ts.Expression
 ): boolean {
-  if (isPrimitiveTypedBinary(operand)) return false;
-  const type = operandTypeOf(ctx, operand);
-  return admitsNullish(type) || isOperandUnknown(ctx, operand, type);
+  return !isPrimitiveTypedBinary(operand) && admitsNullish(operandTypeOf(ctx, operand));
 }
 
 /** `e` (parentheses aside) is a binary expression whose TypeScript type is primitive or any. */
