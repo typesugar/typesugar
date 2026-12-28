@@ -829,7 +829,9 @@ export function lookUp(
   search: Search,
   steps: readonly Step[] = []
 ): Found | Failure {
-  const sought = { ...asked, type: withoutThis(ctx.typeChecker, asked.type) };
+  const type = withoutThis(ctx.typeChecker, asked.type);
+  // The same object where it can be: `lookUpPart` tells by it what a failure is about.
+  const sought = type === asked.type ? asked : { ...asked, type };
   const { known } = search;
   const all = known.get(sought.type) ?? [];
   const before = all.find((f) => sameTypeclassRef(f.sought.typeclass, sought.typeclass));
