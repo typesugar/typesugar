@@ -1,6 +1,6 @@
 # PEP-078: One `Schema` Typeclass for Every Validation Library
 
-**Status:** Accepted. Waves 1 and 2 are built
+**Status:** Implemented
 **Date:** 2026-12-27
 **Author:** Claude (with Dean Povey)
 **Related:** [PEP-076](PEP-076-finding-instances.md) (finding instances), [PEP-077](PEP-077-sql-connection.md) (sql), [PEP-079](PEP-079-graph-and-collections.md) (graph and collections), [PEP-073](PEP-073-generic-instances.md) (generic instances), [PEP-070](PEP-070-one-form-per-feature.md) (one form per feature), [PEP-067](PEP-067-schema-providers.md) (schema providers), [PEP-040](PEP-040-tool-schemas.md) (tool schemas)
@@ -180,7 +180,7 @@ parse(Type.Object({ name: Type.String() }), data);
 
 It is never in the main entry: without the library installed its types are `any`, and an instance for `any` could fit everything. A package of its own is only for support that needs run-time code or macros.
 
-- **TypeBox** gets one, last. It has the most users of the libraries that nothing else covers.
+- **TypeBox** gets two, for its two packages: `/typebox` for `typebox`, and `/sinclair-typebox` for `@sinclair/typebox`. It has the most users of the libraries that nothing else covers. The bound of the first is the marks on TypeBox's types (`~kind`, `~unsafe`), because its own `TSchema` is `{}`, which everything fits.
 - **Effect Schema** belongs in `@typesugar/effect`. Until it is there, `Schema.standardSchemaV1(s)` does it for Effect 3, which `@typesugar/effect` supports, and `Schema.toStandardSchemaV1(s)` for Effect 4.
 - **yup and joi** need no more. Use `parseAsync` for yup, and `schema.options({ abortEarly: false })` for all of joi's errors.
 - **superstruct and io-ts** get none. The guide shows how to write one, with superstruct as its example, and a test compiles it.
@@ -264,11 +264,11 @@ Today `path` is a string, `$.tags[1].n`. A form library needs the parts, and the
 | ---- | ----------------------------------------------------------------------------------------------------- | ---- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | 1    | `path` as an array, `formatPath`, and `validate<T>()` as a Standard Schema                            | M    | None           | The standard's own type accepts `validate<T>()`. Hono's `sValidator` and TanStack Form take one. `is`, `validate` and `assert` still agree      |
 | 2    | `Schema<S, A>`, the two instances and the four functions. `Schema<F>`, `NativeSchema` and the rest go | M    | PEP-076        | One generic function takes schemas of all six libraries and a type guard, from a published package, with the right types and no instance passed |
-| 3    | `@typesugar/validate/typebox`, and the guide's superstruct example                                    | S    | PEP-076 Wave 3 | Both libraries' schemas give their type without type arguments                                                                                  |
+| 3    | `@typesugar/validate/typebox` and `/sinclair-typebox`, and the guide's superstruct example            | S    | PEP-076 Wave 3 | Both libraries' schemas give their type without type arguments                                                                                  |
 
 Each wave updates the guide, the Zod migration page, the reference, the README, the examples and the playground.
 
-**Risks.** TypeBox has two packages with different types (`@sinclair/typebox` and `typebox`), so Wave 3 may need two instances. The libraries are development dependencies only, but a new major version of one can break our tests.
+**Risks.** The libraries are development dependencies only, but a new major version of one can break our tests.
 
 ## Decisions
 

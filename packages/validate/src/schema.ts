@@ -5,11 +5,12 @@
  */
 
 import type { StandardSchemaV1 } from "@standard-schema/spec";
-import { Invalid, invalidNel, isInvalid, Valid } from "@typesugar/fp";
-import { toArray, unsafeFromArray } from "@typesugar/fp/data/nonempty-list";
+import { isInvalid, Valid } from "@typesugar/fp";
+import { toArray } from "@typesugar/fp/data/nonempty-list";
 import { implicit, type Implicit } from "@typesugar/typeclass";
 import { ValidationFailedError } from "./errors.js";
-import type { Checked, ValidationError } from "./types.js";
+import { invalid } from "./invalid.js";
+import type { Checked } from "./types.js";
 
 /** What a schema of type `S` gives, where its type says it: by Standard Schema, or as a type guard. */
 export type Output<S> = S extends StandardSchemaV1
@@ -56,21 +57,19 @@ export function guardSchema<S extends (value: unknown) => value is any>(): Schem
       // Ajv types its asynchronous checks as guards too. A promise is truthy, so every value would pass.
       if (isPromise(answer))
         refuse(answer, "This type guard returned a promise, not true or false.");
-      return answer ? Valid(data as Output<S>) : invalidNel(UNEXPLAINED);
+      return answer ? Valid(data as Output<S>) : invalid([]);
     },
   };
 }
 
-/** The error where the schema says only that the value is wrong. */
-const UNEXPLAINED: ValidationError = { path: [], message: "Validation failed" };
-
 function checked<A>(result: StandardSchemaV1.Result<A>): Checked<A> {
   if (!result.issues) return Valid(result.value);
-  const errors = result.issues.map(({ path = [], message }) => ({
-    path: path.map((step) => (typeof step === "object" ? step.key : step)),
-    message,
-  }));
-  return Invalid(unsafeFromArray(errors.length > 0 ? errors : [UNEXPLAINED]));
+  return invalid(
+    result.issues.map(({ path = [], message }) => ({
+      path: path.map((step) => (typeof step === "object" ? step.key : step)),
+      message,
+    }))
+  );
 }
 
 /** Any promise, also one of another realm or a library's own: taken for a result, it would be a valid value. */

@@ -3,10 +3,9 @@
  * The program is type-checked, transformed and run.
  */
 import { beforeAll, describe, expect, it } from "vitest";
-import { createRequire } from "node:module";
 import { z } from "zod";
 import { formatPath } from "../index.js";
-import { bundled, program, run, typeErrors } from "./helpers.js";
+import { bundled, load, program, run, typeErrors } from "./helpers.js";
 
 const SOURCE = `
 import { validate } from "@typesugar/validate";
@@ -51,7 +50,7 @@ describe("validate<T>() as a Standard Schema", () => {
     const expanded = program({ app: SOURCE })("app");
     expect(expanded.errors).toEqual([]);
     code = expanded.code;
-    m = run(code, createRequire(import.meta.url));
+    m = run(code, load);
   });
 
   it("has the types the libraries read, as written and as expanded", () => {
