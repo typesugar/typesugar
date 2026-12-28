@@ -226,7 +226,7 @@ const point = parse(Type.Object({ x: Type.Number() }), data); // { x: number }
 
 The instance only checks: it fills in no defaults and runs no codecs or transforms, so the type is what `Static` gives. TypeBox 1 stops after 8 errors, unless you call `Settings.Set({ maxErrors: … })` from `typebox/system`.
 
-The instance decides the type of the result, so an editor without typesugar's plugin shows `unknown` for it.
+The instance decides the type of the result. An editor without typesugar's plugin shows `unknown` for it, unless you [pass the instance by hand](./typeclasses.md#deciding-instances): `parse(schema, data, typeboxSchema())`.
 
 ### In Your Own Functions
 

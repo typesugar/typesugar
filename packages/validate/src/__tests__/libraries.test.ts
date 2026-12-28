@@ -6,9 +6,15 @@
 import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { Checked } from "../index.js";
+import { pathOfPointer } from "../libraries/json-pointer.js";
 import { errorsOf, load, program, run, SAME, typeErrors } from "./helpers.js";
 
 const pathsOf = (result: Checked<unknown>) => errorsOf(result).map((error) => error.path);
+
+it("reads a step below an array as its index, unless it names a property", () => {
+  // TypeBox 0.34 looks at the properties of an array when its `AllowArrayObject` is set.
+  expect(pathOfPointer("/0/length", [["x"]])).toEqual([0, "length"]);
+});
 
 describe.each([
   ["typebox", `import Type from "typebox";`, "Codec"],

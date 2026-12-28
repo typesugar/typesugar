@@ -8,7 +8,7 @@ export function pathOfPointer(pointer: string, data: unknown): ValidationError["
     .slice(1)
     .map((step) => {
       const name = step.replaceAll("~1", "/").replaceAll("~0", "~");
-      const key = Array.isArray(at) ? Number(name) : name;
+      const key = Array.isArray(at) && /^\d+$/.test(name) ? Number(name) : name;
       at = (at as Partial<Record<PropertyKey, unknown>> | null | undefined)?.[key];
       return key;
     });

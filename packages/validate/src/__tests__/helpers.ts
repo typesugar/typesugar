@@ -65,10 +65,10 @@ type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 
 const same = <A, B>(_: Same<A, B>) => {};
 `;
 
-/** What the module exports. `load` gives what it imports, other than `@typesugar/validate`. */
+/** What the module exports. `required` gives what it imports, other than `@typesugar/validate`. */
 export function run(
   code: string,
-  load = (id: string): unknown => {
+  required = (id: string): unknown => {
     throw new Error("unexpected require: " + id);
   }
 ): Record<string, any> {
@@ -76,7 +76,7 @@ export function run(
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
   const mod = { exports: {} as Record<string, any> };
-  const req = (id: string) => (id === "@typesugar/validate" ? runtime : load(id));
+  const req = (id: string) => (id === "@typesugar/validate" ? runtime : required(id));
   new Function("require", "module", "exports", js)(req, mod, mod.exports);
   return mod.exports;
 }
