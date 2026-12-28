@@ -261,7 +261,7 @@ describe("the source of a linked package", () => {
       `export { Metres } from "./shapes.js";\nexport type * from "./shapes.js";\n`,
       `export { Metres } from "./shapes.js";\nexport type { plus } from "./shapes.js";\n`,
     ])("reports a method whose function the package doesn't export: %s", (entry) => {
-      expect(using(entry).run("check")).toEqual(["entry.ts(2,22) TS9999"]);
+      expect(using(entry).run("check")).toEqual(["entry.ts(2,32) TS9228"]);
     });
 
     it("keeps the relative import when the project has the package's files itself", () => {

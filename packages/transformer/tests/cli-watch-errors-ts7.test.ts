@@ -23,7 +23,7 @@ const MODES: Mode[] = [
   ["with TypeScript 7.1", { declaration: true }, [], { with7: true }],
   ["with TypeScript 7.1 and noEmit", { noEmit: true }, [], { with7: true }],
   ["with TypeScript 7.1 and noEmitOnError", { noEmitOnError: true }, [], { with7: true }],
-  ["whose macros ask TypeScript 7.1", { declaration: true }, [], { asks7: true }],
+  ["whose macros ask TypeScript 7.1", { declaration: true, types: ["node"] }, [], { asks7: true }],
   ["whose macros ask TypeScript 7.1, with noEmit", { noEmit: true }, [], { asks7: true }],
   [
     "whose macros ask TypeScript 7.1, going on from a .tsbuildinfo",
@@ -42,7 +42,7 @@ describe.runIf(hasBuild)("typesugar watch reports what check would", () => {
   it.each([{ with7: true as const }, { asks7: true as const }])(
     "after edits that other files see: %j",
     async (typescript) => {
-      begin({ noEmit: true, lib: ["ES2022"], types: [] }, { ...typescript, files: {} });
+      begin({ noEmit: true, lib: ["ES2022"] }, { ...typescript, files: {} });
       const app = `${GUARD}import { summon, type Eq } from "typesugar";
 import type { Shape } from "./shape";
 export const same = summon<Eq<Shape>>();

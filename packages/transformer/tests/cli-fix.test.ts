@@ -14,11 +14,9 @@ import * as os from "os";
 import * as path from "path";
 import { fileURLToPath } from "url";
 import type { JsonDiagnostic, JsonDocument } from "../src/json-output.js";
+import { cliPath, hasBuild, repoRoot } from "./cli-project.js";
 
 const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const repoRoot = path.resolve(pkgRoot, "..", "..");
-const cliPath = path.join(pkgRoot, "dist", "cli.js");
-const hasBuild = fs.existsSync(cliPath);
 const TIMEOUT = 240_000;
 // The repo's: the package's own `typescript` has no tsc.
 const require = createRequire(path.join(repoRoot, "package.json"));
@@ -267,7 +265,7 @@ describe.skipIf(!hasBuild)("check and build --json", { timeout: TIMEOUT }, () =>
   });
 
   it("reads --project=<path> from another directory, and --help is not a passed check", async () => {
-    const dir = makeProject({ "src/a.ts": `export const n: string = 1;\n` });
+    const dir = makeProject({ "src/a.ts": `export const n: string = 1;\n` }, { types: ["node"] });
     const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), "ts-cli-elsewhere-"));
     dirs.push(elsewhere);
     const { document } = await cliJson(elsewhere, "check", `--project=${dir}/tsconfig.json`);
@@ -673,6 +671,68 @@ describe.skipIf(!hasBuild)("typesugar fix keeps what works", { timeout: TIMEOUT 
     expect((await cli(dir, "run", "src/main.ts")).stdout).toBe("1 true\n");
     const after = await cliJson(dir, "check");
     expect(after.document.diagnostics.map((d) => [d.code, d.fixes])).toEqual([["TS9054", []]]);
+  });
+
+  it.each([
+    ["a named export", "export const eqBag", "", `import { eqBag } from "./eq-bag.js";`],
+    [
+      "a default export",
+      "const eqBag",
+      "export default eqBag;\n",
+      `import eqBag from "./eq-bag.js";`,
+    ],
+  ])("imports the instance that the file lacks: %s (TS9001)", async (_, declared, more, added) => {
+    const dir = makeProject({
+      "src/bag.ts": `export class Bag { constructor(readonly run: () => number) {} }\n`,
+      "src/eq-bag.ts":
+        `import type { Eq } from "@typesugar/std";\nimport type { Bag } from "./bag.js";\n` +
+        `/** @impl */ ${declared}: Eq<Bag> = {\n` +
+        `  equals: (a, b) => a.run() === b.run(),\n  notEquals: (a, b) => a.run() !== b.run(),\n};\n${more}`,
+      "src/index.ts": `import "./eq-bag.js";\n`,
+      "src/main.ts":
+        `import "typesugar/required";\nimport { summon } from "typesugar";\nimport type { Eq } from "@typesugar/std";\nimport { Bag } from "./bag.js";\n` +
+        `console.log(summon<Eq<Bag>>().equals(new Bag(() => 1), new Bag(() => 1)));\n`,
+    });
+    const { output } = await fixAndRun(dir, "src/main.ts");
+    expect(output).toBe("true\n");
+    expect(read(dir, "src/main.ts")).toContain(added);
+  });
+
+  it.each([
+    ["that nothing loads, as a test", "", ""],
+    [
+      "that loads this file",
+      `import { limit } from "./main.js";\nvoid limit;\n`,
+      `import "./eq-bag.js";\n`,
+    ],
+  ])("leaves the import of a module %s, to the user (TS9001)", async (_, loads, index) => {
+    const dir = makeProject({
+      "src/bag.ts": `export class Bag { constructor(readonly run: () => number) {} }\n`,
+      "src/eq-bag.ts":
+        `import type { Eq } from "@typesugar/std";\nimport type { Bag } from "./bag.js";\n${loads}` +
+        `/** @impl */ export const eqBag: Eq<Bag> = {\n` +
+        `  equals: (a, b) => a.run() === b.run(),\n  notEquals: (a, b) => a.run() !== b.run(),\n};\n`,
+      "src/index.ts": `${index}export {};\n`,
+      "src/main.ts":
+        `import "typesugar/required";\nimport { summon } from "typesugar";\nimport type { Eq } from "@typesugar/std";\nimport { Bag } from "./bag.js";\n` +
+        `export const limit = 1;\nconsole.log(summon<Eq<Bag>>().equals(new Bag(() => 1), new Bag(() => 1)));\n`,
+    });
+    const { document } = await cliJson(dir, "check");
+    expect(document.diagnostics.map((d) => [d.code, d.fixes.map((f) => [f.id, f.safe])])).toEqual([
+      ["TS9001", [["import-instance", false]]],
+    ]);
+  });
+
+  it("puts an @impl after other text on a line of its own (TS9001)", async () => {
+    const source = (tagged: string) =>
+      `import "typesugar/required";\nimport { summon } from "typesugar";\nimport type { Eq } from "@typesugar/std";\n` +
+      `class Bag { constructor(readonly run: () => number) {} }\n${tagged}\n` +
+      `const eqBag: Eq<Bag> = {\n  equals: (a, b) => a.run() === b.run(),\n  notEquals: (a, b) => a.run() !== b.run(),\n};\n` +
+      `console.log(summon<Eq<Bag>>().equals(new Bag(() => 1), new Bag(() => 1)));\n`;
+    const dir = makeProject({ "src/main.ts": source("/** What two bags run. @impl */") });
+    const { output } = await fixAndRun(dir, "src/main.ts");
+    expect(output).toBe("true\n");
+    expect(read(dir, "src/main.ts")).toBe(source("/** What two bags run.\n * @impl */"));
   });
 
   it("removes the options that are gone, and only typesugar's (TS2353)", async () => {

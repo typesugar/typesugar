@@ -515,12 +515,16 @@ interface MadeSourceFile extends ts.SourceFile {
 }
 
 type ChangedOptions = Pick<ts.CompilerOptions, "strictNullChecks">;
-type MakeProgram = (texts: ReadonlyMap<string, string>, changed: ChangedOptions) => ts.Program;
+type MakeProgram = (
+  texts: ReadonlyMap<string, string>,
+  changed: ChangedOptions,
+  more: readonly string[]
+) => ts.Program;
 const makers = new WeakMap<ts.Program, MakeProgram>();
 
 /**
- * Has `make` make the programs with other texts of some of `program`'s files, by name, and
- * with `changed` options: for a program whose checker isn't this copy of TypeScript's.
+ * Has `make` make the programs with other texts of some of `program`'s files, by name, with
+ * `changed` options and `more` files: for a program whose checker isn't this copy of TypeScript's.
  */
 export function registerProgramWithTexts(program: ts.Program, make: MakeProgram): void {
   makers.set(program, make);
@@ -529,17 +533,18 @@ export function registerProgramWithTexts(program: ts.Program, make: MakeProgram)
 /**
  * A program of `A`'s files, options (but for `changed`) and resolutions, with text added to some
  * files. Those are parsed for it, one with nothing added too (`[]`), so that its
- * nodes and symbols are this program's own. The others are A's.
+ * nodes and symbols are this program's own. The others are A's. `more` are files to have besides.
  */
 export function programWithInsertions(
   A: ts.Program,
   added: Insertions,
-  changed: ChangedOptions = {}
+  changed: ChangedOptions = {},
+  more: readonly string[] = []
 ): ts.Program {
   const make = makers.get(A);
   if (make) {
     const texts = [...added].map(([file, list]) => [file.fileName, withText(file, list)] as const);
-    return make(new Map(texts), changed);
+    return make(new Map(texts), changed, more);
   }
   const isOwn = A.getSourceFiles().every(isOwnSourceFile);
   const kept = A as unknown as HostOfProgram;
@@ -594,7 +599,7 @@ export function programWithInsertions(
   const before = shared.map((f) => [f.packageJsonLocations, f.packageJsonScope] as const);
   try {
     return ts.createProgram({
-      rootNames: A.getRootFileNames(),
+      rootNames: [...A.getRootFileNames(), ...more],
       options: { ...A.getCompilerOptions(), ...changed },
       projectReferences: A.getProjectReferences(),
       host,

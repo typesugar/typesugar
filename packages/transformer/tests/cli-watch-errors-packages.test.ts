@@ -280,7 +280,7 @@ export const make = <A,>(...xs: A[]): Money<A> => xs as never;
       const step = async (canImport: boolean): Promise<void> => {
         const report = await watch.asCheck();
         expect(report.errors === 0).toBe(canImport);
-        expect(codes(report).includes("use.ts TS9999")).toBe(!canImport);
+        expect(codes(report).includes("use.ts TS9228")).toBe(!canImport);
       };
       await step(false);
       inLib("index.ts", `export { type Money, total } from "./money.js";\n`);
@@ -291,37 +291,29 @@ export const make = <A,>(...xs: A[]): Money<A> => xs as never;
     60_000
   );
 
-  it("after another file's import says where an installed @opaque type's functions come from", async () => {
-    begin({}, { files: {} });
-    fs.mkdirSync(at("node_modules"));
-    const install = (name: string, types: string): void => {
-      const folder = at(`node_modules/${name}`);
-      fs.mkdirSync(folder);
-      const manifest = { name, version: "1.0.0", type: "module", types: "index.d.ts" };
-      fs.writeFileSync(path.join(folder, "package.json"), JSON.stringify(manifest));
-      fs.writeFileSync(path.join(folder, "index.d.ts"), types);
-      fs.writeFileSync(path.join(folder, "index.js"), "");
-    };
-    install(
-      "money",
+  it("after another file's import says where the functions of an @opaque type come from", async () => {
+    begin({ paths: { scale: ["./src/scale.d.ts"] } }, { files: {} });
+    write(
+      "weight.d.ts",
       `/** @opaque number */
-export interface Money { doubled(): number }
-export declare function doubled(self: Money): number;
+export interface Weight { doubled(): number }
+export declare function doubled(self: Weight): number;
 `
     );
-    install("till", `import type { Money } from "money";\nexport declare const cash: Money;\n`);
-    write("use.ts", `${GUARD}import { cash } from "till";\nexport const all = cash.doubled();\n`);
+    // `scale` may be JavaScript in another place, where nothing says that a path leads to.
+    write(
+      "scale.d.ts",
+      `import type { Weight } from "./weight.js";\nexport declare const load: Weight;\n`
+    );
+    write("use.ts", `${GUARD}import { load } from "scale";\nexport const all = load.doubled();\n`);
     const beside = (first: string): void => write("beside.ts", `${first}export const one = 1;\n`);
     beside("");
     const watch = startWatch();
-    const call = async (): Promise<string> => {
-      await watch.asCheck();
-      return outputs()["use.js"];
-    };
-    expect(await call()).toContain("cash.doubled()");
-    beside(`import "money";\n`);
-    expect(await call()).toContain("doubled(cash)");
+    await watch.expect(["use.ts TS9228"]);
+    beside(`import type { Weight } from "./weight.js";\nexport type W = Weight;\n`);
+    await watch.expect([]);
+    expect(outputs()["use.js"]).toContain("doubled(load)");
     beside("");
-    expect(await call()).toContain("cash.doubled()");
+    await watch.expect(["use.ts TS9228"]);
   }, 60_000);
 });

@@ -19,7 +19,6 @@ import { argumentType, createCodePrinter } from "@typesugar/core";
 import {
   buildImplicitScopeFromDecl,
   findInImplicitScope,
-  hasImplicitParams,
   implicitParamSymbol,
   implicitRequests,
   type ImplicitRequest,
@@ -35,6 +34,7 @@ import {
   decidingArguments,
   type FillableCall,
   filledArguments,
+  hasImplicitParams,
   writtenParts,
   valueParameters,
   writtenArguments,
@@ -107,10 +107,17 @@ function isEmptyObject(checker: ts.TypeChecker, type: ts.Type): boolean {
 /**
  * Where the {@link passedTypes} of `call` have a type that TypeScript doesn't know ({@link placesOf}).
  * What rests on a call that still needs an instance is `unknown`; so can be what the user gives that type.
+ * With `isNeverOpen`, some of those calls give `never`.
  */
-export function unknownPlaces(checker: ts.TypeChecker, call: FillableCall): readonly string[] {
+export function unknownPlaces(
+  checker: ts.TypeChecker,
+  call: FillableCall,
+  isNeverOpen = false
+): readonly string[] {
+  const isOpen = (type: ts.Type): boolean =>
+    isUnknown(checker, type) || (isNeverOpen && !!(type.flags & ts.TypeFlags.Never));
   return passedTypes(checker, call).flatMap((type, i) =>
-    type ? [...unknownIn(checker, type)].map((place) => i + place) : []
+    type ? [...placesOf(checker, type, isOpen)].map((place) => i + place) : []
   );
 }
 

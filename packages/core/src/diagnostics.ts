@@ -314,8 +314,11 @@ Possible causes:
    \`Eq<Set<Money>>\` uses \`eqSet\`, which needs an \`Eq<Money>\`. The notes show the way
 4. There is an instance only for a union that the type is a part of:
    \`Eq<string | number>\` isn't an \`Eq<string>\`
-5. Auto-derivation failed (e.g., a field lacks a required instance)
-6. The type is opaque or from a library without typeclass support
+5. There is one in a module that this file doesn't import. The help has the import
+6. The type is a type parameter of the function around the call, so only the caller
+   has the instance. The help has the parameter to add
+7. Auto-derivation failed (e.g., a field lacks a required instance)
+8. The type is opaque or from a library without typeclass support
 
 Solutions:
 - Add @derive({typeclass}) to the type definition
@@ -612,6 +615,60 @@ instance when it runs, but its type has \`unknown\` in it. The usual reasons are
 Pass the instance by hand. If another variable has its name there, rename one of
 the two.`,
   seeAlso: "https://typesugar.org/errors/TS9015",
+};
+
+export const TS9016: DiagnosticDescriptor = {
+  code: 9016,
+  severity: "error",
+  category: DiagnosticCategory.TypeclassResolution,
+  messageTemplate: "No call can fill in `{name}`, so its default `implicit()` throws",
+  explanation: `typesugar fills in a parameter whose default is \`implicit()\` and nothing else,
+at each call that leaves it out. Where a call can't see such a parameter, \`implicit()\`
+runs, and that only throws. This is so for a default that
+
+- is part of a destructured parameter: \`{ S = implicit() }: { S?: Show<A> }\`
+- does more: \`S: Show<A> = given ?? implicit()\`
+- only the implementation of an overloaded function has
+- the type of the function doesn't show: \`const f: (a: A) => string = (a, S = implicit()) => …\`
+
+Make it a parameter of its own with \`= implicit()\`. In an overload or a function
+type, write \`S?: Implicit<Show<A>>\`. A caller can still pass another instance by hand.`,
+  seeAlso: "https://typesugar.org/errors/TS9016",
+};
+
+export const TS9017: DiagnosticDescriptor = {
+  code: 9017,
+  severity: "error",
+  category: DiagnosticCategory.TypeclassResolution,
+  messageTemplate: "{value} is passed for `{name}`, and its default `implicit()` then throws",
+  explanation: `typesugar fills in a parameter with \`= implicit()\` only at a call that leaves it
+out. For an argument that is \`undefined\`, JavaScript runs the default, which throws.
+
+Leave the argument out to get the instance that is in scope. For a value that may be
+\`undefined\`, which is a warning, decide first what to do without one:
+
+  given ? show(user, given) : show(user)`,
+  seeAlso: "https://typesugar.org/errors/TS9017",
+};
+
+export const TS9018: DiagnosticDescriptor = {
+  code: 9018,
+  severity: "error",
+  category: DiagnosticCategory.TypeclassResolution,
+  messageTemplate: "`{function}` needs `{name}`, and is used here without it",
+  explanation: `typesugar fills in a parameter with \`= implicit()\` at each call of the function.
+Here the function goes into a place whose type doesn't have that parameter, and a call
+of what is in that place leaves it out:
+
+  const make: (pool: Pool) => Transactor = fromPool;
+  make(pool); // fromPool would run without its instance
+
+Write a function that calls it. The instance is filled in there:
+
+  const make = (pool: Pool): Transactor => fromPool(pool);
+
+For a class, write one that extends it, with a constructor that calls \`super()\`.`,
+  seeAlso: "https://typesugar.org/errors/TS9018",
 };
 
 // Coherence Checking (9050-9059)
@@ -1475,8 +1532,9 @@ same goes for the methods of an @adt type's variants. This use was left in
 the generated code, where it reads undefined or throws.
 
 Reported when the expanded code is checked (typesugar check --check=expanded,
-and the checks that use it). A call of the last kind below is reported by every
-check and build.
+and the checks that use it). A method call is reported by every check and build
+where the file can't import the companion function (7), or no single call of one
+takes the value (a union in 4).
 
 The uses typesugar doesn't rewrite:
 1. Inside the module that declares the type. Convert there instead:
@@ -1510,14 +1568,25 @@ The uses typesugar doesn't rewrite:
      seq: { b << records; } yield: b.value  // and const b = Box(1) outside
 6. A write to a value nothing else holds: Box(n).value = 1. Or a deletion:
    delete b.value. Or a member of super.
-7. A method of a library's type that no import specifier reaches: the library's
-   exports leave out the module that declares it. Export the companions from an
-   entry of the library, next to the type.
-8. A call of a method of a library's type in a project with "moduleResolution": "node10".
-   That setting doesn't read the library's exports, so there is no module to
-   import the companion function from. In tsconfig.json, for a CommonJS project:
-     "module": "nodenext", "moduleResolution": "nodenext"  // or node16 for both
-     "module": "commonjs", "moduleResolution": "bundler"   // from TypeScript 6
+7. A call of a method of a type from a .d.ts whose companion function the file
+   can't import. The note says why:
+   - Only another package has the library installed. Add it to the project's
+     dependencies.
+   - The file would import another copy of the library. Install one copy.
+   - No entry of the library that the project loads exports the function.
+     Import a module that does, or ask its author to export the companions next
+     to the type.
+   - The library's exports have nothing for a file of this module format. Make
+     the file an ES module (or a CommonJS one).
+   - None of the library's entries that typesugar tried leads to the
+     function. Import a module that exports it, or compare the library's
+     exports with "moduleResolution" and "customConditions" in tsconfig.json.
+   - The type is declared in a .d.ts of the project that no relative import
+     leads to. Import the type from that file.
+   - "moduleResolution": "node10" doesn't read the library's exports. In
+     tsconfig.json, for a CommonJS project:
+       "module": "nodenext", "moduleResolution": "nodenext"  // or node16 for both
+       "module": "commonjs", "moduleResolution": "bundler"   // from TypeScript 6
 
 A value given to a type that asks for one of these members, or copied by a
 spread, is TS9230.`,
@@ -2263,6 +2332,9 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9013, TS9013],
   [9014, TS9014],
   [9015, TS9015],
+  [9016, TS9016],
+  [9017, TS9017],
+  [9018, TS9018],
 
   // Coherence Checking (9050-9059)
   [9050, TS9050],

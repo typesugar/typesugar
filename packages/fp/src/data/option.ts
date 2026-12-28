@@ -499,6 +499,7 @@ export function isEmpty<A>(opt: Option<A>): boolean {
  *
  * // With transformer: a === b → eqOptNum.equals(a, b) → true
  * ```
+ * @impl
  */
 export function getEq<A>(E: Eq<A>): Eq<Option<A>> {
   const eq: Eq<Option<A>> = {
@@ -526,6 +527,7 @@ export function getEq<A>(E: Eq<A>): Eq<Option<A>> {
  *
  * // With transformer: a < b → ordOptNum.lessThan(a, b) → true
  * ```
+ * @impl
  */
 export function getOrd<A>(O: Ord<A>): Ord<Option<A>> {
   const compare = (x: Option<A>, y: Option<A>): Ordering => {
@@ -548,6 +550,7 @@ export function getOrd<A>(O: Ord<A>): Ord<Option<A>> {
 
 /**
  * Show instance for Option
+ * @impl
  */
 export function getShow<A>(S: Show<A>): Show<Option<A>> {
   return {
@@ -557,6 +560,7 @@ export function getShow<A>(S: Show<A>): Show<Option<A>> {
 
 /**
  * Semigroup instance for Option (combines inner values)
+ * @impl
  */
 export function getSemigroup<A>(S: Semigroup<A>): Semigroup<Option<A>> {
   return {
@@ -570,6 +574,7 @@ export function getSemigroup<A>(S: Semigroup<A>): Semigroup<Option<A>> {
 
 /**
  * Monoid instance for Option
+ * @impl
  */
 export function getMonoid<A>(S: Semigroup<A>): Monoid<Option<A>> {
   return {
