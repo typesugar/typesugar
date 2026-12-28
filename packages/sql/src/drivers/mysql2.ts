@@ -5,7 +5,7 @@ import { mysql } from "../dialect.js";
 import type { SqlRow } from "../row.js";
 
 const run: Connection<Client>["run"] = async (client, sql, params) => {
-  // For code whose types don't say that it is a pool, which may run each statement on another connection.
+  // `NotAPool` refuses a pool when it compiles; this is for a value whose type doesn't say that it is one.
   if ("getConnection" in client) {
     throw new TypeError("This is a mysql2 pool: use Transactor.fromPool(pool, mysqlPool())");
   }
@@ -25,11 +25,15 @@ const run: Connection<Client>["run"] = async (client, sql, params) => {
   return { rows, rowCount: last.affectedRows };
 };
 
-/** In mysql2's types, a pool has all that a connection has. */
+/**
+ * In mysql2's types a pool is a connection too, but it may run each statement of a transaction on
+ * another one.
+ */
 type NotAPool = { getConnection?: never };
 
 /**
- * For a connection of its own, and one that you have taken from the pool yourself.
+ * For a connection of its own, one that you have taken from the pool yourself, and a class that
+ * extends one.
  *
  * @impl
  */
@@ -37,7 +41,11 @@ export function mysqlConnection<C extends Client & NotAPool>(): Connection<C> {
   return { dialect: mysql, run };
 }
 
-/** @impl */
+/**
+ * For a `Pool`, and a class that extends it.
+ *
+ * @impl
+ */
 export function mysqlPool<P extends Pool>(): ConnectionPool<P> {
   return {
     acquire: async (pool) => {

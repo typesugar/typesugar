@@ -195,6 +195,8 @@ Two columns with the same name in one row still collide, as they do in `pg` and 
 | `/node-sqlite`    | `DatabaseSync` (Node 22.16 or later)                       | SQLite                                                                                                                                                                                                                                                                                          |
 | `/mysql2`         | `Pool`, `Connection`, `PoolConnection` of `mysql2/promise` | **Not MySQL.** 3.24.0 or later: the ones before send every number as a `DOUBLE`, which MySQL 8.0.22 and later refuse in `LIMIT ?`. The types, and `mysql2`'s own protocol against a stand-in that runs the SQL on SQLite: prepared statements, result shapes, connections given back and closed |
 
+The drivers' instances have a bound, which PEP-076's Wave 2 allows: `PGlite.create()` gives `PGlite & {…its extensions}`, and `pglite<C extends PGlite>(): Connection<C>` covers them all. So do the others for a class that extends the driver's, and `pgClient` for a union such as `Client | PoolClient`.
+
 One suite of tests runs on all of them: rows and counts, values, commit and rollback, nested transactions, an error from the database, and programs that run at once. A run against a MySQL server would need one in CI, which is a change to the workflow and is left out here.
 
 ## What happens to `DbConnection`
@@ -272,8 +274,6 @@ No guide or README named any of them. The two copies had already drifted: `Meta.
 | 5    | `@derive` takes a field of any type with an instance, and what it writes is found                                                                                                     | M    | PEP-076, Waves 2 and 3                                         |
 
 **Wave 3 needs the engine to see which parameters of a published function calls fill in.** A `.d.ts` keeps only `instance?: Connection<C>`, so the call would compile and the parameter be missing when it runs. PEP-076's Wave 1 adds a type that says it, `instance?: Implicit<Connection<C>>`, which a package built without the transformer, as sql is, writes in its source. After Wave 3, an instance can still be passed by hand, which is how a project without the transformer uses sql.
-
-The drivers' instances have a bound, which PEP-076's Wave 2 allows: `PGlite.create()` gives `PGlite & {…its extensions}`, and `pglite<C extends PGlite>(): Connection<C>` covers them all. So do the others for a class that extends the driver's, and `pgClient` for a union such as `Client | PoolClient`. By hand they are called: `Transactor.fromPool(pool, pgPool())`.
 
 Each wave updates the guide, the README and the examples, and has a changeset.
 

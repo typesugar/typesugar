@@ -980,7 +980,11 @@ There is an entry for each of these drivers:
 | PGlite           | `@typesugar/sql/pglite`         |               | `pglite()`                                          |
 
 The last two columns name the instances. They are also for a class of your own that extends the driver's,
-and for a client from `PGlite.create()`, whose type has its extensions too.
+and for a client from `PGlite.create()`, whose type also has PGlite's extensions.
+
+**Without the transformer, pass the instance yourself**, from the last two columns, as the second argument:
+`Transactor.fromPool(new pg.Pool(), pgPool())`, with `pgPool` from `@typesugar/sql/pg`. TypeScript alone doesn't
+report a missing instance: the call throws when it runs, and the error says what to pass.
 
 Drivers are optional peer dependencies: install the one you use. `mysql2` has to be 3.24.0
 or later, because earlier versions send the number in `LIMIT ${n}` in a form that MySQL 8 refuses. Its
@@ -994,10 +998,6 @@ Without the entry's import, the call is an error ([TS9001](/errors/TS9001)). A p
 The instance goes into a call. To give the function to other code, write one that calls it:
 `(pool: Pool) => Transactor.fromPool(pool)`. `Transactor.fromPool` or `Transactor.fromConnection` itself,
 where a function that takes only the pool or client is wanted, isn't reported, and throws when it runs.
-
-**Without the transformer, pass the instance yourself**, from the last two columns, as the second argument:
-`Transactor.fromPool(new pg.Pool(), pgPool())`, with `pgPool` from `@typesugar/sql/pg`. TypeScript alone doesn't
-report a missing instance: the call throws when it runs, and the error says what to pass.
 
 **`fromPool`** gives each program a connection of its own, from its first statement to its last. If
 a `BEGIN` or `ROLLBACK` fails, the connection is closed, not given back.
@@ -1065,6 +1065,12 @@ export const postgresJs: ConnectionPool<Sql> = {
 ```
 
 The `@impl` tags are what the transformer finds them by, in every file that imports this one.
+
+A constant is for that type only. For the classes that extend it too, write [a function with a
+bound](./typeclasses.md#generic-instances), as the entries do:
+`export function reserved<C extends ReservedSql>(): Connection<C>`. That is also how to use an instance of
+your own in place of an entry's: for a class that extends the driver's, and for `PGlite.create()`, the entry's
+function goes before a constant for the driver's own type.
 
 - `run` takes one statement and the values for its placeholders, and returns the result or a
   promise of it. `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT` and `SELECT 1` go through it too, so every statement
