@@ -1060,7 +1060,9 @@ export const typeclassAttribute = defineAttributeMacro({
  * Generate a companion const for a typeclass.
  *
  * Uses TypeScript declaration merging: interface + const with the same name.
- * The interface is the type, the const is the value (companion object).
+ * The interface is the type, the const is the value (companion object). A
+ * const can't merge with a namespace, so where the file has one of that name,
+ * with values in it, that is the companion: see {@link companionInNamespace}.
  *
  * The companion carries the primitive instances declared in the same file
  * (`export const eqNumber: Eq<number> = ...` gives `Eq.number`), as getters,
@@ -1091,7 +1093,10 @@ function generateCompanionConst(
 ): ts.Statement[] {
   const f = ctx.factory;
   const { name } = tc;
-  const members = sameFilePrimitiveInstances(ctx, target).map(({ key, local, type }) =>
+  const instances = sameFilePrimitiveInstances(ctx, target);
+  const own = valueNamespaceOf(ctx, target);
+  if (own) return companionInNamespace(ctx, target, own, instances);
+  const members = instances.map(({ key, local, type }) =>
     // get number(): Eq<number> { return eqNumber; }
     // The instance's own annotation: `isolatedDeclarations` needs one.
     f.createGetAccessorDeclaration(
@@ -1118,6 +1123,103 @@ function generateCompanionConst(
     )
   );
   return [companion];
+}
+
+/** The symbol of `target` if its file also has a namespace of its name that is there at run time. */
+function valueNamespaceOf(
+  ctx: MacroContext,
+  target: ts.InterfaceDeclaration
+): ts.Symbol | undefined {
+  if (isSyntheticNode(target.name)) return undefined;
+  const symbol = ctx.typeChecker.getSymbolAtLocation(target.name);
+  const isWritten = symbol?.declarations?.some(
+    (d) =>
+      ts.isModuleDeclaration(d) &&
+      d.getSourceFile() === ctx.sourceFile &&
+      !(ts.getCombinedModifierFlags(d) & ts.ModifierFlags.Ambient)
+  );
+  return symbol && isWritten && symbol.flags & ts.SymbolFlags.ValueModule ? symbol : undefined;
+}
+
+/**
+ * The instances of a typeclass's companion where the user has written a namespace `own` for it:
+ *
+ *   export namespace Get {
+ *     export declare const number: typeof getNumber;
+ *     Object.defineProperty(Get, "number", { enumerable: true, get: () => getNumber });
+ *   }
+ *
+ * A namespace has no getters, and `getNumber` may be initialized after this. Nothing at all if there
+ * are no instances: the namespace is the companion by itself.
+ */
+function companionInNamespace(
+  ctx: MacroContext,
+  target: ts.InterfaceDeclaration,
+  own: ts.Symbol,
+  instances: ReturnType<typeof sameFilePrimitiveInstances>
+): ts.Statement[] {
+  const f = ctx.factory;
+  const { name } = target;
+  const free = instances.filter(({ key, local }) => {
+    // The code in the namespace would mean the member by either name.
+    const taken = [key, local].find((n) => own.exports?.has(ts.escapeLeadingUnderscores(n)));
+    if (taken === undefined) return true;
+    ctx.reportError(
+      own.exports!.get(ts.escapeLeadingUnderscores(taken))!.declarations?.[0] ?? target,
+      `@typeclass ${name.text}: '${taken}' is a name in namespace ${name.text}, and typesugar adds ` +
+        `'${name.text}.${key}' to it for the instance '${local}'. Rename one of the two.`
+    );
+    return false;
+  });
+  if (free.length === 0) return [];
+  const modifiers = [ts.SyntaxKind.ExportKeyword, ts.SyntaxKind.DeclareKeyword] as const;
+  const body = free.flatMap(({ key, local }) => [
+    f.createVariableStatement(
+      modifiers.map((kind) => f.createModifier(kind)),
+      f.createVariableDeclarationList(
+        [
+          f.createVariableDeclaration(
+            key,
+            undefined,
+            f.createTypeQueryNode(f.createIdentifier(local))
+          ),
+        ],
+        ts.NodeFlags.Const
+      )
+    ),
+    f.createExpressionStatement(
+      f.createCallExpression(
+        f.createPropertyAccessExpression(f.createIdentifier("Object"), "defineProperty"),
+        undefined,
+        [
+          f.createIdentifier(name.text),
+          f.createStringLiteral(key),
+          f.createObjectLiteralExpression([
+            f.createPropertyAssignment("enumerable", f.createTrue()),
+            f.createPropertyAssignment(
+              "get",
+              f.createArrowFunction(
+                undefined,
+                undefined,
+                [],
+                undefined,
+                undefined,
+                f.createIdentifier(local)
+              )
+            ),
+          ]),
+        ]
+      )
+    ),
+  ]);
+  return [
+    f.createModuleDeclaration(
+      [f.createModifier(ts.SyntaxKind.ExportKeyword)],
+      f.createIdentifier(name.text),
+      f.createModuleBlock(body),
+      ts.NodeFlags.Namespace
+    ),
+  ];
 }
 
 /**
