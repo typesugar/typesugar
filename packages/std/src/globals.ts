@@ -1,5 +1,5 @@
 /**
- * std's extension functions as methods of the built-in types, for a ts-patched tsc only
+ * std's extension functions as methods of the built-in types and of `Range`, for a ts-patched tsc only
  * (`"types": ["@typesugar/std/globals"]` in its tsconfig).
  *
  * It checks the source before typesugar runs, and would say that `(42).clamp(0, 100)` has no such
@@ -465,6 +465,27 @@ declare global {
     tapError(fn: (error: Error) => void | Promise<void>): Promise<T>;
     recover(fn: (error: Error) => T | Promise<T>): Promise<T>;
     fallbackTo(fallback: Promise<T>): Promise<T>;
+  }
+
+  // ==========================================================================
+  // Range
+  // ==========================================================================
+
+  /** The methods of std's `Range`, which extends this. */
+  interface RangeExtensions {
+    step(s: number): Range;
+    reversed(): Range;
+    toArray(): number[];
+    iterator(): IterableIterator<number>;
+    contains(value: number): boolean;
+    size(): number;
+    first(): number | undefined;
+    last(): number | undefined;
+    isEmpty(): boolean;
+    forEach(fn: (n: number, index: number) => void): void;
+    map<T>(fn: (n: number, index: number) => T): T[];
+    filter(pred: (n: number) => boolean): number[];
+    reduce<T>(init: T, fn: (acc: T, n: number) => T): T;
   }
 }
 

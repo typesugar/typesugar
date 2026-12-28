@@ -14,7 +14,15 @@
  * extensions in `extensions/range.ts`.
  */
 
-export interface Range {
+declare global {
+  /**
+   * Empty, but for a ts-patched tsc: `globals.ts` declares the methods here. It can't add them to
+   * `Range` itself, because the build puts that in a file whose name changes.
+   */
+  interface RangeExtensions {}
+}
+
+export interface Range extends RangeExtensions {
   readonly start: number;
   readonly end: number;
   /** The distance between elements, set with the `step` extension (`(0).to(10).step(2)`). */

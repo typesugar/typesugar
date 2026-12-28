@@ -18,6 +18,7 @@ import * as dates from "../src/extensions/date.js";
 import * as maps from "../src/extensions/map.js";
 import * as numbers from "../src/extensions/number.js";
 import * as promises from "../src/extensions/promise.js";
+import * as ranges from "../src/extensions/range.js";
 import * as strings from "../src/extensions/string.js";
 
 const GLOBALS = path.resolve(__dirname, "../src/globals.ts");
@@ -87,6 +88,15 @@ const SHARED = new Set(["last", "toInt"]);
 
 describe("global augmentation consistency", () => {
   const augmented = parseAugmentedMethods();
+
+  it("Range has every function of its module as a method, and the package exports each", () => {
+    const methods = [...augmented.get("RangeExtensions")!].sort();
+    expect(methods).toEqual(Object.keys(ranges).sort());
+    const root = std as Functions;
+    expect(methods.filter((m) => !SHARED.has(m) && root[m] !== (ranges as Functions)[m])).toEqual(
+      []
+    );
+  });
 
   it("should parse augmentation declarations for all expected interfaces", () => {
     for (const iface of Object.keys(EXTENSIONS)) {

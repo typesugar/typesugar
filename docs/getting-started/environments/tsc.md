@@ -281,6 +281,8 @@ exist (TS2339). Add std's declarations of these methods to the `types` of the ts
 }
 ```
 
+They have the methods of std's own `Range` too, as in `(1).to(3).toArray()`.
+
 The declarations are there whatever a file imports, so TypeScript doesn't say when the import of `clamp` is missing.
 typesugar does: each `n.clamp` or `n["clamp"]` that it can't turn into a function call is an error
 ([TS9062](../../errors/TS9062.md)), which names the import to add or the function to call. It doesn't find a method that is taken out of its value,

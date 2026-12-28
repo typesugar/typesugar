@@ -1,5 +1,6 @@
 /**
- * std's extensions as methods of the built-in types (`@typesugar/std/globals`), for a ts-patched tsc.
+ * std's extensions as methods of the built-in types and of its `Range` (`@typesugar/std/globals`), for a
+ * ts-patched tsc.
  *
  * It checks the source before typesugar runs, so `n.clamp(0, 3)` is an error to it unless `Number` has
  * a `clamp`. The declaration says so whatever the file imports: without the import of `clamp`, the
@@ -32,12 +33,21 @@ const isOfStd = (node: ts.Node): boolean => packageNameOfSourceFile(node.getSour
 
 const declaresMethods = new WeakMap<ts.Program, boolean>();
 
+/** Does `statement` declare a global interface with members? (std's `RangeExtensions` can be empty.) */
+const declaresGlobalMembers = (statement: ts.Statement): boolean =>
+  ts.isModuleDeclaration(statement) &&
+  (statement.flags & ts.NodeFlags.GlobalAugmentation) !== 0 &&
+  !!statement.body &&
+  ts.isModuleBlock(statement.body) &&
+  statement.body.statements.some((s) => ts.isInterfaceDeclaration(s) && s.members.length > 0);
+
 /** Does `program` have the file with std's declarations? */
 function hasStdGlobals(program: ts.Program): boolean {
   let answer = declaresMethods.get(program);
   if (answer === undefined) {
-    const isGlobal = (s: ts.Statement) => (s.flags & ts.NodeFlags.GlobalAugmentation) !== 0;
-    answer = program.getSourceFiles().some((f) => f.statements.some(isGlobal) && isOfStd(f));
+    answer = program
+      .getSourceFiles()
+      .some((f) => f.statements.some(declaresGlobalMembers) && isOfStd(f));
     declaresMethods.set(program, answer);
   }
   return answer;
