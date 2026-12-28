@@ -241,7 +241,11 @@ describe("a tag that says what is beside it, where the checker has another type"
   /** @impl Eq<Two> */ const eqOther: Eq<One> = null!;
   return [eqOne, eqTwos, eqOther];
 }`)
-    ).toEqual([expect.stringContaining("it says Eq<Two>, but the type of eqOther is Eq<One>")]);
+    ).toEqual([
+      expect.stringContaining("'eqOne' is declared in a function or block, where no call finds it"),
+      expect.stringContaining("'eqTwos' is declared in a function or block"),
+      expect.stringContaining("it says Eq<Two>, but the type of eqOther is Eq<One>"),
+    ]);
   });
 
   it("for null and undefined without strictNullChecks", () => {
