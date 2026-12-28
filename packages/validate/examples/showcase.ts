@@ -6,7 +6,15 @@
 import "@typesugar/core/required";
 import { assert } from "@typesugar/testing";
 import { type List, isInvalid, isValid } from "@typesugar/fp";
-import { type ValidationError, assertType, formatPath, is, validate } from "@typesugar/validate";
+import {
+  type ValidationError,
+  assertType,
+  formatPath,
+  is,
+  parse,
+  validate,
+} from "@typesugar/validate";
+import * as z from "zod";
 
 interface Address {
   city: string;
@@ -102,5 +110,12 @@ interface Folder {
 const isFolder = is<Folder>();
 assert(isFolder({ name: "a", folders: [{ name: "b", folders: [] }] }));
 assert(!isFolder({ name: "a", folders: [{ name: "b" }] }));
+
+// 5. parse() takes a schema of any library, or a guard ------------------------
+
+const Parcel = z.object({ sku: z.string(), grams: z.number() });
+const parcel = parse(Parcel, { sku: "guitar", grams: 3200 });
+assert(parcel.grams / 1000 === 3.2);
+assert(parse(isFolder, { name: "a", folders: [] }).name === "a");
 
 console.log("All checks passed");

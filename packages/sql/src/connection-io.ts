@@ -46,7 +46,8 @@
 // Type-only: typed-fragment.ts imports ConnectionIO (TypedUpdate.run), so a
 // value import here would be a runtime import cycle.
 import type { TypedQuery, TypedUpdate } from "./typed-fragment.js";
-import { Read, SqlRow } from "./meta.js";
+import type { SqlRow } from "./row.js";
+import type { Read } from "./typeclasses.js";
 import type { Implicit } from "@typesugar/macros/runtime";
 import type { Queryable, SelfRunningQueryable } from "./queryable.js";
 import {
@@ -601,7 +602,7 @@ export class Transactor {
    * ```
    *
    * The transformer passes the instance. Without the transformer, pass it as the second
-   * argument: `pgPool`.
+   * argument: `pgPool()`.
    */
   static fromPool<P>(pool: P, instance?: Implicit<ConnectionPool<P>>): Transactor;
   static fromPool(
@@ -616,7 +617,7 @@ export class Transactor {
       throw missingInstance(
         "Transactor.fromPool",
         "ConnectionPool",
-        'pgPool from "@typesugar/sql/pg"'
+        'pgPool() from "@typesugar/sql/pg"'
       );
     }
     return new Transactor(
@@ -645,7 +646,7 @@ export class Transactor {
    * ```
    *
    * The transformer passes the instance. Without the transformer, pass it as the second
-   * argument: `betterSqlite3`.
+   * argument: `betterSqlite3()`.
    */
   static fromConnection<C>(connection: C, instance?: Implicit<Connection<C>>): Transactor;
   static fromConnection(
@@ -662,7 +663,7 @@ export class Transactor {
       throw missingInstance(
         "Transactor.fromConnection",
         "Connection",
-        'pgClient from "@typesugar/sql/pg"'
+        'pgClient() from "@typesugar/sql/pg"'
       );
     }
     return new Transactor(

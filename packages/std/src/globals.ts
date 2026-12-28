@@ -1,18 +1,17 @@
 /**
- * Global Augmentations for Standard Type Extensions
+ * std's extension functions as methods of the built-in types, for a ts-patched tsc only
+ * (`"types": ["@typesugar/std/globals"]` in its tsconfig).
  *
- * Adds extension method declarations to built-in TypeScript interfaces
- * (Number, String, Array, etc.) so that expressions like `(42).clamp(0, 100)`
- * type-check without TS2339 errors.
+ * It checks the source before typesugar runs, and would say that `(42).clamp(0, 100)` has no such
+ * method. No other host needs this, and nothing that the package exports loads it: the methods don't
+ * exist at run time, and TypeScript accepts a declared one in a file that forgot the import. There,
+ * typesugar reports it (transformer-core's std-globals.ts).
  *
- * The typesugar transformer rewrites these method calls to standalone
- * function calls at compile time (e.g., `clamp(42, 0, 100)`), so
- * these methods never exist at runtime on the prototypes.
- *
- * PEP-012 Wave 8
+ * The one place where typesugar adds to the built-in types (see CLAUDE.md). It goes when ts-patch
+ * is no longer supported.
  */
 
-import type { Range } from "../data/range";
+import type { Range } from "./data/range";
 
 declare global {
   // ==========================================================================
