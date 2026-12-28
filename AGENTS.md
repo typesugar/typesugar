@@ -55,7 +55,7 @@ typesugar uses standard TypeScript files (`.ts` / `.tsx`). All features are driv
 
 16. **Type Rewrite Index** — `@typesugar/core` derives each `@opaque` type's rewrite (underlying representation, companion functions, constructors, accessors) from its declaration, once per `ts.Program`, keyed by the declaration (PEP-060 D2). A value's type is resolved through the checker to its declaration (`getTypeRewriteForType`), never matched by name. Consulted by the transformer (erasure), the TypeRewriteAssignment suppression rule, and the language service plugin.
 
-17. **No methods added to built-in types** — an extension call (`n.clamp(0, 3)`) needs only the import of the function: every host but one gives TypeScript the function call. The exception is a ts-patched `tsc`, which checks the source before typesugar runs. For it, `@typesugar/std/globals` declares std's functions as methods of Number, String, Array, Map, Promise, Date and Boolean, in a file that only such a project lists. A call of one that isn't rewritten is an error (`reportOnlyDeclared` in `packages/transformer-core/src/std-globals.ts`).
+17. **No methods added to built-in types** — an extension call (`n.clamp(0, 3)`) needs only the import of the function: every host but one gives TypeScript the function call. The exception is a ts-patched `tsc`, which checks the source before typesugar runs. For it, `@typesugar/std/globals` declares std's functions as methods of Number, String, Array, Map, Promise, Date and Boolean, and of std's own `Range`, in a file that only such a project lists. A call of one that isn't rewritten is an error (`reportOnlyDeclared` in `packages/transformer-core/src/std-globals.ts`).
 
 See [PHILOSOPHY.md](PHILOSOPHY.md) for the full design philosophy.
 
