@@ -102,7 +102,12 @@ describe("core #47: type-string utilities skip the > of =>", () => {
   });
 
   it("parseTypeInstantiation", () => {
-    expect(parseTypeInstantiation("Eq<() => void>")).toEqual({ base: "Eq", args: "() => void" });
+    expect(parseTypeInstantiation("Eq<() => void>")).toEqual({
+      base: "Eq",
+      args: "() => void",
+      rest: "",
+    });
+    expect(parseTypeInstantiation("Eq<A> or Ord<B>")?.rest).toBe("or Ord<B>");
   });
 
   it("splitTopLevelTypeArgs tracks () [] {} depth and =>", () => {

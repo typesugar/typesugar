@@ -301,8 +301,15 @@ export function misplacedImplOf(target: ts.Node): ts.JSDocTag | undefined {
       (t) =>
         t.tagName.text === "impl" &&
         jsDocTagPosition(t) === "mid-line" &&
-        /^(?:[\w$.]+<.*>)?$/.test(withoutBrackets(textBesideTag(t)))
+        isTextOfImpl(textBesideTag(t))
     );
+}
+
+/** Nothing or a type, such as `Ord<number>`. A description (`- by size`) or another tag can follow. */
+function isTextOfImpl(text: string): boolean {
+  const type = withoutBrackets(text.replace(/(?:^|\s)(?:-\s|@).*$/, ""));
+  const named = parseTypeInstantiation(type);
+  return type === "" || (!!named && !/\s/.test(named.base) && named.rest === "");
 }
 
 /** `Ord<number>` for `("Ord<number>")`. */

@@ -181,9 +181,17 @@ size(new Links([]));`,
     ["ends a sentence", "The nodes of a Links. @impl", true],
     ["names its instance", "The nodes. @impl GraphLike<Links, number, Link>", true],
     ["names it in brackets", 'The nodes. @impl("GraphLike<Links, number, Link>")', true],
+    [
+      "names it with its module",
+      'The nodes. @impl import("./graph.js").GraphLike<Links, number, Link>',
+      true,
+    ],
+    ["has a description", "The nodes. @impl GraphLike<Links, number, Link> - by from", true],
+    ["is before another tag", "The nodes. @impl @internal", true],
     ["is what the comment is about", "Passed by hand, so it has no @impl tag.", false],
     ["ends what the comment says", "Passed by hand, without an @impl.", false],
-    ["is one of two in a sentence", "Not an @impl GraphLike<Links> of ours.", false],
+    ["names a type in a sentence", "Not an @impl GraphLike<Links> of ours.", false],
+    ["names two types in a sentence", "Not like @impl Eq<Link> or Ord<Link>", false],
   ])("here, with an @impl that %s", (_, comment, isMisplaced) => {
     const main = `import { size, type GraphLike } from "./graph.js";
 import { type Link, Links } from "./links.js";
