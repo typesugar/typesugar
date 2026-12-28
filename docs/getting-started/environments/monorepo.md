@@ -242,7 +242,9 @@ const result = myMacro(...);
 The typesugar CLI does not support project references (`--build`) or
 `.tsbuildinfo` incremental builds. A ts-patched `tsc --build` does run the
 transformer when it emits, but it type-checks the unexpanded source (see
-[tsc Setup](./tsc.md#typechecking)), so keep `typesugar check` as the type-check:
+[tsc Setup](./tsc.md#typechecking)), so keep `typesugar check` as the type-check. Every project in the build
+needs the `transform` plugin, also one that has no macros, or the build can fail with
+[TS9709](../../errors/TS9709.md). A shared base config that they extend can have it.
 
 ### tsconfig.json (root)
 
@@ -337,7 +339,7 @@ Use `tspc` instead of `tsc` to avoid patching:
     "build": "tspc --build"
   },
   "devDependencies": {
-    "ts-patch": "^3.0.0"
+    "ts-patch": "^3.3.0"
   }
 }
 ```

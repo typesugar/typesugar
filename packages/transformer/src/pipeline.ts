@@ -36,6 +36,7 @@ import {
   TS9706,
   TS9707,
   TS9708,
+  TS9709,
   TS9224,
   TS9228,
   isInOptedOutScope,
@@ -63,6 +64,7 @@ import {
   unerasableSyntax,
   ensureTypeRewriteProviders,
   FunctionCalls,
+  skippedTags,
   macroOriginOf,
   type CheckedText,
   type ExpandedCheckFile,
@@ -382,6 +384,33 @@ function missingGuardWarning(sourceFile: ts.SourceFile, program: ts.Program): ts
   return attachDiagnosticData(warning, data);
 }
 
+/** ts-patch asks for a new factory for each file that a watch emits: one report for each program. */
+const checkedForSkippedTags = new WeakSet<ts.Program>();
+
+/** Reports once (TS9709) that `program` was parsed without typesugar's JSDoc tags, if it was. */
+function reportSkippedTags(program: ts.Program, report: (diagnostic: ts.Diagnostic) => void): void {
+  if (checkedForSkippedTags.has(program)) return;
+  checkedForSkippedTags.add(program);
+  const [first, ...others] = skippedTags(program);
+  if (!first) return;
+  const { file, tag } = first;
+  const files = others.length === 1 ? "file" : "files";
+  const message = TS9709.messageTemplate
+    .replace("{tag}", `@${tag.tagName.text}`)
+    .replace("{others}", others.length > 0 ? ` and in ${others.length} more ${files}` : "");
+  const diagnostic: ts.Diagnostic = {
+    file,
+    start: tag.pos,
+    length: tag.tagName.end - tag.pos,
+    messageText: `[typesugar] [TS${TS9709.code}] ${message}`,
+    category: ts.DiagnosticCategory.Error,
+    code: TS9709.code,
+    source: "typesugar",
+  };
+  attachDiagnosticData(diagnostic, diagnosticDataFromDescriptor(TS9709, { message }));
+  report(diagnostic);
+}
+
 /**
  * Create the TypeScript transformer factory backed by transformer-core's
  * shared MacroTransformer class. This is the entry point called by ts-patch,
@@ -453,6 +482,9 @@ export function macroTransformerFactory(
 
     loadMacroPackages(program, verbose);
   }
+
+  // After the macro packages: they say which tags are ours.
+  reportSkippedTags(program, reportDiagnostic);
 
   const expansionTracker = trackExpansions ? globalExpansionTracker : undefined;
 

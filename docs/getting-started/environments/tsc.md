@@ -242,6 +242,8 @@ npm install --save-dev ts-patch typescript@6   # it can't patch TypeScript 7
 npx ts-patch install
 ```
 
+Use ts-patch 3.3.0 or later: earlier versions can't patch TypeScript 6.
+
 `ts-patch install` patches `node_modules/typescript`, and a reinstall undoes it, so add
 it to your `prepare` script (`-s` makes it silent on success):
 
@@ -263,6 +265,13 @@ ts-patch also provides `tspc`, a patched `tsc` that doesn't modify
   }
 }
 ```
+
+The `tsc` command skips most JSDoc comments, and so tags such as `/** @derive(Eq) */`. ts-patch makes it read
+them all in a project that has the `transform` plugin. In two cases that comes too late, and the build fails with
+[TS9709](../../errors/TS9709.md):
+
+- you add the plugin to `tsconfig.json` while `--watch` is running: start the watch again;
+- `tsc -b` builds a project without the plugin first: add the plugin to every project of the build.
 
 If a patched build reports "Transform not found", check with `npx ts-patch check`,
 re-run `npx ts-patch install`, and make sure `@typesugar/transformer` is in

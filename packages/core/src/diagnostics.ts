@@ -2127,6 +2127,25 @@ Solutions:
   seeAlso: "https://typesugar.org/errors/TS9708",
 };
 
+export const TS9709: DiagnosticDescriptor = {
+  code: 9709,
+  severity: "error",
+  category: DiagnosticCategory.ImportResolution,
+  messageTemplate:
+    "TypeScript skipped {tag} here{others}, so typesugar can't see it. Build with `typesugar build`",
+  explanation: `typesugar reads tags such as \`/** @derive(Eq) */\` from what TypeScript parsed. The \`tsc\`
+command parses only the JSDoc comments that have \`@see\` or \`@link\`. ts-patch turns that off for
+typesugar when it makes a program that has typesugar's \`transform\` plugin, but \`tsc\` can have
+parsed the file before that. The JavaScript is then wrong: a derive or an instance is missing,
+or an operator is left as it is.
+
+\`typesugar build\` and \`typesugar watch\` read all tags. To stay with a ts-patched \`tsc\`:
+- if you added the plugin to tsconfig.json while \`--watch\` was running, start the watch again
+- with \`tsc -b\`, add the plugin to the tsconfig.json of every project in the build. A project
+  without it that is built first leaves its packages' \`.d.ts\` files without tags for the next`,
+  seeAlso: "https://typesugar.org/errors/TS9709",
+};
+
 // ============================================================================
 // Error Catalog: Operator System (9800-9899)
 // ============================================================================
@@ -2419,6 +2438,7 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9706, TS9706],
   [9707, TS9707],
   [9708, TS9708],
+  [9709, TS9709],
 
   // Operator System (9800-9899)
   [9800, TS9800],

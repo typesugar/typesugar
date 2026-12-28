@@ -117,6 +117,10 @@ export const JSDOC_MACRO_TAGS: ReadonlySet<string> = new Set([
  */
 const OPTIONAL_PACKAGE_JSDOC_TAGS: ReadonlySet<string> = new Set(["schema", "contract"]);
 
+/** Is a tag called `name` of a package that isn't loaded, and so someone else's? */
+const isOfMissingPackage = (name: string): boolean =>
+  OPTIONAL_PACKAGE_JSDOC_TAGS.has(name) && !isMacroNameRegistered(name, "attribute");
+
 /** The SourceFile a (parsed) node belongs to, or undefined for a synthetic node. */
 function sourceFileOf(node: ts.Node): ts.SourceFile | undefined {
   let n: ts.Node | undefined = ts.getOriginalNode(node);
@@ -172,6 +176,12 @@ function hasLabeledBlock(node: ts.Node): boolean {
     ts.isBlock(body) &&
     body.statements.some((s) => ts.isLabeledStatement(s) && ts.isBlock(s.statement))
   );
+}
+
+/** Does `tag` of `node` run a macro, or get a message that it can't? */
+export function isMacroTag(tag: ts.JSDocTag, node: ts.Node): boolean {
+  const name = jsDocTagMacroName(tag, node);
+  return name !== undefined && !isOfMissingPackage(name) && isJSDocTagAtLineStart(tag);
 }
 
 /** Does a tag called `name` run a macro in the file `sf`? See {@link jsDocTagMacroName}. */
@@ -514,13 +524,7 @@ export function jsDocSources(
       macro = lookupMacroByName(ctx.sourceFile, macroName, "attribute") as
         | AttributeMacro
         | undefined;
-      if (
-        !macro &&
-        !(
-          OPTIONAL_PACKAGE_JSDOC_TAGS.has(macroName) &&
-          !isMacroNameRegistered(macroName, "attribute")
-        )
-      ) {
+      if (!macro && !isOfMissingPackage(macroName)) {
         ctx.reportWarning(tag, `Unknown JSDoc macro tag @${tag.tagName.text}`);
       }
       if (macro && decorators.some((d) => d.macro === macro)) {
