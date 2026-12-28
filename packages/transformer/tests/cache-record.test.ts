@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import * as ts from "typescript";
 import { config } from "@typesugar/core";
 import { createPipeline } from "../src/pipeline.js";
 import { VirtualCompilerHost } from "../src/virtual-host.js";
@@ -600,7 +601,9 @@ describe("installed packages", () => {
         {},
         unlisted
       );
-      const pipeline = createPipeline(path.join(p.dir, "tsconfig.json"));
+      // As the editor has it. Without its own `fileExists`, an answer is kept until a folder changes.
+      const { fileExists } = ts.sys;
+      const pipeline = createPipeline(path.join(p.dir, "tsconfig.json"), { fileExists });
       pipeline.getProgram();
       pipeline.getCacheKey();
       const lookedUp = vi.spyOn(VirtualCompilerHost.prototype, "resolveNow");
@@ -745,10 +748,10 @@ describe("installed packages", () => {
       { above = root, name = "money", places = STORE } = {}
     ) => {
       const p = project(texts, {}, above);
-      const link = (name: string, at: string): void => {
-        const to = path.join(p.dir, at, name);
+      const link = (pkg: string, at: string): void => {
+        const to = path.join(p.dir, at, pkg);
         fs.mkdirSync(path.dirname(to), { recursive: true });
-        fs.symlinkSync(path.join(p.dir, places.folderOf(name), name), to, "junction");
+        fs.symlinkSync(path.join(p.dir, places.folderOf(pkg), pkg), to, "junction");
       };
       put(p, name, "1.0.0", money, places.folderOf(name));
       put(p, "till", "1.0.0", till, places.folderOf("till"));

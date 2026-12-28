@@ -2471,7 +2471,7 @@ export class TransformationPipeline {
       // Any file may decide which calls are of an extension: found anew below.
       this.host.setCallTexts(new Map());
       this.program = this.createProgram(this.oldProgram);
-      // What was found without it doesn't have what it has just found, such as a package that arrived.
+      // The project was looked at before this Program was made: without a package that has only now arrived.
       this.projectFiles?.forget();
       this.held = { key, project: before ?? this.project(), manifests };
       const elapsed = profiler.end("ensureProgram");
@@ -3358,8 +3358,8 @@ export class TransformationPipeline {
   }
 
   /**
-   * The names that the packages of the Program are imported by. `@types/s__money` has the types of
-   * `@s/money`. A linked package is outside `node_modules`, so it is found by the folders of its files.
+   * The names that the packages of the Program are imported by. A linked package is outside
+   * `node_modules`, so it is found by the folders of its files.
    */
   private packagesIn(program: ts.Program): ReadonlySet<string> {
     const oneOfEach = new Map<string, ts.SourceFile>();
@@ -3370,8 +3370,7 @@ export class TransformationPipeline {
     return new Set(
       [...oneOfEach.values()].flatMap((file) => {
         const name = packageNameOfSourceFile(file);
-        const [, scope, typed] = /^@types\/(?:(.+)__)?(.+)$/.exec(name ?? "") ?? [];
-        return typed ? (scope ? `@${scope}/${typed}` : typed) : (name ?? []);
+        return name === undefined ? [] : importedAs(name);
       })
     );
   }
@@ -3605,6 +3604,13 @@ const isProjectFile = (module: ts.ResolvedModule | undefined): boolean =>
 const givesNoTypes = (to: string | null): boolean => to === null || /\.[cm]?jsx?$/.test(to);
 
 const isManifest = (file: string): boolean => path.basename(file) === "package.json";
+
+/** The name that the package is imported by: `@s/money` for `@types/s__money`, which has its types. */
+function importedAs(packageName: string): string {
+  const [, scope, name] = /^@types\/(?:(.+)__)?(.+)$/.exec(packageName) ?? [];
+  if (!name) return packageName;
+  return scope ? `@${scope}/${name}` : name;
+}
 
 /**
  * What a relative import names, before the extension; undefined for a package or a
