@@ -168,7 +168,7 @@ interface MethodBefore extends Pick<
 type MethodThen =
   | { readonly typeclass: TypeclassRef; readonly type: ts.Type; readonly instance: PlacedInstance }
   /** The function `show`, or `format.show`. */
-  | { readonly called: string }
+  | { readonly called: string; readonly isHidden?: boolean }
   | "own"
   | undefined;
 
@@ -203,7 +203,8 @@ function methodBefore(ctx: MacroContext, use: CalledMethod): MethodBefore {
     ? [...new Set([checker.getBaseTypeOfLiteralType(type), type])]
     : (use.types ?? [type]);
   const asked = [method, asBefore(receiver.type), argumentCount] as const;
-  const extension = extensionBefore(importsOf(ctx), use.at, isLaterInChain, ...asked);
+  const how = { isExtend, isLaterInChain };
+  const extension = extensionBefore(importsOf(ctx), use.at, how, ...asked);
   // For `this`, it found no constant, and what the class derives only after an extension.
   const isThis = type !== receiver.type;
   const isExtensionFirst = isThis && !!extension;
@@ -350,7 +351,7 @@ function methodThen(
       return [];
     });
   const isRefused = extension === "ambiguous";
-  const { name, instance } = isRefused ? {} : (extension ?? {});
+  const { name, instance, isHidden } = isRefused ? {} : (extension ?? {});
   const byExtension =
     instance &&
     ({
@@ -358,7 +359,7 @@ function methodThen(
       type: receiver.type,
       instance: placedConstant(ctx, instance.typeclass, instance, receiver.type),
     } as const);
-  const extended = byExtension ?? (name === undefined ? undefined : { called: name });
+  const extended = byExtension ?? (name === undefined ? undefined : { called: name, isHidden });
   if (isExtend) {
     // `extend(x)` asked first, and then it was as for `x`.
     const [first] = nearestFor(types.slice(0, 1));
@@ -402,6 +403,8 @@ interface CalledExtension {
   readonly name: string;
   /** Where it is the method of an instance. */
   readonly instance?: ImportedInstance;
+  /** Its name means a parameter or a local at the call, so the call can't be written with it. */
+  readonly isHidden?: boolean;
 }
 
 /** `label`, for a receiver of a type, with this many arguments. */
@@ -438,8 +441,15 @@ function extensionNow(
 function extensionBefore(
   env: ExtensionImportEnv,
   at: ts.Node,
-  /** The receiver is `it?.last`. Its `undefined` is one of the checker's own, which no instance was for. */
-  isLaterInChain: boolean,
+  {
+    isExtend,
+    isLaterInChain,
+  }: {
+    /** For `extend(x).label()` it was the import also where a parameter or a local has its name. */
+    readonly isExtend: boolean;
+    /** The receiver is `it?.last`. Its `undefined` is one of the checker's own, which no instance was for. */
+    readonly isLaterInChain: boolean;
+  },
   ...asked: AskedExtension
 ): CalledExtension | "ambiguous" | undefined {
   const before = { ...env, isBefore: true };
@@ -449,9 +459,11 @@ function extensionBefore(
   const others = importedExtensions(before, ...asked).filter((m) => !m.instance && !m.ext.offers);
   const { match, ambiguous } = chooseExtensionMatch(others);
   if (instance ? match : ambiguous) return "ambiguous";
-  if (!isInScope(env, at, asked[0], instance?.exportName ?? match?.ext.qualifier)) return undefined;
-  if (instance) return { name: `${instance.exportName}.${asked[0]}`, instance };
-  return match && { name: writtenName(match.ext) };
+  const qualifier = instance?.exportName ?? match?.ext.qualifier;
+  const isHidden = !isInScope(env, at, asked[0], qualifier);
+  if (isHidden && !isExtend) return undefined;
+  if (instance) return { name: `${instance.exportName}.${asked[0]}`, instance, isHidden };
+  return match && { name: writtenName(match.ext), isHidden };
 }
 
 /** Does `label`, or `format` of `format.label`, mean the import at `at`, and no parameter or local? */
@@ -590,12 +602,13 @@ function reportOtherMethod(
       reportCall("called the value's own", "call the value's own", call);
       return;
     }
-    const { called } = then;
+    const { called, isHidden } = then;
     // That both have the method is an error too, unless an entry stops the function.
     const isStopped = hasOwnMethod(checker, receiver.type, method);
     const isBoth = !!found && !asked.isExtend && !isStopped;
     if (isBoth || called === named?.called) return;
-    reportCall(`called the function ${called}`, "call the function", callText(asked, called));
+    const call = isHidden ? undefined : callText(asked, called);
+    reportCall(`called the function ${called}`, "call the function", call);
     return;
   }
   const { typeclass, type, instance: previous } = then;

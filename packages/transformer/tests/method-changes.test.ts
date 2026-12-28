@@ -157,3 +157,41 @@ export const is = x.mark();`,
   expect(diagnostics?.map((d) => d.message)).toEqual([message]);
   expect(mainOf(files).said).toEqual(message);
 });
+
+describe("an extension whose name is that of a parameter at the call", () => {
+  const main = (use: string, { member = "", instance = "" }): Files => ({
+    "ext.ts": `export const show = (x: object): string => (void x, "the function");`,
+    "main.ts": `import { extend } from "typesugar";
+import { show } from "./ext.js";
+/** @typeclass */ interface Show<A> { show(a: A): string }
+class C { v = 1; ${member} go(show: string) { return ${use}; } }
+${instance}
+const c = new C();
+export const is = c.go("");`,
+  });
+  const instance = `/** @impl */ const showC: Show<C> = { show: () => "showC" };`;
+  const member = `show: any = () => "own";`;
+
+  // There is no call to write with the name: it would call the parameter.
+  it.each([
+    ["extend(this).show()", { instance }, "showC", "uses showC"],
+    ["extend(this).show()", { instance, member }, "showC", "uses showC"],
+    ["extend(this).show()", { member }, "own", "calls the value's own"],
+    ["extend(c).show()", { member }, "own", "calls the value's own"],
+  ])("0.5 used it for %s, with %o", (use, has, runs, now) => {
+    const { is, says } = both(main(use, has));
+    expect(is).toBe(runs);
+    expect(says).toEqual([
+      expect.stringContaining(`This show() now ${now}. typesugar 0.5 called the function show`),
+    ]);
+    expect(says[0]).not.toContain("help");
+  });
+
+  it.each([
+    ["extend(this).show()", {}, "the function"],
+    ["extend(c).show()", {}, "the function"],
+    ["extend(c).show()", { instance }, "showC"],
+  ])("nothing where the same runs: %s, with %o", (use, has, runs) => {
+    expect(both(main(use, has))).toEqual({ is: runs, says: [] });
+  });
+});
