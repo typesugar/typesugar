@@ -200,7 +200,7 @@ export {
 } from "./implicit-params.js";
 export { moveAddedInstances, recordAddedInstances } from "./added-instances.js";
 export { refusedArgument } from "./deciding-messages.js";
-export { mayDeclareImplicits } from "./implicit-files.js";
+export { mayDeclareImplicits, mayTakeImplicits } from "./implicit-files.js";
 export {
   reportHiddenInstance,
   reportUndefinedInstances,
