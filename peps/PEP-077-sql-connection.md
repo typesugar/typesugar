@@ -1,6 +1,6 @@
 # PEP-077: sql Runs on the Driver's Own Client
 
-**Status:** Draft. One [question](#a-question-for-dean) is open
+**Status:** Accepted. Waves 1 to 4 are built
 **Date:** 2026-12-27
 **Author:** Claude (with Dean Povey)
 **Related:** [PEP-073](PEP-073-generic-instances.md) (generic instances), PEP-076 (finding instances), PEP-078 and PEP-079 (the same question for `validate`, `graph` and `collections`)
@@ -130,7 +130,7 @@ The starting point was `query`, `execute`, `begin`, `commit`, `rollback` and `sa
 - After an error, Postgres answers `COMMIT` with success and rolls back. So when a statement in the transaction has failed, a `SELECT 1` goes before the `COMMIT`: it is refused if the transaction is gone, and `transact` fails.
 - An instance that throws, at any point, gives the connection back.
 
-`begin` is there for `{ ...betterSqlite3, begin: "BEGIN IMMEDIATE" }`, which a hand-written adapter can do today.
+`begin` is there for `{ ...betterSqlite3(), begin: "BEGIN IMMEDIATE" }`, which a hand-written adapter can do today.
 
 ### A client and a pool
 
@@ -142,7 +142,7 @@ A transaction needs one connection from its first statement to its last, and `po
 | `Transactor.fromConnection(new pg.Client())` | Programs run one after the other on it                              |
 | `Transactor.fromConnection(new pg.Pool())`   | TS9001: no `Connection<Pool>`                                       |
 
-`mysql2` is the exception: its types make a `Pool` a kind of `Connection`, so passing the instance by hand compiles, and the instance refuses the pool when it runs.
+`mysql2`'s types make a `Pool` a kind of `Connection`. So its instance is for a connection without a `getConnection`, and also refuses a pool when it runs, for code whose types don't say that it is one.
 
 A waiting line per connection makes the second row true, also across several `Transactor`s on one client. **Its cost:** a program that waits for another program on the same connection waits forever, as with a pool of one: `ConnectionIO.async(() => xa.run(other))`. Today the inner program joins the outer one's transaction. The documentation says to use `flatMap`.
 
@@ -189,11 +189,13 @@ Two columns with the same name in one row still collide, as they do in `pg` and 
 
 | Entry             | Instances for                                              | Checked against                                                                                                                                                                                                                                                                                 |
 | ----------------- | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/pg`             | `Pool`, `Client`, `PoolClient`                             | PGlite behind a socket: the real driver and Postgres's own code. It runs one session at a time, so not two at once                                                                                                                                                                              |
+| `/pg`             | `Pool`, `ClientBase` (`Client` and `PoolClient`)           | PGlite behind a socket: the real driver and Postgres's own code. It runs one session at a time, so not two at once                                                                                                                                                                              |
 | `/pglite`         | `PGlite`                                                   | PGlite                                                                                                                                                                                                                                                                                          |
 | `/better-sqlite3` | `Database`                                                 | SQLite                                                                                                                                                                                                                                                                                          |
 | `/node-sqlite`    | `DatabaseSync` (Node 22.16 or later)                       | SQLite                                                                                                                                                                                                                                                                                          |
 | `/mysql2`         | `Pool`, `Connection`, `PoolConnection` of `mysql2/promise` | **Not MySQL.** 3.24.0 or later: the ones before send every number as a `DOUBLE`, which MySQL 8.0.22 and later refuse in `LIMIT ?`. The types, and `mysql2`'s own protocol against a stand-in that runs the SQL on SQLite: prepared statements, result shapes, connections given back and closed |
+
+The drivers' instances have a bound, which PEP-076's Wave 2 allows: `PGlite.create()` gives `PGlite & {…its extensions}`, and `pglite<C extends PGlite>(): Connection<C>` covers them all. So do the others for a class that extends the driver's, and `pgClient` for a union such as `Client | PoolClient`.
 
 One suite of tests runs on all of them: rows and counts, values, commit and rollback, nested transactions, an error from the database, and programs that run at once. A run against a MySQL server would need one in CI, which is a change to the workflow and is left out here.
 
@@ -237,15 +239,19 @@ const program = ConnectionIO.fromQueryable(adults.compile()) // today: (adults, 
 
 ## `Get`, `Put` and `Meta`
 
-`summon<Get<string>>()` is TS9001 today. The documented instances (`Get.string`, `Meta.date`) have no `@impl` tag, and the ten tagged ones are for an older copy of the typeclasses in `meta.ts`.
+Before Wave 4, `summon<Get<string>>()` was TS9001. The documented instances (`Get.string`, `Meta.date`) had no `@impl` tag, and the ten tagged ones were for an older copy of the typeclasses.
 
-**The tags go on the documented instances**, one per type: `string`, `number`, `bigint`, `boolean`, `Date`, `Buffer`. `Get.int`, `Get.uuid`, `Get.dateOnly` and `Get.json` stay without one, because each is a second instance for a type. This waits for #332: `main` also counts an untagged constant, and calls `number` ambiguous.
+**The tags are on the documented instances**, one per type: `string`, `number`, `bigint`, `boolean`, `Date`, `Buffer`. `int`, `dateOnly` and `uuid` have none, because each is a second instance for its type, and nor has `json`, which is for `unknown`. `Get.array`, `Put.array` and `Meta.array` have it too, so an array's instance is made from its element's.
 
-**`@derive(Read)` then takes a field of any type that has a `Get`.** Today a `Money` field is an error, "unsupported type", whatever instances are in scope.
+**They count as imported by name in a file that imports `Get`**, because they are members of its namespace. So one of the user's own, brought in by an import without names, loses to `Get.string` without a message. PEP-073 puts the declaring package's instances last; a typeclass's own namespace should be among those. That is for the engine, and the guide names the limit until then.
 
-### A question for Dean
+**A `Meta` is a `Get` and a `Put` for TypeScript too**, and a `Codec` a `Read` and a `Write`. The types only differed in `_tag`, which nothing read, so the six typeclasses no longer have it. PEP-073's Wave 5 lets an instance count for each typeclass that its own extends, so that one `Meta<Money>` serves both.
 
-**Shall we delete the second typeclass API and the `Simple*` API?** That is 26 exports:
+**In Wave 5, `@derive(Read)` takes a field of any type that has a `Get`.** Today a `Money` field is an error, "unsupported type", whatever instances are in scope. **What it writes is then found, too**: `ReadUser` has no `@impl` tag, and `summon<Read<User>>()` is TS9001, also in the file with the `@derive`.
+
+### The second API goes
+
+**The second typeclass API and the `Simple*` API are deleted, in one release and without a deprecation** (Dean, 2026-12-27). That is 26 exports:
 
 | Exports                                                                                                                              | Write instead                                         |
 | ------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------- |
@@ -255,18 +261,19 @@ const program = ConnectionIO.fromQueryable(adults.compile()) // today: (adults, 
 | Types `LegacyGet`, `LegacyPut`, `LegacyMeta`, `LegacyRead`, `LegacyWrite`, `LegacySqlRow`, `LegacySqlTypeName`                       | The same names without `Legacy`                       |
 | `SimpleConnectionIO`, `SimpleTransactor`, type `SimpleDbConnection`                                                                  | `ConnectionIO`, `Transactor`, a `Connection` instance |
 
-**Recommendation: yes, in the same release, without a deprecation first.** No guide or README names any of them; two of sql's own examples do, and would move to the documented names with it. The two copies have already drifted: `Meta.boolean` reads MySQL's `BIT(1)` and the string `"0"`, and `booleanMeta` doesn't. `SimpleTransactor` has no transactions. The other answer is to deprecate them now and delete them in 0.7.0, which keeps the older instances findable for one more release.
+No guide or README named any of them. The two copies had already drifted: `Meta.boolean` reads MySQL's `BIT(1)` and the string `"0"`, and `booleanMeta` didn't. `SimpleTransactor` had no transactions. Deprecating them until 0.7.0 would have kept the older instances findable for one more release.
 
 ## Plan
 
-| Wave | What                                                                                                                                                                                | Size | Waits for                |
-| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- | ------------------------ |
-| 1    | The two typeclasses, the five driver entries, one program at a time on a connection, `DbConnection` deprecated. The instance is passed by hand: `Transactor.fromPool(pool, pgPool)` | M    | Nothing                  |
-| 2    | `Queryable.toSql`, with entries for Kysely and Drizzle                                                                                                                              | S    | Wave 1                   |
-| 3    | Instances are found by themselves: `Transactor.fromPool(pool)`, `ConnectionIO.fromQueryable(query)`                                                                                 | S    | PEP-076; #332 for Kysely |
-| 4    | Tags on `Get`, `Put` and `Meta`; `@derive` takes fields with an instance; the old API goes                                                                                          | M    | #332; the answer above   |
+| Wave | What                                                                                                                                                                                  | Size | Waits for                                                      |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- | -------------------------------------------------------------- |
+| 1    | The two typeclasses, the five driver entries, one program at a time on a connection, `DbConnection` deprecated. The instance is passed by hand: `Transactor.fromPool(pool, pgPool())` | M    | Nothing                                                        |
+| 2    | `Queryable.toSql`, with entries for Kysely and Drizzle                                                                                                                                | S    | Wave 1                                                         |
+| 3    | Instances are found by themselves: `Transactor.fromPool(pool)`, `ConnectionIO.fromQueryable(query)`                                                                                   | S    | PEP-076, Wave 1; #332 for Kysely; Wave 2 for `PGlite.create()` |
+| 4    | Tags on `Get`, `Put` and `Meta`; a `Meta` is a `Get` and a `Put`; the second API goes                                                                                                 | S    | #332                                                           |
+| 5    | `@derive` takes a field of any type with an instance, and what it writes is found                                                                                                     | M    | PEP-076, Waves 2 and 3                                         |
 
-**Wave 3 needs the engine to see `= implicit()` in a published function.** A `.d.ts` keeps only `instance?: Connection<C>`, so today the call compiles and the parameter is missing when it runs. PEP-076 owns that: it plans a tag on the parameter, `/** @implicit */ instance?: Connection<C>`, which a package built without the transformer, as sql is, writes in its source. After Wave 3, an instance can still be passed by hand, which is how a project without the transformer uses sql.
+**Wave 3 needs the engine to see which parameters of a published function calls fill in.** A `.d.ts` keeps only `instance?: Connection<C>`, so the call would compile and the parameter be missing when it runs. PEP-076's Wave 1 adds a type that says it, `instance?: Implicit<Connection<C>>`, which a package built without the transformer, as sql is, writes in its source. After Wave 3, an instance can still be passed by hand, which is how a project without the transformer uses sql.
 
 Each wave updates the guide, the README and the examples, and has a changeset.
 

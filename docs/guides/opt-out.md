@@ -69,7 +69,7 @@ You can also use `@ts-no-typesugar-all` to skip all typesugar transformations on
 Like every line marker, it applies only to the line it is written on, not to the next line:
 
 ```typescript
-const x = (42).clamp(0, 100); // @ts-no-typesugar-all — no transformation at all
+const x = comptime(() => 1 + 1); // @ts-no-typesugar-all — no transformation at all
 ```
 
 ## Feature-Specific Opt-Out
@@ -83,7 +83,7 @@ import { comptime } from "typesugar";
 import { clamp } from "@typesugar/std";
 
 // Extension methods won't be rewritten
-(42).clamp(0, 100); // Will error at runtime — clamp is not a native method
+(42).clamp(0, 100); // Not rewritten: TypeScript's error TS2339
 
 // But macros still work
 const x = comptime(() => 1 + 1); // → 2
@@ -101,6 +101,10 @@ Available features:
 
 \* `extensions` also turns off operator rewriting, which it gated before `operators` was its own
 feature; existing opt-outs keep working. Use `operators` to turn off only that.
+
+Under `derive` or `macros`, a type with `@derive` stays only a type, in other files too: `Point.Eq` is an
+error there, and the operators and the derives of other files find no instance. `summon` in another file
+derives an instance at the call, with a [TS9009](/errors/TS9009) warning.
 
 Under `typeclasses`, an `@impl` value is still an ordinary object: other files can import it, and
 operator and method sugar (governed by `operators` and `extensions`) can still use it.

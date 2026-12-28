@@ -19,34 +19,36 @@
 
 import * as ts from "typescript";
 import * as path from "path";
-import {
-  createCodePrinter,
-  config,
-  filterDiagnostics,
-  getDiagnosticSuppressionRules,
-  withoutUsedDirectives,
-  withKeptForms,
-  isProjectSource,
-} from "@typesugar/core";
+import { createCodePrinter, config, withKeptForms, isProjectSource } from "@typesugar/core";
 import { implTagOf, registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
 import { TS9013, type RawSourceMap } from "@typesugar/core";
 import { generateASTSourceMap, macroTransformerFactory } from "./pipeline.js";
 import { hasHKTPatterns, isHKTSource, rewriteHKTTypeReferences } from "./hkt-rewriter.js";
 import { annotateInlinedCallTypes } from "./declaration-annotations.js";
+import { filesWithDerivedValues } from "./derived-files.js";
 import { withImplicitTypes } from "./implicit-types.js";
+import type { ReferencedImports } from "./keep-imports.js";
 import { labelExpressionHints } from "./label-expression-gate.js";
 import { commonDirectory } from "./macro-loader.js";
 import { keepParsedFiles, rewriteProgramTexts } from "./program-texts.js";
 import { createProjectHost, inProject } from "./project-typescript.js";
+import { captureMacroReferencedImports, withoutUsedByMacros } from "./unused-import-diagnostics.js";
 import { bareWriteTargets } from "./write-targets.js";
 import { parseTsConfig, tsConfigErrorText } from "./tsconfig-utils.js";
 import { onlyDeclarations, type ProgramOf7, projectProgramMaker } from "./project-checker/index.js";
-import { filterByRules } from "./strict-check.js";
+import {
+  checkAsWritten,
+  errorsOfDiscardedCode,
+  filterByRules,
+  mapDeclarationErrors,
+} from "./strict-check.js";
 import { WrittenTexts } from "./written-texts.js";
 import {
   checkExpandedProgram,
-  ensureTypeRewriteProviders,
+  type DerivedCode,
+  derivedCodeIn,
   type ExpandedCheckFile,
+  type HiddenDiagnostic,
   type OriginSpan,
 } from "@typesugar/transformer-core";
 
@@ -152,6 +154,7 @@ export function captureExpandedSource(
         : null;
       return (made = { map, origins });
     };
+    let derived: { code: DerivedCode | undefined } | undefined;
     let erased: ExpandedCheckFile["erased"];
     if (options.javaScript) {
       const [bare] = ts.transform(annotated, [bareWriteTargets()]).transformed;
@@ -165,6 +168,8 @@ export function captureExpandedSource(
       erased,
       map: () => make().map,
       origins: () => make().origins,
+      derived: () =>
+        original && (derived ??= { code: derivedCodeIn(printed, original, printer) }).code,
       erasedReads: kept?.erasedReads,
     });
     return sourceFile;
@@ -458,7 +463,7 @@ function emitProjectDeclarations(
       key,
       written: (k) => texts.of(k),
       macroDiagnostics,
-      filterDiscarded: (ds) => filterByRules(ds, program),
+      filterDiscarded: (ds) => errorsOfDiscardedCode(ds, program),
       makeProgram: (request) => (program7 = makeProgram(request)),
     });
     const diagnostics = [...ofLabels(), ...checked.diagnostics];
@@ -478,21 +483,34 @@ function emitProjectDeclarations(
     // it also decides how a package's import of itself resolves.
     sourceDiagnostics = sourceDiagnostics.filter((d) => d.code !== 6059);
   }
-  if (getDiagnosticSuppressionRules().length > 0) {
-    // Filtered before the expansion below: register the @opaque types first.
-    ensureTypeRewriteProviders();
-    sourceDiagnostics = filterDiagnostics(
-      sourceDiagnostics,
-      program.getTypeChecker(),
-      (fn) => program.getSourceFile(fn),
-      { program }
-    );
-  }
+  const suppressed: HiddenDiagnostic[] = [];
+  sourceDiagnostics = filterByRules(sourceDiagnostics, program, (diagnostic, rule) =>
+    suppressed.push({ diagnostic, rule })
+  );
 
-  const expanded = expandProgramSources(program, transformerFactory, { declarations: true });
+  const derivedFiles = filesWithDerivedValues(program);
+  const macroReferenced = new Map<string, ReferencedImports>();
+  const tidy = (ds: readonly ts.Diagnostic[]): readonly ts.Diagnostic[] =>
+    withoutUsedByMacros(ds, macroReferenced);
+  const after = [captureMacroReferencedImports(program, macroReferenced)];
+  const expanded = expandProgramSources(program, transformerFactory, { after, declarations: true });
+  const { written, fromExpansion } = checkAsWritten({
+    program,
+    host,
+    rootNames: parsed.fileNames,
+    expanded,
+    derivedFiles,
+    reported: tidy(sourceDiagnostics),
+    suppressed,
+    tidy,
+    macroDiagnostics,
+    texts,
+  });
   const diagnostics = [
     ...ofLabels(),
-    ...texts.diagnostics([...withoutUsedDirectives(sourceDiagnostics), ...macroDiagnostics]),
+    ...written,
+    ...texts.diagnostics(macroDiagnostics),
+    ...fromExpansion,
   ];
   const result = resultOf(diagnostics);
   if (result.errorCount > 0) return result;
@@ -504,11 +522,8 @@ function emitProjectDeclarations(
     writeFile: (fileName, text, bom, _onError, sources) =>
       write(fileName, text, bom, sources?.length === 1 ? sources[0].fileName : undefined),
   });
-  for (const d of emitted.diagnostics) {
-    // In a file that the macros changed, it is in the text of the expansion.
-    const isExpanded = d.file && expanded.has(key(d.file.fileName));
-    diagnostics.push(...(isExpanded ? [d] : texts.diagnostics([d])));
-  }
+  const toWritten = (ds: readonly ts.Diagnostic[]) => texts.diagnostics(ds);
+  diagnostics.push(...mapDeclarationErrors(emitted.diagnostics, { program, expanded }, toWritten));
   return resultOf(diagnostics);
 }
 

@@ -26,6 +26,7 @@ import {
   deriveMacroAt,
   isJSDocTagAtLineStart,
   jsDocTagPosition,
+  textBesideTag,
   deriveNamesOf,
   isSyntheticNode,
   declaringFiles,
@@ -36,6 +37,7 @@ import {
   notedFor,
 } from "@typesugar/core";
 import { hasGenericDerivation } from "./auto-derive.js";
+import { isDeriveExpanded, isDeriveOff } from "./derive-opt-out.js";
 import { readGenericInstance, type GenericInstance } from "./generic-instance.js";
 import {
   unresolvedTagMessage,
@@ -49,6 +51,7 @@ import {
 import { supposed } from "./supposed.js";
 import { isNamedInTag } from "./tag-agreement.js";
 import { typeclassArguments, typeParameterUses } from "./type-arguments.js";
+import { isTypeDeclaration, needsArguments, type TypeDeclaration } from "./type-declarations.js";
 import { isTypeclassDeclared } from "./typeclass-index.js";
 
 /** A variable that a file declares outside any block, by numbers: for another program's tree of the file. */
@@ -92,6 +95,15 @@ interface Candidate extends Reading<readonly ScannedInstance[]> {
   readonly resolvedPath: string;
 }
 
+/** What `@derive` makes for `decl` is known without its types. */
+const companionCandidate = (decl: ts.Node, companion: ScannedInstance): Candidate => ({
+  decl,
+  exportName: companion.exportName,
+  resolvedPath: companion.sourceModule,
+  typeclass: instanceTypeclassRef(companion),
+  read: () => [companion],
+});
+
 /** A typeclass applied to its types, as written. */
 interface Applied {
   readonly node: ts.TypeNode;
@@ -104,7 +116,8 @@ interface Applied {
  */
 function mayGiveInstances(symbol: ts.Symbol): boolean {
   const { Variable, ValueModule, Type, Namespace } = ts.SymbolFlags;
-  if (symbol.flags & (Variable | ValueModule) || mayMakeInstances(symbol)) return true;
+  if (symbol.flags & ValueModule || mayMakeInstances(symbol)) return true;
+  if (symbol.flags & Variable && mayBeInstance(symbol)) return true;
   return (symbol.flags & (Type | Namespace)) !== 0 && declaringFiles(symbol).some(mayDerive);
 }
 
@@ -113,20 +126,37 @@ export const mayMakeInstances = (symbol: ts.Symbol): boolean =>
   (symbol.flags & ts.SymbolFlags.Function) !== 0 &&
   declaringFiles(symbol).some((file) => mayHaveTag(file, "@impl"));
 
-/** What {@link mayDerive} found in a file. A changed file is another SourceFile. */
-const filesThatMayDerive = new WeakMap<ts.SourceFile, boolean>();
+/** Keeps what `read` finds in a file, asked for each of its exports. A changed file is another SourceFile. */
+function oncePerFile<T>(read: (file: ts.SourceFile) => T): (file: ts.SourceFile) => T {
+  const known = new WeakMap<ts.SourceFile, T>();
+  return (file) => getOrCreateWeak(known, file, () => read(file));
+}
 
-/** Can a declaration of `file` have a `@derive`? Asked for each type of a file, so found once. */
-const mayDerive = (file: ts.SourceFile): boolean =>
-  !file.isDeclarationFile ||
-  getOrCreateWeak(
-    filesThatMayDerive,
-    file,
-    () =>
-      mayHaveTag(file, "@derive") ||
-      mayHaveTag(file, "@deriving") ||
-      /(?:^|\*\/|\bexport)[ \t]*@/m.test(file.text) // A decorator, in one written by hand.
+/** Can a declaration of the file have a `@derive`? */
+const mayDerive = oncePerFile(
+  (file) =>
+    !file.isDeclarationFile ||
+    mayHaveTag(file, "@derive") ||
+    mayHaveTag(file, "@deriving") ||
+    /(?:^|\*\/|\bexport)[ \t]*@/m.test(file.text) // A decorator, in one written by hand.
+);
+
+/** Can the constant `symbol` be an instance: one with a tag, or of a type such as `Eq<Item>`? */
+const mayBeInstance = (symbol: ts.Symbol): boolean =>
+  declaringFiles(symbol).some(
+    (file) =>
+      !file.isDeclarationFile ||
+      mayHaveTag(file, "@impl") ||
+      namesOfAppliedTypes(file).has(symbol.name)
   );
+
+/** Each `eqItem` that the text has as `eqItem: Eq<`, the declarations {@link annotationOf} takes without a tag. */
+const namesOfAppliedTypes = oncePerFile(({ text }): ReadonlySet<string> => {
+  const gap = String.raw`(?://.*[\r\n\u2028\u2029]|\s|/\*(?:[^*]|\*(?!/))*\*/)*`;
+  // The name is looked up from the `:`: a search that starts with a name costs more than a parse.
+  const applied = `:(?<=([\\p{ID_Continue}$]+)${gap}:)${gap}[A-Z][a-zA-Z0-9]*${gap}<`;
+  return new Set(Array.from(text.matchAll(new RegExp(applied, "gu")), ([, name]) => name));
+});
 
 /** For the symbol of a variable and nothing else. */
 function placeOfVariable({ declarations = [] }: ts.Symbol): VariablePlace | undefined {
@@ -214,6 +244,8 @@ export interface ScannedInstance {
   detectedVia: "impl-tag" | "type-annotation" | "derived" | "derived-call";
   /** Do-notation emission metadata from a `@do-methods` JSDoc tag, if present */
   doMeta?: DoNotationMeta;
+  /** The module that a `@do-instance-module` tag says to import the instance from. */
+  homeModule?: string;
   /**
    * The declaration this instance comes from, after following re-exports:
    * the variable declaration of a value, or the type's declaration for a
@@ -251,11 +283,6 @@ function withOldReading(now: ScannedInstance, forType: ts.Type | undefined): Sca
   return now.forType === forType ? now : { ...now, before: { ...now, forType } };
 }
 
-/** Does the type that `decl` declares need arguments? With a default for each parameter, its name is a type. */
-export function needsArguments(decl: ts.Declaration): boolean {
-  return isTypeDeclaration(decl) && !!decl.typeParameters?.some((p) => !p.default);
-}
-
 /** Is `type` a generic type without its arguments, which a tag's `Functor<Option>` names? */
 export function isTypeConstructor(checker: ts.TypeChecker, type: ts.Type): boolean {
   const symbol = type.aliasSymbol ?? type.symbol;
@@ -289,17 +316,34 @@ export function implTagOf(target: ts.Node): ts.JSDocTag | undefined {
     .find((t) => t.tagName.text === "impl" && isJSDocTagAtLineStart(t));
 }
 
-/** An `@impl` after other text on its line, which makes it no tag: `/** The links. @impl *\/`. */
+/**
+ * An `@impl` after other text on its line, which makes it no tag: `/** The links. @impl *\/`. With
+ * more beside it than the type of the instance, it is a mention: "so it has no @impl tag".
+ */
 export function misplacedImplOf(target: ts.Node): ts.JSDocTag | undefined {
   return ts
     .getJSDocTags(taggedNode(target))
-    .find((t) => t.tagName.text === "impl" && jsDocTagPosition(t) === "mid-line");
+    .find(
+      (t) =>
+        t.tagName.text === "impl" &&
+        jsDocTagPosition(t) === "mid-line" &&
+        isTextOfImpl(textBesideTag(t))
+    );
 }
+
+/** Nothing or a type, such as `Ord<number>`. A description (`- by size`) or another tag can follow. */
+function isTextOfImpl(text: string): boolean {
+  const type = withoutBrackets(text.replace(/(?:^|\s)(?:-\s|@).*$/, ""));
+  const named = parseTypeInstantiation(type);
+  return type === "" || (!!named && !/\s/.test(named.base) && named.rest === "");
+}
+
+/** `Ord<number>` for `("Ord<number>")`. */
+const withoutBrackets = (text: string): string => text.replace(/^["'()\s]+|["'()\s]+$/g, "");
 
 /** What the `@impl` tag of a declaration says: `Ord<number>`, also in `@impl("Ord<number>")`. */
 export function implTextOf(target: ts.Node): string {
-  const text = ts.getTextOfJSDocComment(implTagOf(target)?.comment) ?? "";
-  return text.replace(/^["'()\s]+|["'()\s]+$/g, "");
+  return withoutBrackets(ts.getTextOfJSDocComment(implTagOf(target)?.comment) ?? "");
 }
 
 /** The typeclass and the types that the `@impl` tag of a declaration names, as written: `Ord`, `number`. */
@@ -421,6 +465,15 @@ export function parseDoMethodsTag(node: ts.Node): DoNotationMeta | undefined {
     return meta;
   }
   return undefined;
+}
+
+/**
+ * The specifier in a `@do-instance-module @typesugar/fp` tag, read from the file's text:
+ * TypeScript takes the `@` of a scoped package for the start of another tag.
+ */
+export function parseDoInstanceModuleTag(node: ts.Node): string | undefined {
+  const tag = ts.getJSDocTags(node).find((t) => t.tagName.text === "do-instance-module");
+  return (tag && textBesideTag(tag).split(/\s/)[0]) || undefined;
 }
 
 /**
@@ -841,17 +894,11 @@ export class InstanceScanner {
         typeChecker,
         target,
         decl,
-        () => exportedCompanionOwner(typeChecker, symbol, decl, exportName),
+        () => (isExportedAsType(typeChecker, symbol) ? undefined : exportName),
         resolvedPath,
         this.scanProgram,
         this.checkerFailed
-      ).map((companion) => ({
-        decl,
-        exportName: companion.exportName,
-        resolvedPath,
-        typeclass: instanceTypeclassRef(companion),
-        read: () => [companion],
-      }));
+      ).map((companion) => companionCandidate(decl, companion));
     });
   }
 
@@ -859,9 +906,10 @@ export class InstanceScanner {
    * Instances declared as members of an exported namespace, reachable as
    * `Ns.member`: chiefly the companions `@derive` generates (`namespace Point
    * { export const Eq = ... }`), which carry an `@impl Eq<Point>` tag so that
-   * a library's `.d.ts` says what they are. Only members a consumer can
+   * a library's `.d.ts` says what they are, and those of the types and the
+   * namespaces in it (`Shop.Item.Eq`). Only members a consumer can
    * reach: exported ones, or every member of an ambient (`declare`)
-   * namespace, as in a `.d.ts`.
+   * namespace, as in a `.d.ts`, unless an `export {}` in it says otherwise.
    */
   private scanNamespaceMembers(
     typeChecker: ts.TypeChecker,
@@ -869,27 +917,46 @@ export class InstanceScanner {
     exportName: string,
     resolvedPath: string
   ): Candidate[] {
-    const body = decl.body;
+    const { body } = decl;
+    // `namespace Shop.Back { … }`
+    if (body && ts.isModuleDeclaration(body)) {
+      const name = `${exportName}.${body.name.text}`;
+      return this.scanNamespaceMembers(typeChecker, body, name, resolvedPath);
+    }
     if (!body || !ts.isModuleBlock(body)) return [];
     const ambient =
-      decl.getSourceFile().isDeclarationFile ||
-      (ts.getCombinedModifierFlags(decl) & ts.ModifierFlags.Ambient) !== 0;
-    const results: Candidate[] = [];
-    const add = (member: ts.Node, { text }: ts.Identifier): void => {
-      const found = this.candidateOf(typeChecker, member, `${exportName}.${text}`, resolvedPath);
-      if (found) results.push(found);
+      (decl.getSourceFile().isDeclarationFile ||
+        (ts.getCombinedModifierFlags(decl) & ts.ModifierFlags.Ambient) !== 0) &&
+      !body.statements.some((s) => ts.isExportDeclaration(s) || ts.isExportAssignment(s));
+    const membersOf = (
+      member: ts.Node,
+      { text }: ts.Identifier | ts.StringLiteral
+    ): Candidate[] => {
+      const name = `${exportName}.${text}`;
+      if (ts.isModuleDeclaration(member)) {
+        return this.scanNamespaceMembers(typeChecker, member, name, resolvedPath);
+      }
+      if (!isTypeDeclaration(member)) {
+        const found = this.candidateOf(typeChecker, member, name, resolvedPath);
+        return found ? [found] : [];
+      }
+      const companions = this.deriveCompanionsOf(typeChecker, member, name, resolvedPath);
+      return companions.map((companion) => companionCandidate(member, companion));
     };
+    const results: Candidate[] = [];
     for (const stmt of body.statements) {
-      if (!ts.isVariableStatement(stmt) && !ts.isFunctionDeclaration(stmt)) continue;
+      const isNamed =
+        isTypeDeclaration(stmt) || ts.isFunctionDeclaration(stmt) || ts.isModuleDeclaration(stmt);
+      if (!isNamed && !ts.isVariableStatement(stmt)) continue;
       const exported =
         ambient || (stmt.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) ?? false);
       if (!exported) continue;
-      if (ts.isFunctionDeclaration(stmt)) {
-        if (stmt.name) add(stmt, stmt.name);
+      if (isNamed) {
+        if (stmt.name) results.push(...membersOf(stmt, stmt.name));
         continue;
       }
       for (const member of stmt.declarationList.declarations) {
-        if (ts.isIdentifier(member.name)) add(member, member.name);
+        if (ts.isIdentifier(member.name)) results.push(...membersOf(member, member.name));
       }
     }
     return results;
@@ -916,8 +983,10 @@ export class InstanceScanner {
     const read = (): readonly ScannedInstance[] => {
       if (found) return found;
       const inst = reading.read();
-      const doMeta = inst && parseDoMethodsTag(taggedNode(decl));
-      return (found = inst ? [doMeta ? { ...inst, doMeta } : inst] : []);
+      if (!inst) return (found = []);
+      const doMeta = parseDoMethodsTag(taggedNode(decl));
+      const homeModule = parseDoInstanceModuleTag(taggedNode(decl));
+      return (found = [doMeta || homeModule ? { ...inst, doMeta, homeModule } : inst]);
     };
     return { decl, exportName, resolvedPath, typeclass: reading.typeclass, read };
   }
@@ -1162,20 +1231,21 @@ export class InstanceScanner {
   }
 
   /**
-   * The `@derive` companions of this file's own top-level type declarations
-   * (`/** @derive(Eq) *\/ interface P` → `P.Eq`), exported or not, read from
-   * the annotations as {@link scanModule} reads another file's
-   * ({@link deriveCompanionInstances}).
+   * The `@derive` companions of the types that this file declares
+   * (`/** @derive(Eq) *\/ interface P` → `P.Eq`), exported or not, in its
+   * functions and namespaces too, read from the annotations as {@link
+   * scanModule} reads another file's ({@link deriveCompanionInstances}).
    *
    * Registry shape (CLAUDE.md "Resolving things a macro just generated"):
    * this reads the pass-start source, which is enough here because the
    * `@derive` annotation is there before the pass starts and the companion's
    * name and type follow from it; a use ABOVE the declaration is visited
    * before the derive expands, so the live `getSynthesized` table can't
-   * have it yet. Whether the companion is assigned when the use runs is the
-   * caller's question (see `resolveInstance`'s `useSite`).
+   * have it yet. Whether the companion is assigned when the use runs, and
+   * whether the use can name it, is the caller's question (see
+   * `resolveInstance`'s `useSite`).
    */
-  scanLocalDeriveCompanions(
+  scanDeriveCompanions(
     typeChecker: ts.TypeChecker,
     sourceFile: ts.SourceFile,
     program?: ts.Program,
@@ -1187,50 +1257,27 @@ export class InstanceScanner {
     onCheckerFailure?: ScannerCheckerFailure
   ): ScannedInstance[] {
     return this.withFailureSink(typeChecker, onCheckerFailure, program, () =>
-      this.scanLocalDeriveCompanionsImpl(typeChecker, sourceFile, program)
-    );
-  }
-
-  /** {@link scanLocalDeriveCompanions}, with those of the types that its functions and namespaces declare. */
-  scanAllDeriveCompanions(
-    typeChecker: ts.TypeChecker,
-    sourceFile: ts.SourceFile,
-    program: ts.Program,
-    onCheckerFailure?: ScannerCheckerFailure
-  ): ScannedInstance[] {
-    return this.withFailureSink(typeChecker, onCheckerFailure, program, () =>
-      this.once(program, `${sourceFile.fileName}::all-derive`, () => {
-        const results = [...this.scanLocalDeriveCompanionsImpl(typeChecker, sourceFile, program)];
+      this.once(program, `${sourceFile.fileName}::derive`, () => {
+        const results: ScannedInstance[] = [];
         const visit = (node: ts.Node): void => {
-          if (isTypeDeclaration(node) && !ts.isSourceFile(node.parent)) {
-            results.push(...this.deriveCompanionsOf(typeChecker, node));
-          }
+          if (isTypeDeclaration(node)) results.push(...this.deriveCompanionsOf(typeChecker, node));
           ts.forEachChild(node, visit);
         };
-        if (sourceFile.text.includes("@derive")) visit(sourceFile);
+        // Every form of the tag and the decorator has it, one with another name in its import.
+        if (sourceFile.text.includes("deriv")) visit(sourceFile);
         return results;
       })
     );
   }
 
-  private scanLocalDeriveCompanionsImpl(
-    typeChecker: ts.TypeChecker,
-    sourceFile: ts.SourceFile,
-    program?: ts.Program
-  ): ScannedInstance[] {
-    return this.once(program, `${sourceFile.fileName}::local-derive`, () =>
-      sourceFile.statements
-        .filter(isTypeDeclaration)
-        .flatMap((stmt) => this.deriveCompanionsOf(typeChecker, stmt))
-    );
-  }
-
   private deriveCompanionsOf(
     typeChecker: ts.TypeChecker,
-    decl: TypeDeclaration
+    decl: TypeDeclaration,
+    exportName = decl.name?.text,
+    resolvedPath = decl.getSourceFile().fileName
   ): ScannedInstance[] {
     const { name } = decl;
-    if (!name) return [];
+    if (!name || !exportName) return [];
     let symbol: ts.Symbol | undefined;
     try {
       symbol = typeChecker.getSymbolAtLocation(name);
@@ -1238,13 +1285,12 @@ export class InstanceScanner {
       this.checkerFailed(name, error, `'${name.text}'s @derive companions`);
     }
     if (!symbol) return [];
-    const { fileName } = decl.getSourceFile();
     return deriveCompanionInstances(
       typeChecker,
       symbol,
       decl,
-      () => name.text,
-      fileName,
+      () => exportName,
+      resolvedPath,
       this.scanProgram,
       this.checkerFailed
     );
@@ -1446,22 +1492,11 @@ function derivedTypeOf(decl: ts.VariableDeclaration): ts.TypeNode | undefined {
     : undefined;
 }
 
-type TypeDeclaration = ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration;
-
-/** Is it a declaration that `@derive` can stand on? */
-export function isTypeDeclaration(node: ts.Node): node is TypeDeclaration {
-  return (
-    ts.isInterfaceDeclaration(node) ||
-    ts.isClassDeclaration(node) ||
-    ts.isTypeAliasDeclaration(node)
-  );
-}
-
 /**
- * Is what a module exports as `exported` a type only, so that JavaScript has no such export?
- * `export type { Money }` is, and a name that leads there: `export { Money } from "./money.js"`.
- * In a declaration file `export { type Money }` says what declaration emit saw, before there
- * was a companion.
+ * Is what a module exports as `exported` a type only, so that JavaScript has no such export, nor
+ * the companions, a namespace beside the type? `export type { Money }` is, and a name that leads
+ * there: `export { Money } from "./money.js"`. In a declaration file `export { type Money }` says
+ * what declaration emit saw, before there was a companion.
  */
 export function isExportedAsType(checker: ts.TypeChecker, exported: ts.Symbol): boolean {
   const isOnlyType = (d: ts.Declaration): boolean =>
@@ -1474,24 +1509,6 @@ export function isExportedAsType(checker: ts.TypeChecker, exported: ts.Symbol): 
     symbol = checker.getImmediateAliasedSymbol(symbol);
   }
   return false;
-}
-
-/**
- * The name by which a module exports the companions of the type `decl`, which it exports as
- * `exportName` through `exported`. Undefined if it exports the type and no value: the companion
- * is a namespace beside the type, which {@link isExportedAsType} leaves out, and `export default
- * interface Money` too: its own module exports that one as `Money`.
- */
-export function exportedCompanionOwner(
-  checker: ts.TypeChecker,
-  exported: ts.Symbol,
-  decl: ts.Declaration,
-  exportName: string
-): string | undefined {
-  if (isExportedAsType(checker, exported)) return undefined;
-  const isDefault = ts.getCombinedModifierFlags(decl) & ts.ModifierFlags.Default;
-  if (!ts.isInterfaceDeclaration(decl) || !isDefault) return exportName;
-  return exported.flags & ts.SymbolFlags.Alias ? undefined : decl.name.text;
 }
 
 /**
@@ -1533,6 +1550,8 @@ function deriveCompanionInstances(
   const exportName = names.length > 0 ? nameOfType() : undefined;
   if (exportName === undefined) return [];
   const inDeclarationFile = decl.getSourceFile().isDeclarationFile;
+  // The derive makes nothing there.
+  if (!inDeclarationFile && !isDeriveExpanded(decl)) return [];
   let forType: ts.Type | undefined;
   try {
     forType = typeChecker.getDeclaredTypeOfSymbol(typeSymbol);
@@ -1586,6 +1605,7 @@ function deriveCompanionInstances(
  * followed), with the name as written, which is the derived companion's
  * member (`Point.Eq`). A name that means no typeclass there derives nothing
  * and is left out; so is one the checker fails on, after `onFailure` is told.
+ * Where derives are switched off ({@link isDeriveOff}), none are derived.
  *
  * In a declaration file the name usually means nothing: declaration emit
  * drops an import that only a JSDoc tag used. There the companion member
@@ -1599,8 +1619,10 @@ export function derivedTypeclassesOf(
   onFailure: (name: string, error: unknown) => void
 ): Array<{ name: string; typeclass: TypeclassRef }> {
   const out: Array<{ name: string; typeclass: TypeclassRef }> = [];
+  const names = deriveNamesOf(checker, decl);
   const inDeclarationFile = decl.getSourceFile().isDeclarationFile;
-  for (const name of deriveNamesOf(checker, decl)) {
+  if (names.length === 0 || (!inDeclarationFile && isDeriveOff(decl))) return out;
+  for (const name of names) {
     try {
       const typeclass =
         resolveTypeclassNameAt(checker, name, decl, program) ??

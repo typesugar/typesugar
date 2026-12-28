@@ -177,15 +177,37 @@ size(new Links([]));`,
     expect(error).toContain('import { linksGraph } from "graph/all"');
   });
 
-  it("here, with an @impl that ends a sentence", () => {
+  it.each([
+    ["ends a sentence", "The nodes of a Links. @impl", true],
+    ["names its instance", "The nodes. @impl GraphLike<Links, number, Link>", true],
+    ["names it in brackets", 'The nodes. @impl("GraphLike<Links, number, Link>")', true],
+    [
+      "names it with its module",
+      'The nodes. @impl import("./graph.js").GraphLike<Links, number, Link>',
+      true,
+    ],
+    ["has a description", "The nodes. @impl GraphLike<Links, number, Link> - by from", true],
+    ["is before another tag", "The nodes. @impl @internal", true],
+    ["is what the comment is about", "Passed by hand, so it has no @impl tag.", false],
+    ["ends what the comment says", "Passed by hand, without an @impl.", false],
+    ["names a type in a sentence", "Not an @impl GraphLike<Links> of ours.", false],
+    ["names two types in a sentence", "Not like @impl Eq<Link> or Ord<Link>", false],
+  ])("here, with an @impl that %s", (_, comment, isMisplaced) => {
     const main = `import { size, type GraphLike } from "./graph.js";
 import { type Link, Links } from "./links.js";
-/** The nodes of a Links. @impl */
+/** ${comment} */
 const linksGraph: GraphLike<Links, number, Link> = { nodes: () => [], ends: (l) => [l.from, l.to] };
 size(new Links([]));`;
     const lines = linesOf(main).join("\n");
-    expect(lines).toContain("its @impl comes after other text on the line, which makes it no tag");
-    expect(lines).toContain("= help: Put the @impl on a line of its own");
+    if (isMisplaced) {
+      expect(lines).toContain(
+        "its @impl comes after other text on the line, which makes it no tag"
+      );
+      expect(lines).toContain("= help: Put the @impl on a line of its own");
+    } else {
+      expect(lines).toContain("has no @impl tag, so nothing uses it by itself");
+      expect(lines).toContain("= help: Add /** @impl */ above it");
+    }
   });
 
   it("only for a base class", () => {
@@ -342,6 +364,16 @@ use({ list: [{ g: (a) => a.length }, { g: make }], get: () => ({ g: (a: string) 
     expect(more).toEqual([]);
     expect(error.text).toBe(text);
     expect(error.message).toContain("[TS9018]");
+  });
+  it("in a file that names neither `implicit` nor `Implicit`", () => {
+    const files = {
+      "graph.ts": GRAPH,
+      "make.ts": MAKE.replace("function make", "export function make"),
+      "main.ts": `import { make } from "./make.js";\nexport const f: (a: string) => number = make;\n`,
+    };
+    const [error, ...more] = transformAll(files, ["main.ts"]).located["main.ts"];
+    expect(more).toEqual([]);
+    expect(error.message).toContain("[TS9018] `make` needs `N`");
   });
   it("an attribute in JSX", () => {
     const main = `${MAKE}declare global { namespace JSX { interface IntrinsicElements { row: { size(a: string): number } } } }

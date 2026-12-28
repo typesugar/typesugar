@@ -67,7 +67,13 @@ import {
   findNearInstances,
   nearInstanceAdvice,
 } from "./instance-resolver.js";
-import { isTypeConstructor, misplacedImplOf, type ScannedInstance } from "./instance-scanner.js";
+import {
+  isAutomatic,
+  isTypeConstructor,
+  misplacedImplOf,
+  type DoNotationMeta,
+  type ScannedInstance,
+} from "./instance-scanner.js";
 import { instanceOfOtherCopy, type AskedIn } from "./instances-elsewhere.js";
 import type { DerivationResult, FailedField } from "./auto-derive.js";
 import type { ImportedName } from "./supposed.js";
@@ -337,17 +343,7 @@ function failureText(
   switch (failure.why) {
     case "missing":
       if (failure.later) return laterText(failure.later, notes);
-      if (failure.outOfReach) {
-        const name = nameOf(failure.outOfReach);
-        const type = name.split(".")[0];
-        return {
-          notes: [
-            ...notes,
-            `${name} (${placeOf(failure.outOfReach)}) is ${what}, and ${type} doesn't mean that type here`,
-          ],
-          help: `Move ${type} to the top level of the file, or use ${name} where ${type} is declared`,
-        };
-      }
+      if (failure.outOfReach) return outOfReachText(failure.outOfReach, what, notes);
       if (steps.length > 0 || isField) notes.push(`${what} — no instance in scope`);
       break;
     case "loop":
@@ -401,6 +397,41 @@ function forWholeNote(ctx: MacroContext, whole: PlacedInstance, type: ts.Type): 
   const { typeChecker: checker } = ctx;
   const [all, part] = [whole.resolved.forType, type].map((t) => checker.typeToString(t));
   return `${nameOf(whole)} (${placeOf(whole)}) is for ${all}, not for ${part} alone`;
+}
+
+/** The companion `instance` is there, and has no name where it is used. */
+function outOfReachText(
+  instance: PlacedInstance,
+  what: string,
+  notes: readonly string[]
+): FailureText {
+  const { origin, source } = instance.resolved;
+  const name = nameOf(instance);
+  const type = name.slice(0, name.lastIndexOf("."));
+  const isHere = source === "local-scope";
+  const why = isHere ? `${type} doesn't mean that type here` : `this file can't import ${type}`;
+  const [hidden, namespace] = notExported(origin as ts.DeclarationStatement);
+  const move = `Move ${type} to the top level of the file, or use ${name} where ${type} is declared`;
+  const from = namespace ? `the namespace ${namespace}` : "its module, and not as a type only";
+  return {
+    notes: [...notes, `${name} (${placeOf(instance)}) is ${what}, and ${why}`],
+    help: isHere && !namespace ? move : `Export ${hidden} from ${from}`,
+  };
+}
+
+/**
+ * Which name keeps others from reaching `declared`: its own, or that of a namespace around it, with
+ * the namespace that doesn't export it. Without one, the module doesn't.
+ */
+function notExported(declared: ts.DeclarationStatement): [name: string, namespace?: string] {
+  const { parent } = declared;
+  const name = declared.name?.text ?? "";
+  // `namespace Shop.Back { … }` exports `Back`.
+  if (ts.isModuleDeclaration(parent)) return notExported(parent);
+  if (!ts.isModuleBlock(parent)) return [name];
+  const isExported = (ts.getCombinedModifierFlags(declared) & ts.ModifierFlags.Export) !== 0;
+  const isAmbient = declared.getSourceFile().isDeclarationFile;
+  return isExported || isAmbient ? notExported(parent.parent) : [name, parent.parent.name.text];
 }
 
 /** `instance` may not have its value yet where it is used. */
@@ -576,16 +607,19 @@ export function untaggedText(ctx: MacroContext, sought: InstanceType | undefined
 
 /**
  * {@link untaggedText} for the `FlatMap` or the `ParCombine` of `brand` that a comprehension needs.
- * Another constant would lack its `@do-methods`, so there is nothing to declare.
+ * Another constant would lack its `@do-methods`, so there is nothing to declare. `serves` says
+ * whether the comprehension could use one, by those.
  */
 export function untaggedDoText(
   ctx: MacroContext,
   typeclass: TypeclassRef,
   brand: string,
-  valueType?: ts.Type
+  valueType?: ts.Type,
+  serves: (doMeta: DoNotationMeta | undefined) => boolean = () => true
 ): FailureText {
-  const instance = doInstanceWithoutTags(ctx, typeclass, brand, valueType);
-  const all = instance ? [placedAs(ctx, typeclass, instance)] : [];
+  const { resolved, doMeta } = doInstanceWithoutTags(ctx, typeclass, brand, valueType) ?? {};
+  const lacksTag = resolved && !isAutomatic(resolved) && serves(doMeta);
+  const all = lacksTag ? [placedAs(ctx, typeclass, resolved)] : [];
   return lacksTagText(ctx, all, `${typeclass.name}<${brand}>`, () => undefined);
 }
 

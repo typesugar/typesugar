@@ -1,7 +1,6 @@
 import * as ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 import { takesInstance, unfilledImplicitCallee, valueParameters } from "../src/implicit-params.js";
-import { programHasImplicits } from "../src/unfilled-implicits.js";
 
 function programOf(files: Record<string, string>): ts.Program {
   const options: ts.CompilerOptions = {
@@ -24,9 +23,24 @@ function programOf(files: Record<string, string>): ts.Program {
   );
 }
 
+/** Has a function of `files` a parameter that calls fill in? */
 function has(files: Record<string, string>): boolean {
   const program = programOf(files);
-  return programHasImplicits({ program, typeChecker: program.getTypeChecker() });
+  return functionsIn(program).some((signature) =>
+    takesInstance({ program, typeChecker: program.getTypeChecker() }, signature)
+  );
+}
+
+function functionsIn(program: ts.Program): ts.Signature[] {
+  const found: ts.Signature[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isFunctionLike(node) && node.parameters.length > 0) {
+      found.push(program.getTypeChecker().getSignatureFromDeclaration(node)!);
+    }
+    ts.forEachChild(node, visit);
+  };
+  program.getSourceFiles().forEach(visit);
+  return found;
 }
 
 const SUGAR = `declare module "typesugar" {
@@ -34,7 +48,7 @@ const SUGAR = `declare module "typesugar" {
   export type Implicit<S> = S;
 }`;
 
-describe("programHasImplicits", () => {
+describe("takesInstance", () => {
   it.each([
     ["a default", `import { implicit } from "typesugar"; function f(x = implicit()) {}`],
     ["under another name", `import { implicit as i } from "typesugar"; const f = (x = i()) => x;`],
@@ -82,7 +96,7 @@ describe("programHasImplicits", () => {
     expect(has(files)).toBe(true);
   });
 
-  it("asks nothing about a declaration file that can't have one", () => {
+  it("reads no function of a declaration file that can't have one", () => {
     const program = programOf({
       // Not SUGAR, a script: what that declares, every file has without an import.
       "sugar.d.ts": `export declare function implicit<T>(): T; export type Implicit<S> = S;`,
@@ -90,9 +104,10 @@ describe("programHasImplicits", () => {
       "a.ts": `import { f } from "./other"; f({ a: 1 });`,
     });
     const typeChecker = program.getTypeChecker();
-    const asked = vi.spyOn(typeChecker, "getSymbolAtLocation");
-    expect(programHasImplicits({ program, typeChecker })).toBe(false);
-    expect(asked).not.toHaveBeenCalled();
+    const [f] = functionsIn(program);
+    const read = vi.spyOn(f, "getDeclaration");
+    expect(takesInstance({ program, typeChecker }, f)).toBe(false);
+    expect(read).not.toHaveBeenCalled();
   });
 
   it.each([

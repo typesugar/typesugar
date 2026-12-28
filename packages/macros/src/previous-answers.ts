@@ -31,6 +31,7 @@ import {
   type Way,
 } from "./advice.js";
 import {
+  declaresMethod,
   entriesNamed,
   hasOwnMethod,
   mayHaveMethod,
@@ -43,7 +44,6 @@ import {
   foundText,
   instanceDeclaredAt,
   isNearest,
-  isReadable,
   nameOf,
   othersOf,
   placedAs,
@@ -60,10 +60,13 @@ import {
   placeOf,
 } from "./instance-messages.js";
 import {
+  baseTypeName,
+  brandMatchesForType,
   declaringModule,
   doInstanceWithoutTags,
   findInstanceForArguments,
   hasUntagged,
+  isReadable,
   isSameTypeIdentity,
   resolveDoNotationInstance,
   resolveInModules,
@@ -77,6 +80,7 @@ import { isAutomatic } from "./instance-scanner.js";
 import type { InstanceUse, MethodBefore } from "./instance-use.js";
 import type { MethodInstance } from "./method-instance.js";
 import { withoutTags } from "./supposed.js";
+import { typeFunctionResult } from "./type-declarations.js";
 import { sameTypeclassRef, type TypeclassRef } from "./typeclass-identity.js";
 
 // ============================================================================
@@ -342,8 +346,6 @@ function foundOf(
 /** What a call of a method gets: an instance, the value's own method, or an error. */
 export type MethodNow =
   | Pick<MethodInstance, "typeclass" | "type" | "result">
-  /** The companion of a type that has no name here (method-sugar.ts). */
-  | { readonly companion: PlacedInstance["identity"]; readonly name: string }
   | { readonly extension: CalledExtension }
   | "own"
   | "error";
@@ -382,8 +384,9 @@ export function reportOtherMethod(
     if (now === "error") return;
     const called = then === "own" ? undefined : then.called;
     if (called !== undefined) {
-      // That both have the method is an error too.
-      const isBoth = !!found && !asked.isExtend;
+      // That both have the method is an error too, unless an entry stops the function.
+      const isStopped = hasOwnMethod(ctx.typeChecker, receiver.type, method);
+      const isBoth = !!found && !asked.isExtend && !isStopped;
       if (isBoth || called === named?.called) return;
     }
     const [subject, before] = called
@@ -411,7 +414,7 @@ export function reportOtherMethod(
   const isFixed =
     !asked.isExtend &&
     (now === "own"
-      ? hasOwnMethod(ctx.typeChecker, receiver.type, method)
+      ? declaresMethod(ctx.typeChecker, receiver.type, method)
       : typeof now === "object" && "extension" in now);
   if (isFixed) {
     const name = nameOf(previous);
@@ -453,7 +456,6 @@ function nowNamed(
     }
   | undefined {
   if (typeof now !== "object" || "result" in now) return undefined;
-  if ("companion" in now) return { text: `uses ${now.name}`, identity: now.companion };
   const { name, instance } = now.extension;
   if (!instance) return { text: `calls the function ${name}`, called: name };
   const placed = placedConstant(ctx, instance.typeclass, instance, type);
@@ -702,6 +704,7 @@ export function reportOtherInDo(
     typeclass,
     brand,
     valueType,
+    byName = false,
     now,
   }: {
     /** `let:` */
@@ -709,12 +712,17 @@ export function reportOtherInDo(
     readonly typeclass: TypeclassRef;
     readonly brand: string;
     readonly valueType?: ts.Type;
+    /** 0.5 compared no types here: what it used has the brand's name. */
+    readonly byName?: boolean;
     /** The instance that is used now. */
     readonly now?: { readonly exportName: string; readonly resolved?: ResolvedInstance };
   }
 ): boolean {
-  const answer = doInstanceWithoutTags(ctx, typeclass, brand, valueType);
+  const answer = doInstanceWithoutTags(ctx, typeclass, brand, valueType)?.resolved;
   if (!answer) return false;
+  // 0.5 took a `ResultF` by its name only: it didn't compare the type that it makes with `Ok`.
+  const isNamed = brandMatchesForType(baseTypeName(answer.forTypeString), brand);
+  if (!isNamed && (byName || typeFunctionResult(answer.forType))) return false;
   const previous = placedAs(ctx, typeclass, answer);
   if (now?.resolved && placedAs(ctx, typeclass, now.resolved).identity === previous.identity) {
     return false;

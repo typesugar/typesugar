@@ -40,9 +40,12 @@ const getUserName = (id: number) =>
   ).map((user) => user?.name ?? "nobody");
 
 // Your driver's own pool, and the instance that says how to use it
-const transactor = Transactor.fromPool(new pg.Pool(), pgPool);
+const transactor = Transactor.fromPool(new pg.Pool(), pgPool());
 const userName = await transactor.run(getUserName(1));
 ```
+
+With the [typesugar transformer](https://typesugar.org/getting-started/), leave the instance out:
+`import "@typesugar/sql/pg";` and `Transactor.fromPool(new pg.Pool())`.
 
 There is an entry for each driver: `@typesugar/sql/pg`, `/mysql2`, `/better-sqlite3`,
 `/node-sqlite` and `/pglite`. For another one, or for a test, write a

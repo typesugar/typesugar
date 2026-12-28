@@ -39,7 +39,7 @@ A fuller example combining typed queries, `ConnectionIO`, and a `Transactor`:
 ```typescript
 import pg from "pg";
 import { sql$, ConnectionIO, Transactor, Read } from "@typesugar/sql";
-import { pgPool } from "@typesugar/sql/pg";
+import "@typesugar/sql/pg";
 
 // Define your type and derive its row decoder (generates `ReadUser`)
 /** @derive(Read) */
@@ -64,7 +64,7 @@ const program = ConnectionIO.query(findUser(1).toQuery(), ReadUser).flatMap((use
 );
 
 // Execute it on your driver's own pool
-const transactor = Transactor.fromPool(new pg.Pool(), pgPool);
+const transactor = Transactor.fromPool(new pg.Pool());
 const result = await transactor.transact(program);
 ```
 
@@ -405,11 +405,11 @@ both Transactors) uses one placeholder dialect. A `Transactor` takes it from the
 
 ```typescript
 import { sql, Transactor } from "@typesugar/sql";
-import { mysqlPool } from "@typesugar/sql/mysql2";
+import "@typesugar/sql/mysql2";
 
 sql`a = ${1}`.render("mysql"); // { text: "a = ?", params: [1] }
 typedQuery.toSql("sqlite"); // "?" placeholders
-Transactor.fromPool(pool, mysqlPool); // everything this transactor runs uses `?`
+Transactor.fromPool(pool); // everything this transactor runs uses `?`
 ```
 
 Identifiers can't be parameterised. APIs that take a column or table name (`Fragment.set`,
@@ -481,15 +481,11 @@ interface Put<A> {
 ```typescript
 import { Meta } from "@typesugar/sql";
 
-// Meta<A> combines Get<A> and Put<A> for bidirectional mapping
-interface Meta<A> {
-  readonly get: (value: unknown) => A | null;
-  readonly unsafeGet: (value: unknown) => A;
-  readonly put: (value: A) => unknown;
-  readonly sqlTypes: readonly SqlTypeName[];
-  readonly sqlType: SqlTypeName;
-}
+// Meta<A> reads and writes a column
+interface Meta<A> extends Get<A>, Put<A> {}
 ```
+
+You can pass a `Meta` wherever a `Get` or a `Put` is asked for.
 
 ### Built-in Primitive Instances
 
@@ -522,6 +518,12 @@ Meta.array(Meta.int); // number[]
 Meta.jsonAs<MyType>(); // Typed JSON
 Meta.imap(Meta.string, parse, serialize); // Transform both directions
 ```
+
+With the transformer, `summon<Get<string>>()` gives `Get.string`, and a parameter `get: Get<A> = implicit()` is filled in. That works for `string`, `number`, `bigint`, `boolean`, `Date` and `Buffer`, and for arrays of these. In three cases you have to help:
+
+- **`int`, `dateOnly`, `uuid` and `json` are never chosen for you.** `Get.int` is for `number`, as `Get.number` is, and only one can be the default; `Get.json` is for `unknown`. Pass the one you want: `Read.column("age", Get.int)`.
+- **Your own instance for one of the six types, such as a `Get<string>` that trims, is only used in the file that declares it.** In another file that imports `Get`, pass it by hand. If you import it by name and don't pass it, you get an error (TS9052). If you only write `import "./mine.js"`, `Get.string` is used and nothing tells you.
+- **For a `Buffer` value, say `Buffer` at the call.** `Buffer.from`, `Buffer.alloc` and `readFileSync` give a `Buffer<ArrayBuffer>`, which TypeScript treats as another type. With `function bind<A>(value: A, put: Put<A> = implicit())`, write `bind<Buffer>(bytes)`; `bind(bytes)` is an error.
 
 ### Get/Put Combinators
 
@@ -697,7 +699,7 @@ const getUser = (id: number): ConnectionIO<User | null> =>
 const program = createUser("Alice", "alice@example.com").flatMap((id) => getUser(id));
 
 // Execute with a transactor
-const transactor = Transactor.fromPool(new pg.Pool(), pgPool);
+const transactor = Transactor.fromPool(new pg.Pool());
 const result = await transactor.run(program);
 ```
 
@@ -906,11 +908,11 @@ program's own connection, so it is part of the same transaction:
 
 ```typescript
 import { ConnectionIO } from "@typesugar/sql";
-import { kyselyQuery } from "@typesugar/sql/kysely";
+import "@typesugar/sql/kysely";
 
 const adults = db.selectFrom("users").select(["id", "name"]).where("age", ">", 18);
 
-const program = ConnectionIO.fromQueryable(adults.compile(), kyselyQuery()).flatMap((rows) =>
+const program = ConnectionIO.fromQueryable(adults.compile()).flatMap((rows) =>
   ConnectionIO.execute(audit(rows.length))
 );
 ```
@@ -955,29 +957,47 @@ The `Transactor` interprets `ConnectionIO` programs against an actual database.
 
 ### Creating a Transactor
 
-Pass your driver's own pool or client, and the driver's instance. The instance says how to run a
-statement and which [dialect](#dialects-and-identifiers) the database reads, so there is no
-adapter to write:
+Pass your driver's own pool or client, and import the driver's entry. The entry has the instances that
+say how to run a statement and which [dialect](#dialects-and-identifiers) the database reads, and the
+transformer passes the right one, so there is no adapter to write:
 
 ```typescript
 import pg from "pg";
 import { Transactor } from "@typesugar/sql";
-import { pgPool } from "@typesugar/sql/pg";
+import "@typesugar/sql/pg";
 
-const transactor = Transactor.fromPool(new pg.Pool(), pgPool);
+const transactor = Transactor.fromPool(new pg.Pool());
 ```
 
-| Driver           | Import from                     | `fromPool`  | `fromConnection`                                             |
-| ---------------- | ------------------------------- | ----------- | ------------------------------------------------------------ |
-| `pg`             | `@typesugar/sql/pg`             | `pgPool`    | `pgClient`; `pgPoolClient` for a client taken from a pool    |
-| `mysql2/promise` | `@typesugar/sql/mysql2`         | `mysqlPool` | `mysqlConnection`; `mysqlPoolConnection` for one from a pool |
-| `better-sqlite3` | `@typesugar/sql/better-sqlite3` |             | `betterSqlite3`                                              |
-| `node:sqlite`    | `@typesugar/sql/node-sqlite`    |             | `nodeSqlite` (Node 22.16 or later)                           |
-| PGlite           | `@typesugar/sql/pglite`         |             | `pglite`                                                     |
+There is an entry for each of these drivers:
+
+| Driver           | Import from                     | `fromPool`    | `fromConnection`                                    |
+| ---------------- | ------------------------------- | ------------- | --------------------------------------------------- |
+| `pg`             | `@typesugar/sql/pg`             | `pgPool()`    | `pgClient()`, also for a client taken from a pool   |
+| `mysql2/promise` | `@typesugar/sql/mysql2`         | `mysqlPool()` | `mysqlConnection()`, also for one taken from a pool |
+| `better-sqlite3` | `@typesugar/sql/better-sqlite3` |               | `betterSqlite3()`                                   |
+| `node:sqlite`    | `@typesugar/sql/node-sqlite`    |               | `nodeSqlite()` (Node 22.16 or later)                |
+| PGlite           | `@typesugar/sql/pglite`         |               | `pglite()`                                          |
+
+The last two columns name the instances. They are also for a class of your own that extends the driver's,
+and for a client from `PGlite.create()`, whose type also has PGlite's extensions.
+
+**Without the transformer, pass the instance yourself**, from the last two columns, as the second argument:
+`Transactor.fromPool(new pg.Pool(), pgPool())`, with `pgPool` from `@typesugar/sql/pg`. TypeScript alone doesn't
+report a missing instance: the call throws when it runs, and the error says what to pass.
 
 Drivers are optional peer dependencies: install the one you use. `mysql2` has to be 3.24.0
 or later, because earlier versions send the number in `LIMIT ${n}` in a form that MySQL 8 refuses. Its
 instances have been tested with the driver, but not yet on a MySQL server.
+
+Without the entry's import, the call is an error ([TS9001](/errors/TS9001)). A pool passed to
+`fromConnection` is one too, because statements in a transaction could then run on different connections.
+
+<!-- remove-in 0.7.0: "isn't reported, and throws when it runs"; without DbConnection's overloads it is TS9018 -->
+
+The instance goes into a call. To give the function to other code, write one that calls it:
+`(pool: Pool) => Transactor.fromPool(pool)`. `Transactor.fromPool` or `Transactor.fromConnection` itself,
+where a function that takes only the pool or client is wanted, isn't reported, and throws when it runs.
 
 **`fromPool`** gives each program a connection of its own, from its first statement to its last. If
 a `BEGIN` or `ROLLBACK` fails, the connection is closed, not given back.
@@ -987,9 +1007,9 @@ start at once:
 
 ```typescript
 import Database from "better-sqlite3";
-import { betterSqlite3 } from "@typesugar/sql/better-sqlite3";
+import "@typesugar/sql/better-sqlite3";
 
-const transactor = Transactor.fromConnection(new Database("app.db"), betterSqlite3);
+const transactor = Transactor.fromConnection(new Database("app.db"));
 ```
 
 ::: warning
@@ -1025,7 +1045,8 @@ For a driver that isn't in the table, write the instances. This is all of it for
 import type { ReservedSql, Sql } from "postgres";
 import { postgres, type Connection, type ConnectionPool } from "@typesugar/sql";
 
-const reserved: Connection<ReservedSql> = {
+/** @impl */
+export const reserved: Connection<ReservedSql> = {
   dialect: postgres,
   run: async (client, sql, params) => {
     const result = await client.unsafe(sql, [...params] as never[]);
@@ -1034,6 +1055,7 @@ const reserved: Connection<ReservedSql> = {
   },
 };
 
+/** @impl */
 export const postgresJs: ConnectionPool<Sql> = {
   acquire: async (pool) => {
     const connection = await pool.reserve();
@@ -1041,6 +1063,14 @@ export const postgresJs: ConnectionPool<Sql> = {
   },
 };
 ```
+
+The `@impl` tags are what the transformer finds them by, in every file that imports this one.
+
+A constant is for that type only. For the classes that extend it too, write [a function with a
+bound](./typeclasses.md#generic-instances), as the entries do:
+`export function reserved<C extends ReservedSql>(): Connection<C>`. That is also how to use an instance of
+your own in place of an entry's: for a class that extends the driver's, and for `PGlite.create()`, the entry's
+function goes before a constant for the driver's own type.
 
 - `run` takes one statement and the values for its placeholders, and returns the result or a
   promise of it. `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT` and `SELECT 1` go through it too, so every statement
@@ -1069,13 +1099,18 @@ const transactor = Transactor.fromConnection([{ id: 1, name: "Alice" }], canned)
 
 `DbConnection`, the adapter that you used to write yourself, is deprecated and goes in typesugar 0.7.0,
 with `DbConnectionPool`, `TransactorOptions` and `new Transactor(...)`. Until then they work as before.
+If a call reports one as TS9001, declare the value as `DbConnection` or `DbConnectionPool`; that also
+shows what a wrong adapter is missing.
+
+Until then, a pool of your own class whose methods return `any` is also taken for a `DbConnectionPool`, even if
+its `ConnectionPool` instance is in scope. Pass the instance: `Transactor.fromPool(pool, myPool)`.
 
 | Before                                               | Now                                                                  |
 | ---------------------------------------------------- | -------------------------------------------------------------------- |
-| `Transactor.fromPool(adapter)`                       | `Transactor.fromPool(pool, pgPool)`                                  |
-| `Transactor.fromConnection(adapter)`                 | `Transactor.fromConnection(client, pgClient)`                        |
-| `Transactor.fromPool(adapter, { dialect: "mysql" })` | `Transactor.fromPool(pool, mysqlPool)`                               |
-| `new Transactor(acquire, release)`                   | `Transactor.fromPool(pool, instance)` with your own `ConnectionPool` |
+| `Transactor.fromPool(adapter)`                       | `Transactor.fromPool(pool)`, with `import "@typesugar/sql/pg"`       |
+| `Transactor.fromConnection(adapter)`                 | `Transactor.fromConnection(client)`, with the same import            |
+| `Transactor.fromPool(adapter, { dialect: "mysql" })` | `Transactor.fromPool(pool)`, with `import "@typesugar/sql/mysql2"`   |
+| `new Transactor(acquire, release)`                   | `Transactor.fromPool(pool)`, with your own `ConnectionPool` instance |
 
 ## Queryable: Queries from Other Libraries
 
@@ -1094,12 +1129,14 @@ interface Queryable<Q> {
 
 ```typescript
 import { ConnectionIO, type SqlRow } from "@typesugar/sql";
-import { drizzleQuery } from "@typesugar/sql/drizzle";
+import "@typesugar/sql/drizzle";
 
 const query = db.select({ id: users.id, name: users.name }).from(users);
-const findUsers = ConnectionIO.fromQueryable(query.toSQL(), drizzleQuery);
+const findUsers = ConnectionIO.fromQueryable(query.toSQL());
 // ConnectionIO<SqlRow[]>
 ```
+
+Without the transformer, pass the instance as the second argument.
 
 What differs from running the query with the library itself:
 
@@ -1131,13 +1168,18 @@ Write the instance:
 import type { Knex } from "knex";
 import type { Queryable } from "@typesugar/sql";
 
-const knexQuery: Queryable<Knex.QueryBuilder> = {
-  toSql(query) {
-    const { sql, bindings } = query.toSQL().toNative();
-    return { sql, params: bindings };
-  },
-};
+/** @impl */
+export function knexQuery<R extends {}, T>(): Queryable<Knex.QueryBuilder<R, T>> {
+  return {
+    toSql(query) {
+      const { sql, bindings } = query.toSQL().toNative();
+      return { sql, params: bindings };
+    },
+  };
+}
 ```
+
+It is a function because the builder's type has parameters, which differ from query to query.
 
 <!-- remove-in 0.7.0: this paragraph -->
 
@@ -1224,7 +1266,7 @@ cost per step, the same as any free-monad library.
 | `ConnectionIO.execute(update)`          | Execute update         |
 | `ConnectionIO.executeWithKeys(u, cols)` | Update with RETURNING  |
 | `ConnectionIO.raw(sql, params)`         | Raw SQL                |
-| `ConnectionIO.fromQueryable(q, qbl)`    | Kysely, Drizzle query  |
+| `ConnectionIO.fromQueryable(q)`         | Kysely, Drizzle query  |
 
 ### ConnectionIO Methods
 

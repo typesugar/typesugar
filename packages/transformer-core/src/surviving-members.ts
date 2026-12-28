@@ -30,10 +30,12 @@ import {
   type HasMember,
   type TypeRewriteEntry,
   askMember,
+  declaringFiles,
   findErasedReads,
   forEachTypeWithin,
   getTypeRewriteDeclarations,
   hasMember,
+  isMappedType,
   valueAccessorOf,
   isProjectSource,
   keepFor,
@@ -87,6 +89,14 @@ export function survivingMemberDiagnostics(params: SurvivingMemberParams): ts.Di
   if (erased.byDeclaration.size === 0) return [];
   const checker = B.getTypeChecker();
   const typeOfDeclaration = matchDeclarations(A, erased.byDeclaration);
+  const filesWithOne = new Set(
+    Array.from(erased.byDeclaration.keys(), (d) => d.getSourceFile().fileName)
+  );
+  /** The declarations of `symbol`, or none if no file of them declares an erased type (PEP-072: they aren't parsed). */
+  const declarationsOf = (symbol: ts.Symbol | undefined): readonly ts.Declaration[] =>
+    symbol && declaringFiles(symbol).some((file) => filesWithOne.has(file.fileName))
+      ? (symbol.declarations ?? [])
+      : [];
   const out: ts.Diagnostic[] = [];
 
   /** Does a directive in `file` cover the line of `pos`? One that does is used: it is put in `used`. */
@@ -106,7 +116,7 @@ export function survivingMemberDiagnostics(params: SurvivingMemberParams): ts.Di
   /** The erased type that `t`, a type of B's or of the program made from it, refers to. */
   const erasedTypeOf = (t: ts.Type): ErasedType | undefined =>
     [t.aliasSymbol, t.symbol]
-      .flatMap((s) => s?.declarations ?? [])
+      .flatMap(declarationsOf)
       .map(typeOfDeclaration)
       .find((e) => e !== undefined);
 
@@ -273,7 +283,7 @@ export function survivingMemberDiagnostics(params: SurvivingMemberParams): ts.Di
           if (!candidate) {
             // `Readonly<Box<number>>` accepts a Box, and `{ ...box }` is typed as
             // one: the member there is the interface's own.
-            found = (checker.getPropertyOfType(t, name)?.declarations ?? [])
+            found = declarationsOf(checker.getPropertyOfType(t, name))
               .map((d) => typeOfDeclaration(d.parent))
               .find((owner) => owner && isLost(owner, name));
             return found !== undefined;
@@ -609,13 +619,6 @@ function typeDeclarationPlaces(file: ts.SourceFile): Places {
   };
   visit(file, "");
   return { at, placeOf };
-}
-
-function isMappedType(t: ts.Type): boolean {
-  return (
-    (t.flags & ts.TypeFlags.Object) !== 0 &&
-    ((t as ts.ObjectType).objectFlags & ts.ObjectFlags.Mapped) !== 0
-  );
 }
 
 /** `// @ts-nocheck` in the source as written. */

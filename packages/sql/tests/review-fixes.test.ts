@@ -15,8 +15,6 @@ import {
   Fragment,
   ConnectionIO,
   Transactor,
-  SimpleTransactor,
-  SimpleConnectionIO,
   sequence,
   traverse,
   unfold,
@@ -32,10 +30,6 @@ import {
   Read,
   Write,
   deriveWrite,
-  stringMeta,
-  numberMeta,
-  arrayMeta,
-  nullable,
   select,
   quoteIdent,
   __sql_build,
@@ -498,8 +492,6 @@ describe("SQL-7: missing columns are not decoded as 'undefined' / NaN", () => {
     expect(Get.string.get(undefined)).toBeNull();
     expect(Get.number.get(undefined)).toBeNull();
     expect(Get.number.get("abc")).toBeNull();
-    expect(stringMeta.get(undefined)).toBeNull();
-    expect(numberMeta.get("abc")).toBeNull();
   });
 
   it("Read.make reports a missing column instead of decoding garbage", () => {
@@ -516,7 +508,6 @@ describe("SQL-17: arrays keep positions; int8 strings don't lose precision", () 
   it("Get.array", () => {
     expect(() => Get.array(Get.number).get([1, null, 3])).toThrow(/NULL element at index 1/);
     expect(Get.array(Get.nullable(Get.number)).get([1, null, 3])).toEqual([1, null, 3]);
-    expect(arrayMeta(nullable(numberMeta)).get([1, null, 3])).toEqual([1, null, 3]);
   });
 
   it("Get.number rejects unsafe integer strings; Get.bigint reads them", () => {
@@ -595,17 +586,8 @@ describe("SQL-11: identifiers are validated or quoted", () => {
 });
 
 // ============================================================================
-// SQL-15 / SQL-16
+// SQL-16
 // ============================================================================
-
-describe("SQL-15: SimpleTransactor affected-row count", () => {
-  it("uses rowCount for UPDATE without RETURNING", async () => {
-    const conn = { query: vi.fn().mockResolvedValue({ rows: [], rowCount: 7 }) };
-    const xa = new SimpleTransactor(conn);
-    const upd = new Fragment(["UPDATE t SET a = ", ""], [1]).toUpdate();
-    expect(await xa.run(SimpleConnectionIO.update(upd))).toBe(7);
-  });
-});
 
 describe("SQL-16: nested fragments are renumbered structurally", () => {
   it("does not rewrite $N inside string literals of a nested fragment", () => {

@@ -28,7 +28,11 @@ import {
   type MacroContext,
   linkedType,
 } from "@typesugar/core";
-import { findImportedExtensionMatches, findLocalExtensionMatches } from "./extension-imports.js";
+import {
+  findImportedExtensionMatches,
+  findLocalExtensionMatches,
+  entriesNamed,
+} from "./extension-imports.js";
 import { unfilledImplicitCallee } from "./implicit-params.js";
 import type { InliningCheckerFailure } from "./instance-extraction.js";
 import { askingContext } from "./instance-resolver.js";
@@ -186,10 +190,11 @@ function failed(_node: ts.Node, message: string): never {
 
 /**
  * Is `callee` a macro: a name (or a namespace's member) that the file imports,
- * under its own name or another, from a macro's package? Without
- * `host.isMacro`: one that stands for an export named like a registered
- * expression or tagged-template macro, and is not declared in the project. A
- * false positive only costs an inlining.
+ * under its own name or another, from a macro's package, or a member of such an
+ * export (`config.when`)? Without `host.isMacro`, by the names of the registered
+ * expression and tagged-template macros: an imported name, one that the project
+ * doesn't declare, or any member called what such a member is. A false positive
+ * only costs an inlining.
  */
 function isMacro(
   host: RewriteCheckHost,
@@ -202,21 +207,20 @@ function isMacro(
   const symbol = checker.getSymbolAtLocation(name);
   if (!symbol && ts.isIdentifier(callee)) return false; // `undeclaredCallee`
   if (host.isMacro) return host.isMacro(callee, name.text);
-  const isAlias = symbol !== undefined && (symbol.flags & ts.SymbolFlags.Alias) !== 0;
-  if (!isAlias && !isMacroName(name.text)) return false;
-  if (!isAlias) {
-    return (
-      (ts.isIdentifier(callee) || isNamespace(checker, callee.expression)) &&
-      (symbol?.getDeclarations() ?? []).every((d) => d.getSourceFile().isDeclarationFile)
-    );
+  if (symbol && symbol.flags & ts.SymbolFlags.Alias) {
+    const seen = new Set<ts.Symbol>();
+    for (let s: ts.Symbol | undefined = symbol; s && !seen.has(s); ) {
+      if (isMacroName(s.name)) return true;
+      seen.add(s);
+      s = s.flags & ts.SymbolFlags.Alias ? checker.getImmediateAliasedSymbol(s) : undefined;
+    }
+    return false;
   }
-  const seen = new Set<ts.Symbol>();
-  for (let s: ts.Symbol | undefined = symbol; s && !seen.has(s); ) {
-    if (isMacroName(s.name)) return true;
-    seen.add(s);
-    s = s.flags & ts.SymbolFlags.Alias ? checker.getImmediateAliasedSymbol(s) : undefined;
+  if (ts.isPropertyAccessExpression(callee) && !isNamespace(checker, callee.expression)) {
+    return globalRegistry.getAll().some((macro) => macro.name.endsWith(`.${name.text}`));
   }
-  return isMacroName(name.text);
+  if (!isMacroName(name.text)) return false; // Before the declarations: to read them parses their files.
+  return (symbol?.getDeclarations() ?? []).every((d) => d.getSourceFile().isDeclarationFile);
 }
 
 /** Is `expression` a namespace import (`import * as T from "typesugar"`)? */
@@ -281,10 +285,9 @@ function isSuppliedMember(host: RewriteCheckHost, access: ts.PropertyAccessExpre
     return true;
   }
 
-  const apparent = checker.getApparentType(receiver);
-  if (checker.getPropertyOfType(apparent, name)) return false;
-  if (checker.getIndexInfoOfType(apparent, ts.IndexKind.String)) {
-    // `handlers.save()` on a Record calls an entry, unless a typeclass
+  if (checker.getPropertyOfType(checker.getApparentType(receiver), name)) return false;
+  if (entriesNamed(checker, receiver, name).length > 0) {
+    // `row.save()` on a `Record<string, any>` calls an entry, unless a typeclass
     // whose method syntax the file activates has a method of that name.
     const activated = program && activatedMethodTypeclasses(program, sourceFile);
     return !!activated && getMethodCandidates(program, activated, name).length > 0;

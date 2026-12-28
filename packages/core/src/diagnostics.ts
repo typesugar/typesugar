@@ -862,20 +862,13 @@ export const TS9062: DiagnosticDescriptor = {
   severity: "error",
   category: DiagnosticCategory.TypeclassResolution,
   messageTemplate: "Method `{method}` does not exist on type `{type}`",
-  explanation: `The method \`{method}\` is called on \`{type}\`, but:
-1. It's not a native method of \`{type}\`
-2. No extension method \`{method}\` is in scope
+  explanation: `A \`{type}\` has no \`{method}\` when the program runs. \`@typesugar/std/globals\` only declares it,
+so that a ts-patched tsc, which checks the source before typesugar runs, accepts a call of std's
+function as a method.
 
-Extension methods require an import: the function named after the method,
-or an object of extension functions with a JSDoc @extension tag on its import
-(an imported object supplies extension methods only when its import opts in):
+typesugar makes that call a function call where the file imports the function:
 
-  import { capitalize } from "@typesugar/std";  // "hi".capitalize()
-
-  /** @extension */
-  import { StringExt } from "@typesugar/std";   // every StringExt member
-
-Or if it's a typeclass method, ensure the typeclass is in scope.`,
+  import { {method} } from "@typesugar/std";`,
   seeAlso: "https://typesugar.org/errors/TS9062",
 };
 
@@ -1435,7 +1428,7 @@ global registry).
 
 Fix one of:
 1. Import the module that provides the instance, e.g.:
-     import "@typesugar/effect/syntax/do";   // FlatMap/ParCombine for Effect
+     import "@typesugar/effect/syntax/do";   // Effect, and its Option, Either, Stream, STM
    (the std builtins — Array, Promise, Iterable, AsyncIterable — come with
    the "@typesugar/std/syntax/do" marker you already import for the labels)
 2. Declare an instance in this file:
@@ -1532,8 +1525,9 @@ same goes for the methods of an @adt type's variants. This use was left in
 the generated code, where it reads undefined or throws.
 
 Reported when the expanded code is checked (typesugar check --check=expanded,
-and the checks that use it). A call of the last kind below is reported by every
-check and build.
+and the checks that use it). A method call is reported by every check and build
+where the file can't import the companion function (7), or no single call of one
+takes the value (a union in 4).
 
 The uses typesugar doesn't rewrite:
 1. Inside the module that declares the type. Convert there instead:
@@ -1567,14 +1561,25 @@ The uses typesugar doesn't rewrite:
      seq: { b << records; } yield: b.value  // and const b = Box(1) outside
 6. A write to a value nothing else holds: Box(n).value = 1. Or a deletion:
    delete b.value. Or a member of super.
-7. A method of a library's type that no import specifier reaches: the library's
-   exports leave out the module that declares it. Export the companions from an
-   entry of the library, next to the type.
-8. A call of a method of a library's type in a project with "moduleResolution": "node10".
-   That setting doesn't read the library's exports, so there is no module to
-   import the companion function from. In tsconfig.json, for a CommonJS project:
-     "module": "nodenext", "moduleResolution": "nodenext"  // or node16 for both
-     "module": "commonjs", "moduleResolution": "bundler"   // from TypeScript 6
+7. A call of a method of a type from a .d.ts whose companion function the file
+   can't import. The note says why:
+   - Only another package has the library installed. Add it to the project's
+     dependencies.
+   - The file would import another copy of the library. Install one copy.
+   - No entry of the library that the project loads exports the function.
+     Import a module that does, or ask its author to export the companions next
+     to the type.
+   - The library's exports have nothing for a file of this module format. Make
+     the file an ES module (or a CommonJS one).
+   - None of the library's entries that typesugar tried leads to the
+     function. Import a module that exports it, or compare the library's
+     exports with "moduleResolution" and "customConditions" in tsconfig.json.
+   - The type is declared in a .d.ts of the project that no relative import
+     leads to. Import the type from that file.
+   - "moduleResolution": "node10" doesn't read the library's exports. In
+     tsconfig.json, for a CommonJS project:
+       "module": "nodenext", "moduleResolution": "nodenext"  // or node16 for both
+       "module": "commonjs", "moduleResolution": "bundler"   // from TypeScript 6
 
 A value given to a type that asks for one of these members, or copied by a
 spread, is TS9230.`,
@@ -1736,6 +1741,44 @@ do something else without a word:
   seeAlso: "https://typesugar.org/errors/TS9233",
 };
 
+export const TS9236: DiagnosticDescriptor = {
+  code: 9236,
+  severity: "error",
+  category: DiagnosticCategory.MacroSyntax,
+  messageTemplate: "'{name}' isn't expanded here: it only works {where}",
+  explanation: `A macro is replaced where the file uses it, before the program runs. A constant,
+a parameter or a property that holds it is not such a use, so the call through it
+would reach the function that the package exports for the types' sake. That one
+throws, or does nothing at all:
+
+  import { comptime } from "typesugar";
+  import { is, parse, guardSchema } from "@typesugar/validate";
+
+  const atBuild = comptime;             // error
+  const checks = { is };                // error
+  parse(is<User>, data, guardSchema()); // error
+
+So is a call or a tag that is written in a form that isn't expanded, through two
+namespaces (P.T.comptime(…)), or a template's tag through one (T.regex\`…\`).
+
+Call the macro, and pass on what it gives:
+
+  const isUser = is<User>();
+  parse(isUser, data, guardSchema());
+
+For another name, or to offer a macro from a file of your own, use the import and
+the export themselves. They keep it a macro:
+
+  import { comptime as atBuild } from "typesugar";
+  export { is } from "@typesugar/validate";
+
+An object of macros is a namespace: export * as checks from "./checks.js".
+
+A macro whose function does the same job when it runs, such as pipe, can be used
+as a value. A macro package says which of its macros can't, with mustExpand.`,
+  seeAlso: "https://typesugar.org/errors/TS9236",
+};
+
 // ============================================================================
 // Error Catalog: HKT Issues (9300-9399)
 // ============================================================================
@@ -1826,6 +1869,7 @@ Valid:
   /** @impl Functor<Option> */      // Option<A> has one type param
   /** @impl Functor<Array> */       // Array<A> has one type param
   /** @impl Functor<Either<string>> */  // Partially applied: fixes E, varies A
+  /** @impl Functor<OptionF> */     // interface OptionF { __kind__: unknown; _: Option<this["__kind__"]> }
 
 Invalid:
   /** @impl Functor<number> */      // number is not a type constructor
@@ -2380,6 +2424,7 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9231, TS9231],
   [9232, TS9232],
   [9233, TS9233],
+  [9236, TS9236],
 
   // HKT Issues (9300-9399)
   [9301, TS9301],

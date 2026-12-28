@@ -103,13 +103,15 @@ import {
   inferTypeConstructor,
   collectReferencedIdentifiers,
   createArrowFn,
-  createMethodCall,
   createIIFE,
   createStyleAwareCall,
   createMetadataJoin,
   createSequentialBinds,
   resolveStdDoFallback,
+  buildApplicativeChain,
+  reportNoInstance,
   importSelfReceiver,
+  isStaticStyle,
   bindTypeOf,
 } from "./comprehension-utils.js";
 import { reportSuspensionsInCallbacks } from "./comprehension-suspensions.js";
@@ -244,8 +246,8 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
         valueType: bindType,
         now,
       });
-    const isReported = reportOther(STD_PAR_COMBINE, scoped);
-    if (!scoped) {
+    if (scoped) reportOther(STD_PAR_COMBINE, scoped);
+    else {
       // No ParCombine instance. A brand whose FlatMap instance is STATIC
       // style (fp's Option/Either/IO/List — the values carry no methods, so
       // `fa.map(...).ap(fb)` would throw) combines its independent binds
@@ -261,13 +263,21 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
       if (isAmbiguousDoNotationInstance(flatMapFound)) return undefined;
       if (flatMapFound?.brand) typeConstructorName = flatMapFound.brand;
       const flatMap = flatMapFound ?? resolveStdDoFallback(ctx, "FlatMap", typeConstructorName);
-      if (!isReported) reportOther(STD_FLATMAP, flatMap);
-      if (flatMap?.doMeta?.style === "static" && flatMap.doMeta.receiver) {
-        const meta = importSelfReceiver(ctx, flatMap, flatMap.doMeta, typeConstructorName);
+      const { doMeta } = flatMap ?? {};
+      const isStatic = isStaticStyle(doMeta);
+      // Without one, the chain calls `.map` on the first value, and `.ap` on what that
+      // returns: only a missing `.map` is an error.
+      const isAny = !bindType || !!(bindType.flags & ts.TypeFlags.Any);
+      if (!isStatic && !isAny && !bindType.getProperty("map")) {
+        reportNoInstance(ctx, "ParCombine", typeConstructorName, firstBind.effect, bindType);
+        return undefined;
+      }
+      if (!reportOther(STD_PAR_COMBINE, undefined)) reportOther(STD_FLATMAP, flatMap);
+      if (flatMap && doMeta && isStatic) {
+        const meta = importSelfReceiver(ctx, flatMap, doMeta, typeConstructorName, mainBlock);
         return checked(buildFlatMapParCombine(ctx, steps, returnExpr, meta), meta);
       }
-      // Otherwise the generic applicative chain (types with .map/.ap methods).
-      return checked(buildApplicativeChain(ctx, steps, returnExpr));
+      return checked(buildApplicativeChain(ctx.factory, steps, returnExpr));
     }
     if (scoped.doMeta?.unrecognized?.length) {
       ctx.reportWarning(
@@ -284,14 +294,14 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     //    continuation). Covers Promise and Effect without per-brand builders.
     // 2. A std-local AST builder (Array/Iterable cartesian products etc.).
     // 3. The generic applicative chain.
-    if (scoped?.doMeta?.all && scoped.doMeta.receiver) {
-      const meta = importSelfReceiver(ctx, scoped, scoped.doMeta, typeConstructorName);
+    if (scoped.doMeta?.all && scoped.doMeta.receiver) {
+      const meta = importSelfReceiver(ctx, scoped, scoped.doMeta, typeConstructorName, mainBlock);
       return checked(buildStaticAllParCombine(ctx, steps, returnExpr, meta), meta);
     }
     const parCombineBuilder = getStdParCombineBuilder(typeConstructorName);
     const result = parCombineBuilder
       ? parCombineBuilder(ctx, steps, returnExpr)
-      : buildApplicativeChain(ctx, steps, returnExpr);
+      : buildApplicativeChain(ctx.factory, steps, returnExpr);
 
     return checked(result, scoped.doMeta);
   },
@@ -505,71 +515,6 @@ function buildFlatMapParCombine(
     yieldExpr = createIIFE(factory, mapSteps[i].name, yieldExpr, mapSteps[i].expression);
   }
   return createSequentialBinds(factory, doMeta, bindSteps, yieldExpr);
-}
-
-/**
- * Build the applicative combination for standard (non-Promise) types.
- *
- * Given binds [a << fa, b << fb, c << fc] and yield expr:
- *   fa.map(a => b => c => expr).ap(fb).ap(fc)
- *
- * Map steps are inlined as IIFEs in the yield expression.
- */
-function buildApplicativeChain(
-  ctx: MacroContext,
-  steps: (BindStep | MapStep)[],
-  returnExpr: ts.Expression
-): ts.Expression {
-  const { factory } = ctx;
-
-  const bindSteps = steps.filter((s): s is BindStep => s.kind === "bind");
-  const mapSteps = steps.filter((s): s is MapStep => s.kind === "map");
-
-  // Wrap the return expression with IIFE bindings for map steps.
-  // Map steps in par: are pure computations that don't depend on bindings
-  // (independence is already validated), so we wrap them around the yield.
-  let yieldExpr = returnExpr;
-  for (let i = mapSteps.length - 1; i >= 0; i--) {
-    const step = mapSteps[i];
-    yieldExpr = createIIFE(factory, step.name, yieldExpr, step.expression);
-  }
-
-  if (bindSteps.length === 0) {
-    // No bind steps — just pure computation
-    return yieldExpr;
-  }
-
-  if (bindSteps.length === 1) {
-    // Single bind — just .map()
-    return createMethodCall(
-      factory,
-      bindSteps[0].effect,
-      "map",
-      createArrowFn(factory, bindSteps[0].name, yieldExpr)
-    );
-  }
-
-  // Multiple binds: first.map(a => b => c => yield).ap(second).ap(third)
-  // Build the curried function: a => b => c => yieldExpr
-  let curriedBody: ts.Expression = yieldExpr;
-  for (let i = bindSteps.length - 1; i >= 1; i--) {
-    curriedBody = createArrowFn(factory, bindSteps[i].name, curriedBody);
-  }
-
-  // first.map(a => <curried>)
-  let chain: ts.Expression = createMethodCall(
-    factory,
-    bindSteps[0].effect,
-    "map",
-    createArrowFn(factory, bindSteps[0].name, curriedBody)
-  );
-
-  // .ap(second).ap(third)...
-  for (let i = 1; i < bindSteps.length; i++) {
-    chain = createMethodCall(factory, chain, "ap", bindSteps[i].effect);
-  }
-
-  return chain;
 }
 
 // ============================================================================

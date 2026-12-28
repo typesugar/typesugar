@@ -1107,6 +1107,155 @@ export const is = [row.label(), extend(row).label()];`,
   });
 });
 
+describe("a method that is called on `this`", () => {
+  const CONSTANTS = `/** @impl */ const showMoney: Show<Money> = { show: (m) => "constant " + m.cents };
+/** @impl */ const eqMoney: Eq<Money> = { equals: (a, b) => a.cents === b.cents, notEquals: () => false };`;
+  const main = (tag: string, own: string, rest: string, ...uses: string[]): Files => ({
+    "main.ts": `import { extend } from "typesugar";
+import type { Eq, Show } from "@typesugar/std";
+import "@typesugar/std/syntax/show";
+import "@typesugar/std/syntax/eq";
+void extend;
+${tag}
+class Money {
+  constructor(readonly cents: number) {}
+  ${own}
+  next(): this | undefined { return this; }
+  uses(other: this) { return [${uses.join(", ")}]; }
+}
+${rest}
+export const is = new Money(5).uses(new Money(5));`,
+  });
+
+  it.each([
+    ["a derive", "/** @derive(Show, Eq) */", "", "Money(cents = 5)"],
+    ["a constant", "", CONSTANTS, "constant 5"],
+  ])("runs the instance of the class: %s", (_name, tag, rest, shown) => {
+    const forms = [
+      "this.show()",
+      "extend(this).show()",
+      "this?.show()",
+      "this.next()?.show()",
+      "other.show()",
+      "((self: this) => self.show())(this)",
+      "[this][0].show()",
+    ];
+    const equal = ["this.equals(other)", "extend(this).equals(other)"];
+    expect(shows(main(tag, "", rest, ...forms, ...equal))).toEqual([
+      ...forms.map(() => shown),
+      true,
+      true,
+    ]);
+  });
+
+  it("runs the class's own method, and `extend` the instance", () => {
+    const own = "show() { return 'own'; }";
+    const uses = ["this.show()", "extend(this).show()"];
+    const is = ["own", "Money(cents = 5)"];
+    expect(shows(main("/** @derive(Show) */", own, "", ...uses))).toEqual(is);
+
+    // remove-in 0.7.0: the message
+    const constant = transformAll(main("", own, CONSTANTS, ...uses));
+    expect(run(constant.code, "main.ts", PACKAGES).is).toEqual(["own", "constant 5"]);
+    expect(constant.diagnostics["main.ts"]).toEqual([
+      expect.stringContaining("now uses showMoney. typesugar 0.5 called the value's own"),
+    ]);
+  });
+
+  // remove-in 0.7.0: this, with TS9054
+  it("says that `extend` called an extension before what the class derives", () => {
+    const show = `/** @extension */ function show(x: { cents: number }) { return "ext " + x.cents; }`;
+    const derived = transformAll(main("/** @derive(Show) */", "", show, "extend(this).show()"));
+    expect(run(derived.code, "main.ts", PACKAGES).is).toEqual(["Money(cents = 5)"]);
+    expect(derived.diagnostics["main.ts"]).toEqual([
+      expect.stringContaining("now uses Money.Show. typesugar 0.5 called the function show"),
+    ]);
+  });
+
+  // remove-in 0.7.0: this, with TS9054
+  it("says so beside a member of type `Function` too, which 0.5 took for no method", () => {
+    const rest = `/** @impl */ const eqFunction: Eq<Function> = { equals: () => true, notEquals: () => false };
+/** @extension */ function equals(a: { cents: number }, b: unknown) { return "ext"; }`;
+    const own = `equals: Function = () => "own";`;
+    const uses = ["extend(this).equals(other)", "this.equals(other)"];
+    const { code, diagnostics } = transformAll(main("/** @derive(Eq) */", own, rest, ...uses));
+    expect(run(code, "main.ts", PACKAGES).is).toEqual([true, "own"]);
+    expect(diagnostics["main.ts"]).toEqual([
+      expect.stringContaining("now uses Money.Eq. typesugar 0.5 called the function equals"),
+      expect.stringContaining(
+        "now calls the value's own. typesugar 0.5 called the function equals"
+      ),
+    ]);
+  });
+
+  it("runs a generic instance, which can lack its part", () => {
+    const box = (instance: string): Files => ({
+      "main.ts": `import type { Show } from "@typesugar/std";
+import "@typesugar/std/syntax/show";
+class Box<T> { constructor(readonly value: T) {} label() { return this.show(); } }
+/** @impl */ ${instance}
+export const is = new Box(5).label();`,
+    });
+    const whole = "function showBox<A>(): Show<Box<A>> { return { show: () => 'box' }; }";
+    expect(shows(box(whole))).toBe("box");
+    const ofPart =
+      "function showBox<A>(A: Show<A>): Show<Box<A>> { return { show: (b) => A.show(b.value) }; }";
+    expect(saidIn(box(ofPart))).toEqual([
+      expect.stringContaining("[TS9001] No instance found for `Show<Box<T>>`"),
+    ]);
+  });
+});
+
+describe.skipIf(!hasBuild)("TypeScript's error about a method", () => {
+  const project = cliProjects();
+  const HEAD_OF = `import "typesugar/required";
+import type { Show } from "@typesugar/std";
+import "@typesugar/std/syntax/show";
+`;
+
+  it(
+    "is hidden where an instance has it, for a class and its `this` too",
+    { timeout: CLI_TIMEOUT },
+    async () => {
+      const { cli, dir } = project("hidden", {
+        "main.ts": `${HEAD_OF}/** @derive(Show) */
+class Money { constructor(readonly cents: number) {} label() { return this.show(); } }
+class Coin { constructor(readonly cents: number) {} label() { return this.show(); } }
+/** @impl */ const showCoin: Show<Coin> = { show: (c) => "coin " + c.cents };
+const Same = Money;
+console.log([new Money(1).label(), new Coin(2).label(), Same.show(new Money(3)), Coin.show(new Coin(4))].join());
+`,
+      });
+      const { failed, output } = await cli("build");
+      expect(foundLines(output)).toEqual([]);
+      expect(failed, output).toBe(false);
+      const file = path.join(dir, "out", "main.js");
+      expect(execFileSync(process.execPath, [file], { encoding: "utf-8" }).trim()).toBe(
+        "Money(cents = 1),coin 2,Money(cents = 3),coin 4"
+      );
+    }
+  );
+
+  it(
+    "stands where a type has the tag of a derive, and no companion",
+    { timeout: CLI_TIMEOUT },
+    async () => {
+      const { cli } = project("stands", {
+        "main.ts": `${HEAD_OF}declare namespace Far {
+  /** @derive(Show) */
+  interface Point { x: number }
+}
+const p: Far.Point = { x: 1 };
+p.show();
+`,
+      });
+      for (const command of ["check", "build"]) {
+        expect(foundLines((await cli(command)).output)).toEqual(["main.ts:9 TS2339"]);
+      }
+    }
+  );
+});
+
 describe.skipIf(!hasBuild)("TypeScript knows what a method of the instance that runs gives", () => {
   const project = cliProjects();
   const TAGS = [
@@ -1434,10 +1583,11 @@ ${uses("equals", "x")}`,
     expect(both(files(`${line}\n`))).toEqual({ is: ["true", "true"], says: [] });
   });
 
-  it("the value's own entry, and an import with a bare tag is for the type", () => {
+  const ENTRIES = ["any", "(n?: number) => string"];
+  it.each(ENTRIES)("the value's own entry, %s, and an import with a bare tag", (entry) => {
     const files = (use: string): Files => ({
       "rows.ts": `/** @typeclass */ export interface Label<A> { label(a: A, n?: number): string }
-export type Row = Record<string, any>;
+export type Row = Record<string, ${entry}>;
 /** @impl */ export const labelRow: Label<Row> = { label: () => "labelRow" };`,
       "main.ts": `import { extend } from "typesugar";
 import { labelRow, type Row } from "./rows.js";
@@ -1467,6 +1617,85 @@ export const is = [() => ${use}];`,
     }
     // `extend` found it in 0.5 too.
     expect(both(files("extend(x).label()"))).toEqual({ is: ["labelRow"], says: [] });
+  });
+
+  it("an imported function, which an entry stops now", () => {
+    const files = (imports: string, use = "x.label()"): Files => ({
+      "rows.ts": `/** @typeclass */ export interface Label<A> { label(a: A): string }
+export type Row = Record<string, () => string>;
+export function label(self: Row): string { return "function"; }
+/** @impl */ export const labelRow: Label<Row> = { label: () => "labelRow" };`,
+      "main.ts": `import { ${imports}, type Row } from "./rows.js";
+const x: Row = { label: () => "own" };
+export const is = [() => ${use}];`,
+    });
+    expect(both(files("label, labelRow"))).toEqual({
+      is: ["labelRow"],
+      says: [
+        "[TS9054] This label() now uses labelRow. typesugar 0.5 called the function label\n" +
+          "  = help: To call the function, write label(x)",
+      ],
+    });
+    expect(both(files("label, labelRow", "label(x)"))).toEqual({ is: ["function"], says: [] });
+  });
+
+  it.each([
+    "Record<string, () => string>",
+    "Record<string, Function>",
+    "{ label: any }",
+    "{ label: Function }",
+  ])("the value's own of %s, where 0.5 called a function", (type) => {
+    const files = (use: string): Files => ({
+      "rows.ts": `/** @typeclass */ export interface Label<A> { label(a: A): string }
+export type Row = ${type};
+export function label(self: Row): string { return "function"; }`,
+      "main.ts": `import { label, type Row } from "./rows.js";
+void label;
+const x: Row = { label: () => "own" };
+export const is = [() => ${use}];`,
+    });
+    expect(both(files("x.label()"))).toEqual({
+      is: ["own"],
+      says: [
+        "[TS9054] This label() now calls the value's own. typesugar 0.5 called the function label\n" +
+          "  = help: To call the function, write label(x)",
+      ],
+    });
+    expect(both(files("label(x)"))).toEqual({ is: ["function"], says: [] });
+    // To keep the value's own, without the warning.
+    expect(both(files('x["label"]()'))).toEqual({ is: ["own"], says: [] });
+  });
+
+  it.each([
+    [
+      "a parameter has the name of the import",
+      "{ label: any }",
+      "((label: string) => x.label())('')",
+    ],
+    ["0.5 took the member for a method", "{ label: Function | (() => string) }", "x.label()"],
+  ])("nothing where 0.5 called the value's own: %s", (_, type, use) => {
+    const files = {
+      "label.ts": `export function label(self: unknown): string { return "function"; }`,
+      "main.ts": `import { label } from "./label.js";
+void label;
+const x: ${type} = { label: () => "own" };
+export const is = [() => ${use}];`,
+    };
+    expect(both(files)).toEqual({ is: ["own"], says: [] });
+  });
+
+  it("only the error for `extend(x)` of an `x` that may be missing", () => {
+    const files = {
+      "label.ts": `export function label(self: unknown): string { return "function"; }`,
+      "main.ts": `import { extend } from "typesugar";
+import { label } from "./label.js";
+void label;
+const x = { label: () => "own" } as { label: any } | undefined;
+export const is = [() => extend(x)?.label()];`,
+    };
+    expect(both(files).says).toEqual([
+      expect.stringContaining("write `x?.label()` for the value's own"),
+    ]);
   });
 
   describe("a value with a method of its own, that merely fits into the union of an instance", () => {
@@ -1795,8 +2024,15 @@ export const is = [() => find()?.equals(x)];`;
       expect(both({ "main.ts": main("undefined") })).toEqual({ is: ["own"], says: [] });
     });
 
-    it("the entry, where the function that the file declares runs after a `?.`", () => {
-      const main = `type Entries = Record<string, () => string>;
+    it.each([
+      {
+        entry: "any",
+        runs: "label",
+        change: ["now calls the function label. typesugar 0.5 called the value's own"],
+      },
+      { entry: "() => string", runs: "own", change: [] },
+    ])("after a `?.`, with a function that the file declares, entries of $entry", (expected) => {
+      const main = `type Entries = Record<string, ${expected.entry}>;
 /** @extension */ function label(self: Entries): string { void self; return "label"; }
 const x: Entries = (() => ({ label: () => "own" }))();
 export const is = [
@@ -1804,9 +2040,9 @@ export const is = [
   () => ((o?: { of: Entries }) => o?.of.label())({ of: x }),
 ];`;
       const { is, says } = both({ "main.ts": main });
-      expect(is).toEqual(["label", "label"]);
-      const now = "now calls the function label. typesugar 0.5 called the value's own";
-      expect(says).toEqual([expect.stringContaining(now), expect.stringContaining(now)]);
+      expect(is).toEqual([expected.runs, expected.runs]);
+      const change = expected.change.map((c) => expect.stringContaining(c));
+      expect(says).toEqual([...change, ...change]);
     });
 
     it("the entry of `extend(x)`, though its type doesn't say that it can be called", () => {
@@ -1931,17 +2167,25 @@ export const is = [() => extend(x).who()];`;
       ]);
     });
 
-    it("nothing where 0.5 called the same function, on a chain that starts with a call or an entry", () => {
+    it.each([
+      { entry: "any", runs: "label", change: [] },
+      {
+        entry: "() => string",
+        runs: "own",
+        change: ["now calls the value's own. typesugar 0.5 called the function label"],
+      },
+    ])("a chain that starts with a call or an entry, entries of $entry", (expected) => {
       const main = `import { label, find, type Entries } from "./entries.js";
 void label;
 const all: Record<string, Entries> = { x: find() };
 export const is = [() => find()?.label(), () => all['x']?.label()];`;
-      const entries = `export type Entries = Record<string, () => string> | null;
+      const entries = `export type Entries = Record<string, ${expected.entry}> | null;
 export const find = (): Entries => ({ label: () => "own" });
 export const label = (self: Entries): string => (void self, "label");`;
       const { is, says } = both({ "entries.ts": entries, "main.ts": main });
-      expect(is).toEqual(["label", "label"]);
-      expect(says).toEqual([]);
+      expect(is).toEqual([expected.runs, expected.runs]);
+      const change = expected.change.map((c) => expect.stringContaining(c));
+      expect(says).toEqual([...change, ...change]);
     });
 
     it("no way to have an instance that the file can't name, where the value's own comes first", () => {

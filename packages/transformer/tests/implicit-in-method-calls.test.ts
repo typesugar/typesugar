@@ -1700,6 +1700,7 @@ export const sum: Either<string, number> = seq: { a << parse(1) } yield: (a + 1)
 
   it("so is one that TypeScript accepts, as the extension is declared on the type too", async () => {
     // `isEven` is for a string, and `isOver` doesn't take the argument that the method takes.
+    // `clamp` is declared nowhere, so `by` calls a method that isn't there.
     const own = `export const isEven = (self: string): boolean => self.length % 2 === 0;
 export const isOver = (self: number): boolean => self > 0;
 export const print = (text: string): void => console.log(text);
@@ -1737,15 +1738,16 @@ void [isEven, isOver];
       "main.ts(11,16) TS2339",
       "main.ts(12,15) TS2339",
       "main.ts(13,15) TS2339",
-      "main.ts(15,21) TS2532",
+      "main.ts(15,32) TS2339",
       "main.ts(16,19) TS2339",
       "main.ts(9,15) TS2339",
+      "own.ts(4,84) TS2339",
     ];
     expect(found(output)).toEqual(left);
     expect(output).toContain("typesugar didn't call the extension 'clamp' here");
     // And what is wrong with the calls besides.
     const strict = found((await cli("check", "--strict")).output);
-    const besides = ["main.ts(13,15) TS2554", "main.ts(16,7) TS2345"];
+    const besides = ["main.ts(13,15) TS2554", "main.ts(15,21) TS2532"];
     expect(strict).toEqual([...left, ...besides].sort());
   });
 

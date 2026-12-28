@@ -27,6 +27,7 @@
 import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
+import type * as ts from "typescript";
 import { hashFileOnDisk } from "./file-hash.js";
 
 /**
@@ -74,11 +75,21 @@ export function answerNow(question: Question, name: string): string {
   return crypto.createHash("sha256").update(JSON.stringify(answer)).digest("hex").slice(0, 16);
 }
 
+/** An import: the file it is in, its specifier, the file it leads to, if any, and its module format. */
+export type ResolvedImport = readonly [
+  file: string,
+  specifier: string,
+  leadsTo: string | null,
+  mode: ts.ResolutionMode,
+];
+
 /** What the macros read during one transform. */
 export interface ExpansionReads {
   /** Files whose text or bytes were read. */
   readonly files: Set<string>;
   readonly answers: readonly RecordedAnswer[];
+  /** Imports that weren't written, and that something was decided by. */
+  readonly imports: readonly ResolvedImport[];
   /** Every file of the project was looked at, such as for a list of its modules. */
   readonly ofWholeProject: boolean;
   /** What was read that can't be asked again, if anything. */
@@ -91,6 +102,7 @@ interface Collecting {
   // Optional: an older copy of this package may have made the record.
   readonly answers?: Map<string, RecordedAnswer>;
   readonly notCacheable?: Set<string>;
+  readonly imports?: Map<string, ResolvedImport>;
   ofWholeProject?: boolean;
 }
 
@@ -120,6 +132,17 @@ export function recordAnswer(question: Question, name: string): void {
   answers.set(key, [question, name, answerNow(question, name)]);
 }
 
+/** Record that the expansion in progress asks where an import that `file` may not have leads to. */
+export function recordImport(
+  file: string,
+  specifier: string,
+  leadsTo: string | undefined,
+  mode: ts.ResolutionMode
+): void {
+  const to = leadsTo === undefined ? null : path.normalize(leadsTo);
+  state[CURRENT_KEY]?.imports?.set(`${mode} ${specifier} ${file}`, [file, specifier, to, mode]);
+}
+
 /** Record that the expansion in progress looks at every file of the project. */
 export function recordProjectRead(): void {
   const current = state[CURRENT_KEY];
@@ -146,7 +169,8 @@ export function collectFileDependencies<T>(
   const previous = state[CURRENT_KEY];
   const answers = new Map<string, RecordedAnswer>();
   const notCacheable = new Set<string>();
-  const current: Collecting = { files: new Set(), onFirstRead, answers, notCacheable };
+  const imports = new Map<string, ResolvedImport>();
+  const current: Collecting = { files: new Set(), onFirstRead, answers, notCacheable, imports };
   state[CURRENT_KEY] = current;
   try {
     const result = fn();
@@ -154,6 +178,7 @@ export function collectFileDependencies<T>(
       result,
       files: current.files,
       answers: [...answers.values()],
+      imports: [...imports.values()],
       ofWholeProject: !!current.ofWholeProject,
       notCacheable: [...notCacheable],
     };

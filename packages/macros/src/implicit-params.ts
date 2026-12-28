@@ -7,6 +7,7 @@
 import * as ts from "typescript";
 import { isSyntheticNode, type MacroContext, skipErasures } from "@typesugar/core";
 import { addedInstances } from "./added-instances.js";
+import { mayTakeImplicits } from "./implicit-files.js";
 import { isImplicitParameter, nameOf } from "./implicit-names.js";
 
 /** A call whose `= implicit()` parameters are filled in. */
@@ -108,9 +109,9 @@ export function unfilledImplicitCallee(
 ): string | undefined {
   const checker = host.typeChecker;
   const through = implicitCallTarget(host, call);
-  const decl =
-    through ??
-    (checker.getResolvedSignature(call)?.getDeclaration() as ts.SignatureDeclaration | undefined);
+  const signature = through ? undefined : checker.getResolvedSignature(call);
+  if (signature && !mayTakeImplicits(host.program, signature)) return undefined;
+  const decl = through ?? (signature?.getDeclaration() as ts.SignatureDeclaration | undefined);
   if (!decl?.parameters) return undefined;
   const { count: filled } = filledArguments(checker, writtenArguments(call));
   // `f.call(thisArg, x)` fills f's first parameter with its second argument.
@@ -174,9 +175,13 @@ export function hasImplicitParams(
 }
 
 /** Has the function with `signature` any? */
-export function takesInstance(checker: ts.TypeChecker, signature: ts.Signature): boolean {
+export function takesInstance(
+  { program, typeChecker }: Pick<MacroContext, "program" | "typeChecker">,
+  signature: ts.Signature
+): boolean {
+  if (!mayTakeImplicits(program, signature)) return false;
   const decl = signature.getDeclaration() as ts.SignatureDeclaration | undefined;
-  return !!decl?.parameters && hasImplicitParams(decl, checker);
+  return !!decl?.parameters && hasImplicitParams(decl, typeChecker);
 }
 
 /**

@@ -22,12 +22,6 @@ import {
   Read,
   Write,
   SqlRow,
-  stringMeta,
-  numberMeta,
-  booleanMeta,
-  dateMeta,
-  nullable,
-  optional,
   
   // Fragment combinators
   andTyped,
@@ -79,27 +73,26 @@ interface User {
 
 // @derive(Meta) generates UserMeta (a Read<User> & Write<User>), roughly:
 // const UserMeta: Read<User> & Write<User> = {
-//   _tag: "Meta",
 //   columns: ["id", "name", "email", "is_active", "created_at", "updated_at"],
 //
 //   read: (row: SqlRow): User | null => ({
-//     id: numberMeta.unsafeGet(row.id),
-//     name: stringMeta.unsafeGet(row.name),
-//     email: stringMeta.unsafeGet(row.email),
-//     isActive: booleanMeta.unsafeGet(row.is_active),
-//     createdAt: dateMeta.unsafeGet(row.created_at),
-//     updatedAt: nullable(dateMeta).get(row.updated_at),
+//     id: Meta.number.unsafeGet(row.id),
+//     name: Meta.string.unsafeGet(row.name),
+//     email: Meta.string.unsafeGet(row.email),
+//     isActive: Meta.boolean.unsafeGet(row.is_active),
+//     createdAt: Meta.date.unsafeGet(row.created_at),
+//     updatedAt: Meta.nullable(Meta.date).get(row.updated_at),
 //   }),
 //
 //   unsafeRead: (row: SqlRow): User => UserMeta.read(row)!,
 //
 //   write: (user: User): readonly unknown[] => [
-//     numberMeta.put(user.id),
-//     stringMeta.put(user.name),
-//     stringMeta.put(user.email),
-//     booleanMeta.put(user.isActive),
-//     dateMeta.put(user.createdAt),
-//     nullable(dateMeta).put(user.updatedAt),
+//     Meta.number.put(user.id),
+//     Meta.string.put(user.name),
+//     Meta.string.put(user.email),
+//     Meta.boolean.put(user.isActive),
+//     Meta.date.put(user.createdAt),
+//     Meta.nullable(Meta.date).put(user.updatedAt),
 //   ],
 // };
 
@@ -116,23 +109,22 @@ interface AuditLog {
 
 // @derive(Meta) generates AuditLogMeta the same way:
 // const AuditLogMeta: Read<AuditLog> & Write<AuditLog> = {
-//   _tag: "Meta",
 //   columns: ["id", "user_id", "action", "timestamp"],
 //
 //   read: (row: SqlRow): AuditLog | null => ({
-//     id: numberMeta.unsafeGet(row.id),
-//     userId: numberMeta.unsafeGet(row.user_id),
-//     action: stringMeta.unsafeGet(row.action),
-//     timestamp: dateMeta.unsafeGet(row.timestamp),
+//     id: Meta.number.unsafeGet(row.id),
+//     userId: Meta.number.unsafeGet(row.user_id),
+//     action: Meta.string.unsafeGet(row.action),
+//     timestamp: Meta.date.unsafeGet(row.timestamp),
 //   }),
 //
 //   unsafeRead: (row: SqlRow): AuditLog => AuditLogMeta.read(row)!,
 //
 //   write: (log: AuditLog): readonly unknown[] => [
-//     numberMeta.put(log.id),
-//     numberMeta.put(log.userId),
-//     stringMeta.put(log.action),
-//     dateMeta.put(log.timestamp),
+//     Meta.number.put(log.id),
+//     Meta.number.put(log.userId),
+//     Meta.string.put(log.action),
+//     Meta.date.put(log.timestamp),
 //   ],
 // };
 
@@ -225,11 +217,11 @@ const usersWithRecentActivity = sql$<User & { lastAction: string }>`
  * a user through UserMeta writes all six, id included.)
  */
 const NewUserWrite = deriveWrite<Omit<User, "id">>({
-  name: { meta: stringMeta },
-  email: { meta: stringMeta },
-  isActive: { meta: booleanMeta },
-  createdAt: { meta: dateMeta },
-  updatedAt: { meta: nullable(dateMeta) },
+  name: { meta: Meta.string },
+  email: { meta: Meta.string },
+  isActive: { meta: Meta.boolean },
+  createdAt: { meta: Meta.date },
+  updatedAt: { meta: Meta.nullable(Meta.date) },
 });
 
 /**
@@ -289,9 +281,9 @@ function findUserIO(id: number): ConnectionIO<User | null> {
 
 /** The columns an audit_log INSERT writes (user_id, action, timestamp). */
 const NewAuditLogWrite = deriveWrite<Omit<AuditLog, "id">>({
-  userId: { meta: numberMeta },
-  action: { meta: stringMeta },
-  timestamp: { meta: dateMeta },
+  userId: { meta: Meta.number },
+  action: { meta: Meta.string },
+  timestamp: { meta: Meta.date },
 });
 
 /**
@@ -443,7 +435,7 @@ function buildUserQuery(filters: {
 
 async function main() {
   // Stands in for a driver: it prints each statement and answers with one row.
-  // With a real one: Transactor.fromPool(new pg.Pool(), pgPool), pgPool from "@typesugar/sql/pg".
+  // With a real one: Transactor.fromPool(new pg.Pool()), and import "@typesugar/sql/pg".
   const printed: Connection<typeof console> = {
     dialect: postgres,
     run: (out, text, params) => {

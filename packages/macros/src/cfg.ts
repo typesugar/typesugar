@@ -166,7 +166,7 @@ export function evaluateConditionOrReport(
 }
 
 // =============================================================================
-// Expansion shared by cfg() / @cfgAttr and config.when()
+// Expansion shared by cfg() and config.when()
 // =============================================================================
 
 /** The text of a string literal condition, or undefined for anything else. */
@@ -217,34 +217,6 @@ export function expandConditionalExpression(
   return checkAsWritten(factory.createPartiallyEmittedExpression(selected), leftOut);
 }
 
-/**
- * Expand `@name(condition)`: the declaration without the decorator, or an empty
- * statement in its place when the condition is false.
- */
-export function expandConditionalDeclaration(
-  ctx: MacroContext,
-  decorator: ts.Decorator,
-  target: ts.Declaration,
-  args: readonly ts.Expression[],
-  name: string,
-  evaluate: (condition: string) => boolean
-): ts.Node {
-  if (args.length !== 1) {
-    ctx.reportError(decorator, `@${name} expects exactly one argument: @${name}(condition)`);
-    return target;
-  }
-
-  const condition = conditionText(args[0]);
-  if (condition === undefined) {
-    ctx.reportError(decorator, `@${name}: argument must be a string literal condition`);
-    return target;
-  }
-
-  const isActive = evaluateConditionOrReport(ctx, decorator, condition, evaluate);
-  if (isActive === undefined) return target;
-  return isActive ? stripDecorator(ctx, target, decorator) : ctx.factory.createEmptyStatement();
-}
-
 // =============================================================================
 // cfg() — Expression-level conditional compilation
 // =============================================================================
@@ -252,6 +224,7 @@ export function expandConditionalDeclaration(
 export const cfgMacro = defineExpressionMacro({
   name: "cfg",
   module: "typesugar",
+  mustExpand: true,
   description:
     "Conditional compilation: include an expression only when a condition is true at compile time.",
 
@@ -293,6 +266,7 @@ function hasOverloads(target: ts.Declaration): boolean {
 export const cfgAttrMacro = defineAttributeMacro({
   name: "cfgAttr",
   module: "typesugar",
+  mustExpand: true,
   description: "Conditionally include a declaration based on a compile-time condition.",
   validTargets: ["class", "method", "property", "function"] as AttributeTarget[],
   form: "tag",
@@ -327,14 +301,19 @@ export const cfgAttrMacro = defineAttributeMacro({
       ctx.reportError(decorator, "@cfgAttr can't remove a function that has overloads.");
       return target;
     }
-    return expandConditionalDeclaration(
-      ctx,
-      decorator,
-      target,
-      args,
-      "cfgAttr",
-      evaluateCfgCondition
-    );
+    if (args.length !== 1) {
+      ctx.reportError(decorator, "@cfgAttr expects exactly one argument: @cfgAttr(condition)");
+      return target;
+    }
+    const condition = conditionText(args[0]);
+    if (condition === undefined) {
+      ctx.reportError(decorator, "@cfgAttr: argument must be a string literal condition");
+      return target;
+    }
+
+    const isActive = evaluateConditionOrReport(ctx, decorator, condition, evaluateCfgCondition);
+    if (isActive === undefined) return target;
+    return isActive ? stripDecorator(ctx, target, decorator) : ctx.factory.createEmptyStatement();
   },
 });
 

@@ -39,7 +39,7 @@
  *     : ConnectionIO.execute(insertDefaultUser).map(() => null));
  *
  * // Execute with transaction
- * const transactor = Transactor.fromPool(new pg.Pool(), pgPool); // pgPool: "@typesugar/sql/pg"
+ * const transactor = Transactor.fromPool(new pg.Pool()); // with import "@typesugar/sql/pg"
  * const result = await transactor.transact(program);
  * ```
  *
@@ -66,10 +66,6 @@ export {
   assertSafeIdentifier,
   renderFragment,
 } from "./dialect.js";
-
-// Legacy ConnectionIO/Transactor (simple, lightweight)
-export { ConnectionIO as SimpleConnectionIO, Transactor as SimpleTransactor } from "./types.js";
-export type { DbConnection as SimpleDbConnection } from "./types.js";
 
 // ============================================================================
 // SQL Typeclasses — Doobie-style type mapping with auto-derivation
@@ -107,37 +103,6 @@ export type {
 // Use @derive(Read), @derive(Write), @derive(Codec), @derive(Meta) to generate
 // instances. The macro *definitions* import `typescript` and live in the
 // `./macros` entry (PEP-050), not in this runtime `.` entry.
-
-// Legacy Meta exports (deprecated - use typeclasses.ts)
-// remove-in 1.0.0: the Legacy* types
-export type {
-  Get as LegacyGet,
-  Put as LegacyPut,
-  Meta as LegacyMeta,
-  Read as LegacyRead,
-  Write as LegacyWrite,
-  SqlRow as LegacySqlRow,
-  SqlTypeName as LegacySqlTypeName,
-} from "./meta.js";
-
-export {
-  makeGet,
-  makePut,
-  makeMeta,
-  stringMeta,
-  numberMeta,
-  intMeta,
-  bigintMeta,
-  booleanMeta,
-  dateMeta,
-  dateOnlyMeta,
-  uuidMeta,
-  jsonMeta,
-  bufferMeta,
-  nullable,
-  optional,
-  arrayMeta,
-} from "./meta.js";
 
 // ============================================================================
 // Typed Fragments — Type-tracked SQL composition
@@ -214,7 +179,7 @@ export type { SelfRunningQueryable } from "./queryable.js";
 import { Fragment, SqlParam } from "./types.js";
 import { SegmentBuilder, isFragmentLike } from "./dialect.js";
 import { TypedFragment } from "./typed-fragment.js";
-import type { SqlRow as _SqlRow } from "./meta.js";
+import type { SqlRow as _SqlRow } from "./row.js";
 
 /** Splice segments + interpolations, inlining Fragment/TypedFragment interpolations. */
 function buildSegments(

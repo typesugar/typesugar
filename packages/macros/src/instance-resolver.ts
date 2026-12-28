@@ -39,7 +39,6 @@ import { getDerivedCallCheck } from "./derived-call-check.js";
 import {
   firstUnresolvedTagReport,
   followTypeclassSymbol,
-  instanceTypeclassRef,
   isSameTypeclass,
   sameTypeclassRef,
   typeclassCacheKey,
@@ -72,6 +71,12 @@ import {
   type ScannerCheckerFailure,
 } from "./instance-scanner.js";
 import { isBuiltinObjectType } from "./derived-in-place.js";
+import {
+  isGenericDeclaration,
+  isSameDeclaration,
+  isTypeDeclaration,
+  typeFunctionResult,
+} from "./type-declarations.js";
 import { isOneType, isOtherUse, isSameReference, whyNotServed } from "./one-type.js";
 import { isTagNeeded, keptBy, supposed, withoutTags, type ImportedName } from "./supposed.js";
 import { isNamedInTag } from "./tag-agreement.js";
@@ -387,13 +392,9 @@ export function isDefaultInstantiation(
   const sym = declared.aliasSymbol ?? declared.symbol;
   if (!sym || inst === declared) return false;
   if (inst.aliasSymbol !== sym && (declared.aliasSymbol || inst.symbol !== sym)) return false;
-  const decl = sym.declarations?.find(
-    (d): d is ts.InterfaceDeclaration | ts.TypeAliasDeclaration | ts.ClassDeclaration =>
-      (ts.isInterfaceDeclaration(d) || ts.isTypeAliasDeclaration(d) || ts.isClassDeclaration(d)) &&
-      (d.typeParameters?.length ?? 0) > 0
-  );
-  const params = decl?.typeParameters;
-  if (!params || !params.every((tp) => tp.default)) return false;
+  const decl = sym.declarations?.find(isGenericDeclaration);
+  if (!decl?.typeParameters.every((tp) => tp.default)) return false;
+  const params = decl.typeParameters;
   try {
     if (checker.getDeclaredTypeOfSymbol(sym) !== declared) return false;
     const args =
@@ -409,7 +410,7 @@ export function isDefaultInstantiation(
     // A declaration the checker can't resolve: no match, so an instance
     // declared for `Box` may not be found for `Box<string>`. Said, not
     // swallowed (CLAUDE.md).
-    onFailure(decl!, error, `matching '${sym.name}' against its default type arguments`);
+    onFailure(decl, error, `matching '${sym.name}' against its default type arguments`);
     return false;
   }
 }
@@ -961,25 +962,21 @@ function resolveFromLocalScope(
   // And, for a use site, the companions this file's `@derive` annotations
   // will generate, so a use ABOVE the declaration (visited before the derive
   // expands) finds `P.Eq` as a use below it does. One already synthesized is
-  // the same instance: not added twice.
+  // the same instance, which `pickResult` tells by its origin.
   const annotated = useSite
     ? scanner
-        .scanLocalDeriveCompanions(typeChecker, sourceFile, ctx.program, scanWarnings(ctx))
+        .scanDeriveCompanions(typeChecker, sourceFile, ctx.program, scanWarnings(ctx))
         .filter(
           (inst) =>
             isSameTypeclass(inst, ref) &&
-            !synthesized.some(
-              (s) =>
-                s.exportName === inst.exportName && isSameTypeclass(s, instanceTypeclassRef(inst))
-            ) &&
             (!inst.origin ||
               companionAssignedBefore(useSite, inst.origin, typeChecker, scanWarnings(ctx)))
         )
     : [];
-  const candidates =
-    synthesized.length > 0 || annotated.length > 0
-      ? [...scanned, ...synthesized, ...annotated]
-      : scanned;
+  const companions = [...synthesized, ...annotated].filter(
+    (inst) => !useSite || isReadable(ctx, { ...inst, source: "local-scope" }, useSite)
+  );
+  const candidates = companions.length > 0 ? [...scanned, ...companions] : scanned;
   const matches = filterMatches(
     typeChecker,
     candidates,
@@ -1740,16 +1737,15 @@ export function homeModules(ctx: AskingContext, tc: TypeclassRef): readonly Impo
 /** The entry of the package that declares the typeclass, if the file can import it. */
 export function declaringModule(ctx: AskingContext, tc: TypeclassRef): readonly ImportedModule[] {
   const name = declaringPackage(tc);
-  return name ? moduleAt(ctx, name, declaringFile(tc)) : [];
+  return name ? moduleAt(ctx, name) : [];
 }
 
 /** `specifier` as if the file imported it, so an emitted import of it resolves the same way. */
 function moduleAt(
   { typeChecker, program, sourceFile }: AskingContext,
-  specifier: string,
-  member?: ts.SourceFile
+  specifier: string
 ): readonly ImportedModule[] {
-  const file = packageModule(program, specifier, sourceFile, member);
+  const file = packageModule(program, specifier, sourceFile);
   const module = file && file !== sourceFile && typeChecker.getSymbolAtLocation(file);
   if (!module) return [];
   return [{ specifier, resolvedPath: file.fileName, module, namedImports: [] }];
@@ -2046,7 +2042,7 @@ export function otherFits(
  *   importSpecifier)`, which injects the import (aliased if the name clashes).
  */
 export function buildInstanceReference(
-  ctx: Pick<MacroContext, "factory" | "ensureImport">,
+  ctx: Pick<MacroContext, "factory" | "ensureImport" | "typeChecker" | "sourceFile">,
   resolved: ResolvedInstance
 ): ts.Expression {
   const f = ctx.factory;
@@ -2056,17 +2052,87 @@ export function buildInstanceReference(
   if (resolved.source !== "local-scope" && resolved.importSpecifier) {
     return buildImportedReference(ctx, resolved.exportName, resolved.importSpecifier);
   }
-  return buildDottedReference(f, resolved.exportName);
+  return isCompanionOfBlock(resolved)
+    ? buildCompanionReference(ctx, resolved, undefined)
+    : buildDottedReference(f, resolved.exportName);
 }
 
 /** Is it the companion of a type that a function or a namespace of the file declares? */
-export function isCompanionOfBlock({ source, detectedVia, origin }: ResolvedInstance): boolean {
+export function isCompanionOfBlock({
+  source,
+  detectedVia,
+  origin,
+}: Pick<ResolvedInstance, "source" | "detectedVia" | "origin">): boolean {
   return (
     source === "local-scope" &&
     detectedVia === "derived" &&
     !!origin?.parent &&
     !ts.isSourceFile(origin.parent)
   );
+}
+
+/**
+ * How `at` names `declaration`, a type or a namespace of the file: `Item` in the block that declares
+ * it, and `Shop.Item` where only the namespace is in scope. Undefined where neither means it, or a
+ * value of that name is another one's. Without a place, or in code that has none, what the top of
+ * the file reads.
+ */
+export function typeNameAt(
+  { typeChecker: checker, sourceFile }: Pick<MacroContext, "typeChecker" | "sourceFile">,
+  declaration: ts.DeclarationStatement,
+  at: ts.Node | undefined
+): string | undefined {
+  const written = at && ts.getOriginalNode(at);
+  const site = written && !isSyntheticNode(written) ? written : sourceFile;
+  const nameOf = (declared: ts.DeclarationStatement): string | undefined => {
+    const name = declared.name && ts.isIdentifier(declared.name) ? declared.name.text : undefined;
+    if (!name) return undefined;
+    const meaning = (flags: ts.SymbolFlags, from: ts.Node): ts.Symbol | undefined =>
+      checker.resolveName(name, from, flags, false);
+    const { Type, Namespace, Value } = ts.SymbolFlags;
+    const isMeant =
+      meaning(ts.isModuleDeclaration(declared) ? Namespace : Type, site)?.declarations?.includes(
+        declared
+      ) && meaning(Value, site) === meaning(Value, declared);
+    if (isMeant) return name;
+    // `namespace Shop.Back { … }` exports `Back`.
+    const isExported =
+      ts.isModuleDeclaration(declared.parent) ||
+      (ts.isModuleBlock(declared.parent) &&
+        (ts.getCombinedModifierFlags(declared) & ts.ModifierFlags.Export) !== 0);
+    if (!isExported) return undefined;
+    const block = ts.isModuleBlock(declared.parent) ? declared.parent.parent : declared.parent;
+    const outer = nameOf(block as ts.ModuleDeclaration);
+    return outer && `${outer}.${name}`;
+  };
+  return nameOf(declaration);
+}
+
+/**
+ * Can `at` read `instance`? Always, but for a companion: that of a type that a block declares needs a
+ * name for the type there ({@link typeNameAt}), and that of a type of another file has to be
+ * exported.
+ */
+export function isReadable(
+  ctx: Pick<MacroContext, "typeChecker" | "sourceFile">,
+  instance: Pick<ResolvedInstance, "source" | "detectedVia" | "origin" | "importSpecifier">,
+  at: ts.Node | undefined
+): boolean {
+  const { origin, source, importSpecifier } = instance;
+  if (source === "module-scan") return importSpecifier !== undefined;
+  if (!isCompanionOfBlock(instance) || !origin || !isTypeDeclaration(origin)) return true;
+  return typeNameAt(ctx, origin, at) !== undefined;
+}
+
+/** `Item.Eq`, or `Shop.Item.Eq` where only the namespace is in scope. */
+function buildCompanionReference(
+  ctx: Pick<MacroContext, "factory" | "typeChecker" | "sourceFile">,
+  { origin, exportName }: ResolvedInstance,
+  at: ts.Node | undefined
+): ts.Expression {
+  const type = typeNameAt(ctx, origin as ts.DeclarationStatement, at);
+  const member = exportName.slice(exportName.lastIndexOf("."));
+  return buildDottedReference(ctx.factory, type ? type + member : exportName);
 }
 
 /**
@@ -2078,17 +2144,17 @@ export function isCompanionOfBlock({ source, detectedVia, origin }: ResolvedInst
  * alias instead ({@link MacroContext.referenceModuleBinding}): an aliased
  * re-import for an imported instance, a module-level alias const for a
  * same-file one. A dictionary bound in scope at `at` ({@link
- * ResolvedInstance.binding}) is named as is: it was found in that scope. So is
- * the companion of a type that a block declares.
+ * ResolvedInstance.binding}) is named as is: it was found in that scope. The
+ * companion of a type that a block declares is named as `at` reads that type
+ * ({@link typeNameAt}).
  */
 export function buildInstanceReferenceAt(
   ctx: MacroContext,
   resolved: ResolvedInstance,
   at: ts.Node
 ): ts.Expression {
-  if (resolved.binding || isCompanionOfBlock(resolved)) {
-    return buildDottedReference(ctx.factory, resolved.exportName);
-  }
+  if (resolved.binding) return buildDottedReference(ctx.factory, resolved.exportName);
+  if (isCompanionOfBlock(resolved)) return buildCompanionReference(ctx, resolved, at);
   const moduleName =
     resolved.source === "explicit-import" && resolved.localName && !resolved.typeOnlyImport
       ? resolved.localName
@@ -2169,7 +2235,7 @@ export function findInstanceInScopeByName(
 }
 
 /** First identifier of a type string: `"Ord<number>"`-style args → `Ord`. */
-function baseTypeName(s: string): string {
+export function baseTypeName(s: string): string {
   const m = /^[A-Za-z_$][\w$]*/.exec(s.trim());
   return m ? m[0] : s.trim();
 }
@@ -2333,6 +2399,8 @@ export interface ResolvedDoNotationInstance {
   specifier?: string;
   /** `@do-methods` metadata, when the instance declares any. */
   doMeta?: DoNotationMeta;
+  /** The module its `@do-instance-module` tag names. */
+  homeModule?: string;
   /**
    * The brand the instance is declared for, when it was found by the bind's
    * type rather than by the inferred brand (a bind typed `Ok<…>` served by
@@ -2349,10 +2417,10 @@ export interface ResolvedDoNotationInstance {
  * `@impl` declaration or an export of any imported module
  * (side-effect imports and re-exports included).
  *
- * This is the "HKT-aware" variant PEP-052 calls for: brand-keyed by NAME,
- * deliberately not `resolveInstance`'s `ts.Type`-assignability matching —
- * `FlatMap<F>`'s type parameter is a phantom tag (`_ArrayTag`), so
- * type-based matching is impossible for these instances.
+ * This is the "HKT-aware" variant PEP-052 calls for: by the declarations of
+ * the bind's type where the instance names a type or a type function, and by
+ * the brand's NAME otherwise. Not `resolveInstance`'s `ts.Type`-assignability
+ * matching: `FlatMap<F>`'s type parameter can be a phantom tag (`_ArrayTag`).
  */
 // Memoized per (program, file, typeclass, brand): a do-notation-heavy file
 // resolves the same brand once per comprehension (and once per nested
@@ -2379,9 +2447,9 @@ export function resolveDoNotationInstance(
    */
   at?: ts.Node,
   /**
-   * The bind's type. When no instance is declared under the inferred brand,
-   * an instance whose declared type is made of the same declarations serves
-   * it (see {@link instanceCoversType}).
+   * The bind's type: an instance of the brand's name that is for another type
+   * is passed over, and an instance of another name serves it when its declared
+   * type is made of the same declarations (see {@link instanceCoversType}).
    */
   valueType?: ts.Type
 ): ResolvedDoNotationInstance | AmbiguousDoNotationInstance | undefined {
@@ -2415,12 +2483,12 @@ export function doInstanceWithoutTags(
   tc: TypeclassRef,
   brand: string,
   valueType?: ts.Type
-): ResolvedInstance | undefined {
+): ResolvedDoNotationInstance | undefined {
   if (!hasUntagged(ctx, tc)) return undefined;
   const result = withoutTags(ctx.program, () =>
     resolveDoNotationInstanceCached(ctx, tc, brand, defaultScanner, valueType)
   );
-  return result && !("ambiguous" in result) ? result.resolved : undefined;
+  return result && !("ambiguous" in result) ? result : undefined;
 }
 
 function resolveDoNotationInstanceCached(
@@ -2458,33 +2526,41 @@ function resolveDoNotationInstanceUncached(
   scanner: InstanceScanner,
   valueType: ts.Type | undefined
 ): ResolvedDoNotationInstance | { ambiguous: ScopeHit[] } | undefined {
+  // The brand is only the bind's printed name (CLAUDE.md "Deciding what a type
+  // is"), and two libraries' `Option` print the same: an instance of that name
+  // for another type is passed over. One that can't be compared stays, for
+  // only its name says what it is for (`FlatMap<Effect>`, where `Effect` is a
+  // namespace).
+  const covers = (inst: ScannedInstance): boolean | undefined =>
+    valueType && instanceCoversType(ctx.typeChecker, inst, valueType, brand);
+  const find = (match: (inst: ScannedInstance) => boolean) =>
+    findScannedInScope(ctx, tc, match, scanner);
   // Exact brand spelling wins over the `BF`/`_BTag` conventions, so a
   // genuine type named e.g. `RateF` can never shadow a `Rate` instance (or
   // vice versa) just by scan order. Within one of them, two instances are
   // ambiguous.
-  const exactMatch = (inst: ScannedInstance): boolean => baseTypeName(inst.forTypeString) === brand;
-  const conventionMatch = (inst: ScannedInstance): boolean =>
-    brandMatchesForType(baseTypeName(inst.forTypeString), brand);
-  const byName =
-    findScannedInScope(ctx, tc, exactMatch, scanner) ??
-    findScannedInScope(ctx, tc, conventionMatch, scanner);
-  // Last, by type: the brand is the bind's printed name, which is not the
-  // instance's type when the bind is typed as one member of a union
-  // (`Ok<…>` for `Result = Ok | Err`) or through an alias (PEP-062 "match by
-  // type, not by name"; neverthrow case study F7). Only when no instance
-  // carries the brand's name, so the name conventions above keep precedence.
-  const valueParts = !byName && valueType ? declarationsOf(ctx.typeChecker, valueType) : undefined;
-  const typeMatch = (inst: ScannedInstance): boolean =>
-    valueParts !== undefined && instanceCoversType(ctx.typeChecker, inst, valueParts);
-  const hit = byName ?? (valueParts ? findScannedInScope(ctx, tc, typeMatch, scanner) : undefined);
+  const findNamed = (ok: (inst: ScannedInstance) => boolean) =>
+    find((inst) => baseTypeName(inst.forTypeString) === brand && ok(inst)) ??
+    find((inst) => brandMatchesForType(baseTypeName(inst.forTypeString), brand) && ok(inst));
+  // Then by type: a bind typed `Ok<…>` is served by the instance for
+  // `Result = Ok | Err` (PEP-062 "match by type, not by name"). Last, for a
+  // type with no name of its own, the brand it was given decides: `Task<A> |
+  // Retried<A>` is `Task`, whose instance doesn't cover the other member.
+  const ownName = (valueType?.aliasSymbol ?? valueType?.getSymbol())?.name;
+  const hit =
+    findNamed((inst) => covers(inst) !== false) ??
+    find((inst) => covers(inst) === true) ??
+    (ownName === brand ? undefined : findNamed(() => true));
   if (!hit) return undefined;
   if (isAmbiguous(hit)) return hit;
+  const forTypeName = baseTypeName(hit.instance.forTypeString);
   return {
     exportName: hit.instance.exportName,
     modulePath: hit.modulePath,
     specifier: hit.exported ? hit.specifier : undefined,
     doMeta: hit.instance.doMeta,
-    brand: byName ? undefined : baseTypeName(hit.instance.forTypeString),
+    homeModule: hit.instance.homeModule,
+    brand: brandMatchesForType(forTypeName, brand) ? undefined : forTypeName,
     resolved: resolvedHit(ctx, tc, hit),
   };
 }
@@ -2496,16 +2572,16 @@ function resolveDoNotationInstanceUncached(
  * no class or interface symbol (a primitive, `null`, an anonymous object, a
  * phantom tag): such a type is not compared this way.
  */
-function declarationsOf(checker: ts.TypeChecker, type: ts.Type): Set<ts.Symbol> | undefined {
+function declarationsOf(checker: ts.TypeChecker, type: ts.Type): ts.Symbol[] | undefined {
   const parts = type.isUnion() ? type.types : [type];
   if (parts.length === 0) return undefined;
-  const out = new Set<ts.Symbol>();
+  const out: ts.Symbol[] = [];
   for (const part of parts) {
     let sym = part.getSymbol();
     if (!sym) return undefined;
     if (sym.flags & ts.SymbolFlags.Alias) sym = checker.getAliasedSymbol(sym);
     if (!(sym.flags & (ts.SymbolFlags.Class | ts.SymbolFlags.Interface))) return undefined;
-    out.add(sym);
+    out.push(sym);
   }
   return out;
 }
@@ -2515,18 +2591,35 @@ function declarationsOf(checker: ts.TypeChecker, type: ts.Type): Set<ts.Symbol> 
  * resolved in the instance's own scope) is made of every declaration the
  * bind's type is made of: `Ok<…>`, `Err<…>`, `Result<…>` and an alias of it
  * are all served by an instance for `Result = Ok | Err`; an unrelated class
- * that happens to share a member's name is not.
+ * that happens to share a member's name is not. An instance for a type function
+ * is for the type that it makes: `Option` for `OptionF { _: Option<this["__kind__"]> }`.
+ * Undefined when the two can't be compared.
  */
-function instanceCoversType(
+export function instanceCoversType(
   checker: ts.TypeChecker,
   inst: ScannedInstance,
-  valueParts: Set<ts.Symbol>
-): boolean {
-  if (!inst.forType) return false;
-  const instParts = declarationsOf(checker, inst.forType);
-  if (!instParts) return false;
-  for (const part of valueParts) if (!instParts.has(part)) return false;
-  return true;
+  valueType: ts.Type,
+  brand: string
+): boolean | undefined {
+  if (!inst.forType) return undefined;
+  const made = typeFunctionResult(inst.forType);
+  const type = made ? checker.getTypeOfSymbol(made) : inst.forType;
+  const alias = valueType.aliasSymbol;
+  if (alias && type.aliasSymbol && isSameDeclaration(alias, type.aliasSymbol)) return true;
+  const instParts = declarationsOf(checker, type);
+  const valueParts = declarationsOf(checker, valueType);
+  const served = (part: ts.Symbol) => instParts?.some((own) => isSameDeclaration(own, part));
+  if (valueParts?.every(served)) return true;
+  // A tag (`_ArrayTag`, `interface TaskF { _tag: "Task" }`): a type without type parameters
+  // says nothing about another one that it may stand for.
+  const isGeneric = (part: ts.Symbol) => part.declarations?.some(isGenericDeclaration);
+  if (!made && instParts && !instParts.some(isGeneric)) return undefined;
+  // fp's `Option` is `A | null`: never a type that classes and interfaces declare.
+  if (valueParts) return instParts || type.isUnion() ? false : undefined;
+  // `type Stream<A> = { tag: "cons"; … } | { tag: "nil" }`: only its alias
+  // tells it from another `Stream`.
+  const sameName = alias?.name === brand && (instParts || type.aliasSymbol?.name === brand);
+  return sameName ? false : undefined;
 }
 
 function pickResult(

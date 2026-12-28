@@ -90,8 +90,8 @@ export function pow<A>(base: A, exp: number, N: Numeric<A>): A {
     if (e % 2 === 1) {
       result = N.mul(result, b);
     }
-    b = N.mul(b, b);
     e = Math.floor(e / 2);
+    if (e > 0) b = N.mul(b, b);
   }
 
   return result;

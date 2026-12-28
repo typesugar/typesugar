@@ -1,5 +1,5 @@
 /**
- * Tests for config-when.ts — config.when expression and attribute macros.
+ * Tests for config-when.ts — the config.when macro.
  *
  * Covers:
  * - configWhenMacro (expression):
@@ -12,12 +12,6 @@
  *   * Equality predicates (`contracts.mode == 'full'`).
  *   * Arity errors (too few / too many args).
  *   * Non-string-literal condition error.
- * - configWhenAttrMacro (attribute):
- *   * Function declaration: kept (decorator stripped) when true; empty stmt when false.
- *   * Class declaration: same.
- *   * Variable statement: same.
- *   * Arity error (zero or two args).
- *   * Non-string-literal condition error.
  * - State isolation: config.reset() in beforeEach/afterEach.
  */
 
@@ -27,7 +21,7 @@ import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
 import { createMacroContext, config } from "@typesugar/core";
-import { configWhenMacro, configWhenAttrMacro } from "./config-when.js";
+import { configWhenMacro } from "./config-when.js";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -118,58 +112,6 @@ function runExpressionMacro(source: string): {
   }
 }
 
-/**
- * Run the attribute macro. Picks the first declaration matching `pick` and
- * runs expand against a synthesised decorator with the given args.
- */
-function runAttributeMacro(
-  source: string,
-  pick: (sf: ts.SourceFile) => ts.Node | undefined,
-  argFactories: ((factory: ts.NodeFactory) => ts.Expression)[]
-): {
-  nodes: ts.Node[];
-  diagnostics: ReturnType<ReturnType<typeof createMacroContext>["getDiagnostics"]>;
-  printed: string[];
-} {
-  const { program, sourceFile, cleanup } = createProgramFromSource(source);
-  try {
-    const target = pick(sourceFile);
-    if (!target) throw new Error("Test target not found");
-
-    let collected: ts.Node[] = [];
-    let diags: ReturnType<ReturnType<typeof createMacroContext>["getDiagnostics"]> = [];
-    const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed });
-    const printed: string[] = [];
-
-    const transformerFactory: ts.TransformerFactory<ts.SourceFile> = (transformContext) => {
-      const ctx = createMacroContext(program, sourceFile, transformContext);
-      const args = argFactories.map((f) => f(ctx.factory));
-      const dummyDecorator = ctx.factory.createDecorator(
-        ctx.factory.createCallExpression(
-          ctx.factory.createPropertyAccessExpression(
-            ctx.factory.createIdentifier("config"),
-            ctx.factory.createIdentifier("when")
-          ),
-          undefined,
-          args
-        )
-      );
-      const result = configWhenAttrMacro.expand(ctx, dummyDecorator, target, args);
-      collected = Array.isArray(result) ? result : [result];
-      for (const n of collected) {
-        printed.push(printer.printNode(ts.EmitHint.Unspecified, n, sourceFile));
-      }
-      diags = ctx.getDiagnostics();
-      return (sf) => sf;
-    };
-
-    ts.transform(sourceFile, [transformerFactory]);
-    return { nodes: collected, diagnostics: diags, printed };
-  } finally {
-    cleanup();
-  }
-}
-
 // ---------------------------------------------------------------------------
 // State isolation: reset config before/after each test
 // ---------------------------------------------------------------------------
@@ -191,12 +133,6 @@ describe("macro metadata", () => {
     expect(configWhenMacro.kind).toBe("expression");
     expect(configWhenMacro.name).toBe("config.when");
     expect(configWhenMacro.module).toBe("@typesugar/core");
-  });
-
-  it("configWhenAttrMacro is an attribute macro with class/function/method/property targets", () => {
-    expect(configWhenAttrMacro.kind).toBe("attribute");
-    expect(configWhenAttrMacro.name).toBe("config.when");
-    expect(configWhenAttrMacro.validTargets).toEqual(["class", "method", "property", "function"]);
   });
 });
 
@@ -345,147 +281,6 @@ describe("configWhenMacro (expression)", () => {
     expect(diagnostics[0].severity).toBe("error");
     expect(diagnostics[0].message).toMatch(/string literal/);
     expect(ts.isCallExpression(expanded)).toBe(true);
-  });
-});
-
-// ===========================================================================
-// configWhenAttrMacro — attribute form
-// ===========================================================================
-
-describe("configWhenAttrMacro (attribute)", () => {
-  it("keeps a function declaration (decorator stripped) when the condition is true", () => {
-    config.set({ debug: true });
-    const source = `function hello(): number { return 1; }`;
-    const { nodes, diagnostics, printed } = runAttributeMacro(
-      source,
-      (sf) => sf.statements.find(ts.isFunctionDeclaration),
-      [(f) => f.createStringLiteral("debug")]
-    );
-
-    expect(diagnostics).toEqual([]);
-    expect(nodes.length).toBe(1);
-    expect(ts.isFunctionDeclaration(nodes[0])).toBe(true);
-    // Stripping a decorator that was never attached is a no-op; the resulting
-    // declaration must still be a function called `hello`.
-    expect((nodes[0] as ts.FunctionDeclaration).name?.text).toBe("hello");
-    expect(printed[0]).toContain("hello");
-  });
-
-  it("replaces a function declaration with an empty statement when the condition is false", () => {
-    config.set({ debug: false });
-    const source = `function hello(): number { return 1; }`;
-    const { nodes, diagnostics } = runAttributeMacro(
-      source,
-      (sf) => sf.statements.find(ts.isFunctionDeclaration),
-      [(f) => f.createStringLiteral("debug")]
-    );
-
-    expect(diagnostics).toEqual([]);
-    expect(nodes.length).toBe(1);
-    expect(nodes[0].kind).toBe(ts.SyntaxKind.EmptyStatement);
-  });
-
-  it("keeps a class declaration when the condition is true", () => {
-    config.set({ features: { experimental: true } });
-    const source = `class Widget { x = 1; }`;
-    const { nodes, diagnostics } = runAttributeMacro(
-      source,
-      (sf) => sf.statements.find(ts.isClassDeclaration),
-      [(f) => f.createStringLiteral("features.experimental")]
-    );
-
-    expect(diagnostics).toEqual([]);
-    expect(nodes.length).toBe(1);
-    expect(ts.isClassDeclaration(nodes[0])).toBe(true);
-    expect((nodes[0] as ts.ClassDeclaration).name?.text).toBe("Widget");
-  });
-
-  it("replaces a class declaration with an empty statement when the condition is false", () => {
-    config.set({ features: { experimental: false } });
-    const source = `class Widget { x = 1; }`;
-    const { nodes, diagnostics } = runAttributeMacro(
-      source,
-      (sf) => sf.statements.find(ts.isClassDeclaration),
-      [(f) => f.createStringLiteral("features.experimental")]
-    );
-
-    expect(diagnostics).toEqual([]);
-    expect(nodes.length).toBe(1);
-    expect(nodes[0].kind).toBe(ts.SyntaxKind.EmptyStatement);
-  });
-
-  it("keeps a variable statement when the condition is true", () => {
-    config.set({ debug: true });
-    const source = `const x = 42;`;
-    const { nodes, diagnostics } = runAttributeMacro(
-      source,
-      (sf) => sf.statements.find(ts.isVariableStatement),
-      [(f) => f.createStringLiteral("debug")]
-    );
-
-    expect(diagnostics).toEqual([]);
-    expect(nodes.length).toBe(1);
-    // stripDecorator on a variable statement that has no decorators returns
-    // the original node untouched.
-    expect(ts.isVariableStatement(nodes[0])).toBe(true);
-  });
-
-  it("replaces a variable statement with an empty statement when the condition is false", () => {
-    config.set({ debug: false });
-    const source = `const x = 42;`;
-    const { nodes, diagnostics } = runAttributeMacro(
-      source,
-      (sf) => sf.statements.find(ts.isVariableStatement),
-      [(f) => f.createStringLiteral("debug")]
-    );
-
-    expect(diagnostics).toEqual([]);
-    expect(nodes.length).toBe(1);
-    expect(nodes[0].kind).toBe(ts.SyntaxKind.EmptyStatement);
-  });
-
-  it("reports an error and returns the original target when arity is wrong (zero args)", () => {
-    const source = `function hello(): number { return 1; }`;
-    const { nodes, diagnostics } = runAttributeMacro(
-      source,
-      (sf) => sf.statements.find(ts.isFunctionDeclaration),
-      []
-    );
-
-    expect(diagnostics.length).toBe(1);
-    expect(diagnostics[0].severity).toBe("error");
-    expect(diagnostics[0].message).toMatch(/one argument/);
-    expect(nodes.length).toBe(1);
-    expect(ts.isFunctionDeclaration(nodes[0])).toBe(true);
-  });
-
-  it("reports an error and returns the original target when arity is wrong (two args)", () => {
-    const source = `function hello(): number { return 1; }`;
-    const { nodes, diagnostics } = runAttributeMacro(
-      source,
-      (sf) => sf.statements.find(ts.isFunctionDeclaration),
-      [(f) => f.createStringLiteral("debug"), (f) => f.createStringLiteral("extra")]
-    );
-
-    expect(diagnostics.length).toBe(1);
-    expect(diagnostics[0].severity).toBe("error");
-    expect(nodes.length).toBe(1);
-    expect(ts.isFunctionDeclaration(nodes[0])).toBe(true);
-  });
-
-  it("reports an error when the condition argument is not a string literal", () => {
-    const source = `function hello(): number { return 1; }`;
-    const { nodes, diagnostics } = runAttributeMacro(
-      source,
-      (sf) => sf.statements.find(ts.isFunctionDeclaration),
-      [(f) => f.createIdentifier("someVar")]
-    );
-
-    expect(diagnostics.length).toBe(1);
-    expect(diagnostics[0].severity).toBe("error");
-    expect(diagnostics[0].message).toMatch(/string literal/);
-    expect(nodes.length).toBe(1);
-    expect(ts.isFunctionDeclaration(nodes[0])).toBe(true);
   });
 });
 

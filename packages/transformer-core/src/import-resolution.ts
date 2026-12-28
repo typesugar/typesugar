@@ -24,6 +24,7 @@ import {
   cloneNodeDeep,
   declaringFiles,
   filesOfImport,
+  isDefaultLibFile,
   isProjectSource,
   eraseStatement,
 } from "@typesugar/core";
@@ -919,19 +920,6 @@ function macroImportedFrom(
   return null;
 }
 
-/** Is `symbol` the binding of `import { x as y }`, whose name `y` says nothing about what it is? */
-function isRenamedImport(symbol: ts.Symbol): boolean {
-  return !!symbol
-    .getDeclarations()
-    ?.some(
-      (d) =>
-        ts.isImportSpecifier(d) &&
-        d.propertyName &&
-        d.propertyName.text !== "default" &&
-        d.propertyName.text !== d.name.text
-    );
-}
-
 /** A name as a module exports it. */
 interface ModuleExport {
   module: string;
@@ -1229,11 +1217,12 @@ function macroOfSymbol(
   const { Function, Variable, Class, Interface, TypeAlias } = ts.SymbolFlags;
   const isExportable =
     (resolved.flags & (Function | Variable | Class | Interface | TypeAlias)) !== 0;
-  if (!wasImported && !isExportable) return undefined;
+  const files = declaringFiles(resolved);
+  // Nor is a global of TypeScript's library, such as `Array`, to which a package may add members.
+  if (!wasImported && (!isExportable || files.some(isDefaultLibFile))) return undefined;
   // Asked only where a macro is found: it reads the declarations (PEP-072).
   const isExported = () => wasImported || !!resolved.getDeclarations()?.some(isModuleExport);
 
-  const files = declaringFiles(resolved);
   if (files.length === 0) {
     // Under `moduleResolution: node10` typesugar's own re-exports lead nowhere.
     return (
@@ -1261,12 +1250,6 @@ function macroOfSymbol(
       const macro = globalRegistry.getByModuleExport(moduleSpecifier, exportName, kind);
       if (macro && macro.kind === kind && isExported()) {
         return macro;
-      }
-      if (exportName !== macroName && !isRenamedImport(symbol)) {
-        const macroByName = globalRegistry.getByModuleExport(moduleSpecifier, macroName, kind);
-        if (macroByName && macroByName.kind === kind && isExported()) {
-          return macroByName;
-        }
       }
     }
   }

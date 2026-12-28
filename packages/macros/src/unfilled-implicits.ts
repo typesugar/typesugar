@@ -11,23 +11,15 @@
 
 import * as ts from "typescript";
 import {
-  forEachDescendant,
-  getOrCreateWeak,
   hasRestParameter,
   isSyntheticNode,
-  keepFor,
   type MacroContext,
   TS9016,
   TS9017,
   TS9018,
 } from "@typesugar/core";
 import { mayDeclareImplicits } from "./implicit-files.js";
-import {
-  isImplicitDefault,
-  isImplicitParameter,
-  isNamedType,
-  unfilledDefault,
-} from "./implicit-names.js";
+import { isImplicitDefault, isImplicitParameter, unfilledDefault } from "./implicit-names.js";
 import {
   type FillableCall,
   isInComment,
@@ -156,13 +148,16 @@ function reportInPattern(ctx: MacroContext, name: ts.BindingName, report: Report
  * calls that value leaves it out.
  */
 export function reportHiddenInstance(ctx: MacroContext, value: ts.Expression): void {
-  if (!isPassedOn(value) || isSyntheticNode(value) || !programHasImplicits(ctx)) return;
+  if (!isPassedOn(value) || isSyntheticNode(value)) return;
+  // The value comes from its file or from one that this sees. `ctx.sourceFile` can be the copy of a
+  // transformer that ran before.
+  if (!mayDeclareImplicits(ctx.program, value.getSourceFile())) return;
   const { typeChecker: checker } = ctx;
   const own = checker.getTypeAtLocation(value);
   // One overload without an instance may be the one that the place calls: that isn't an error.
   const [signature] =
     [own.getCallSignatures(), own.getConstructSignatures()].find(
-      (all) => all.length > 0 && all.every((s) => takesInstance(checker, s))
+      (all) => all.length > 0 && all.every((s) => takesInstance(ctx, s))
     ) ?? [];
   if (!signature) return;
   const isClass = !own.getCallSignatures().includes(signature);
@@ -358,46 +353,3 @@ export function reportUndefinedInstances(
       .emit();
   });
 }
-
-const programsWithImplicits = new WeakMap<ts.Program, boolean>();
-
-/**
- * Does any function of the program have a parameter that a call gets an instance for? If none does,
- * which function each call calls needn't be asked.
- *
- * Derived from the declarations, per program: a macro adds no such parameter. What is found about a
- * file is kept for the next program while it can't see a change.
- */
-export function programHasImplicits({
-  program,
-  typeChecker: checker,
-}: Pick<MacroContext, "program" | "typeChecker">): boolean {
-  return getOrCreateWeak(programsWithImplicits, program, () => {
-    const files = program.getSourceFiles().filter((file) => mayDeclareImplicits(program, file));
-    return files.some((file) =>
-      keepFor(program)("implicit parameters", file.fileName, () =>
-        possibleParameters(file).some((param) => isImplicitParameter(param, checker))
-      )
-    );
-  });
-}
-
-const possible = new WeakMap<ts.SourceFile, readonly ts.ParameterDeclaration[]>();
-
-/** What a file's functions take whose default calls something, or whose type names one. */
-const possibleParameters = (file: ts.SourceFile): readonly ts.ParameterDeclaration[] =>
-  getOrCreateWeak(possible, file, () => {
-    const found: ts.ParameterDeclaration[] = [];
-    forEachDescendant(file, (node) => {
-      if (!ts.isParameter(node)) return;
-      const { initializer, type } = node;
-      const isPossible =
-        (initializer && has(initializer, ts.isCallExpression)) || (type && has(type, isNamedType));
-      if (isPossible) found.push(node);
-    });
-    return found;
-  });
-
-/** Is `node`, or something in it, `one`? */
-const has = (node: ts.Node, one: (n: ts.Node) => boolean): boolean =>
-  one(node) || ts.forEachChild(node, (child) => has(child, one)) === true;

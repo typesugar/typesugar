@@ -11,6 +11,9 @@ import {
   compiledAttribute,
   compileGenExpression,
 } from "../src/macros/compiled.js";
+// Here and not in the tests: loading them can take longer than a test may.
+import * as index from "../src/index.js";
+import * as macros from "../src/macros.js";
 
 describe("compileGen() expression macro", () => {
   it("should export the compileGen runtime placeholder", () => {
@@ -56,16 +59,12 @@ describe("Compiled macro structure", () => {
     expect(compiled.compileGenExpression).toBeDefined();
   });
 
-  it("should export the runtime placeholders from the package root", async () => {
-    const index = await import("../src/index.js");
-
+  it("should export the runtime placeholders from the package root", () => {
     expect(index.compileGen).toBeDefined();
     expect(index.compiled).toBeDefined();
   });
 
-  it("should export the macro definitions from the ./macros entry", async () => {
-    const macros = await import("../src/macros.js");
-
+  it("should export the macro definitions from the ./macros entry", () => {
     expect(macros.compiledAttribute).toBeDefined();
     expect(macros.compileGenExpression).toBeDefined();
   });

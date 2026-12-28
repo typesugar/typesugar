@@ -5,6 +5,7 @@ import { exportLet } from "../../scripts/tsup-export-let.js";
 export default defineConfig({
   entry: {
     index: "src/index.ts",
+    globals: "src/globals.ts",
     "typeclasses/index": "src/typeclasses/index.ts",
     "typeclasses/flatmap": "src/typeclasses/flatmap.ts",
     "extensions/index": "src/extensions/index.ts",

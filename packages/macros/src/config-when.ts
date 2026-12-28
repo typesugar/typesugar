@@ -1,11 +1,8 @@
 /**
- * config.when Macros
+ * config.when
  *
  * Compile-time conditionals based on the unified configuration system.
  * Uses config.evaluate() from @typesugar/core for condition evaluation.
- *
- * - config.when(condition, thenValue, elseValue?) — expression macro
- * - @config.when(condition) — attribute macro for conditional declarations
  *
  * @example
  * ```typescript
@@ -13,23 +10,16 @@
  *
  * const debug = config.when("debug", () => collectDebugInfo());
  * const mode = config.when("contracts.mode == 'full'", "verbose", "quiet");
- *
- * @config.when("features.experimental")
- * class ExperimentalFeature { }
  * ```
  */
 
-import type * as ts from "typescript";
 import {
   config,
   defineExpressionMacro,
-  defineAttributeMacro,
+  defineRetiredDecorator,
   globalRegistry,
-  type AttributeTarget,
 } from "@typesugar/core";
-import { expandConditionalDeclaration, expandConditionalExpression } from "./cfg.js";
-
-const evaluate = (condition: string): boolean => config.evaluate(condition);
+import { expandConditionalExpression } from "./cfg.js";
 
 export const configWhenMacro = defineExpressionMacro({
   name: "config.when",
@@ -37,20 +27,19 @@ export const configWhenMacro = defineExpressionMacro({
   description: "Conditional compilation based on configuration",
 
   expand: (ctx, callExpr, args) =>
-    expandConditionalExpression(ctx, callExpr, args, "config.when", evaluate),
+    expandConditionalExpression(ctx, callExpr, args, "config.when", (condition) =>
+      config.evaluate(condition)
+    ),
 });
 
-export const configWhenAttrMacro = defineAttributeMacro({
+const configWhenAttribute = defineRetiredDecorator({
   name: "config.when",
   module: "@typesugar/core",
-  exportName: "when",
-  description: "Conditionally include a declaration based on configuration",
-  validTargets: ["class", "method", "property", "function"] as AttributeTarget[],
-
-  expand(ctx, decorator, target: ts.Declaration, args) {
-    return expandConditionalDeclaration(ctx, decorator, target, args, "config.when", evaluate);
-  },
+  instead: 'write `/** @cfgAttr("condition") */`',
+  help:
+    "`@cfgAttr` asks about the `cfgConfig` option. For a condition on the typesugar config, choose " +
+    "a value: `const Feature = config.when(condition, () => class { … })`.",
 });
 
 globalRegistry.register(configWhenMacro);
-globalRegistry.register(configWhenAttrMacro);
+globalRegistry.register(configWhenAttribute);

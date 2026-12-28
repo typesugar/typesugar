@@ -15,7 +15,7 @@
 
 import * as ts from "typescript";
 import { isJSDocTagAtLineStart, isSyntheticNode } from "./ast-utils.js";
-import { decoratorMacro } from "./decorator-macro.js";
+import { decoratorCallee, decoratorMacro, macroCalleeName } from "./decorator-macro.js";
 import type { DiagnosticDescriptor, RichDiagnostic } from "./diagnostics.js";
 
 /** Replace `[start, end)` of `file` with `newText`; an insertion has `start === end`. */
@@ -250,6 +250,8 @@ export interface ImportName {
   typeOnly?: boolean;
   /** It is the module's default export, which `name` names here (`import name from`). Alone. */
   isDefault?: boolean;
+  /** The module to import it from, where that is known. */
+  module?: string;
 }
 
 /**
@@ -486,16 +488,15 @@ export function addDeriveEdit(
 ): FixEdit | undefined {
   const file = sourceFile.fileName;
   const modifiers: readonly ts.Node[] = node.modifiers ?? [];
-  const call = modifiers
-    .filter(ts.isDecorator)
-    .map((d) => d.expression)
-    .filter(ts.isCallExpression)
-    .find(({ expression: callee }) => {
-      if (!ts.isIdentifier(callee)) return false;
-      return checker ? decoratorMacro(checker, callee)?.isDerive : callee.text === "derive";
-    });
-  if (call) {
-    const args = call.arguments;
+  const derive = modifiers.filter(ts.isDecorator).find((decorator) => {
+    const callee = decoratorCallee(decorator);
+    if (!callee) return false;
+    return checker
+      ? decoratorMacro(checker, callee)?.isDerive
+      : macroCalleeName(callee) === "derive";
+  })?.expression;
+  if (derive && ts.isCallExpression(derive)) {
+    const args = derive.arguments;
     if (args.length === 0) return undefined;
     const at = args[args.length - 1].end;
     return { file, start: at, end: at, newText: `, ${name}` };
@@ -745,35 +746,31 @@ export function addStatementAfterEdit(
 
 /** The names a file binds at its top level: imports and declarations. */
 export function topLevelNames(sourceFile: ts.SourceFile): Set<string> {
-  const names = new Set<string>();
-  const addBinding = (name: ts.BindingName): void => {
-    if (ts.isIdentifier(name)) names.add(name.text);
-    else
-      for (const el of name.elements) {
-        if (!ts.isOmittedExpression(el)) addBinding(el.name);
-      }
-  };
-  for (const stmt of sourceFile.statements) {
-    if (ts.isVariableStatement(stmt)) {
-      for (const d of stmt.declarationList.declarations) addBinding(d.name);
-    } else if (ts.isImportDeclaration(stmt)) {
-      const clause = stmt.importClause;
-      if (clause?.name) names.add(clause.name.text);
-      const named = clause?.namedBindings;
-      if (named && ts.isNamespaceImport(named)) names.add(named.name.text);
-      else if (named) for (const el of named.elements) names.add(el.name.text);
-    } else if (
-      (ts.isFunctionDeclaration(stmt) ||
-        ts.isClassDeclaration(stmt) ||
-        ts.isInterfaceDeclaration(stmt) ||
-        ts.isTypeAliasDeclaration(stmt) ||
-        ts.isEnumDeclaration(stmt) ||
-        ts.isModuleDeclaration(stmt) ||
-        ts.isImportEqualsDeclaration(stmt)) &&
-      stmt.name
-    ) {
-      names.add(stmt.name.text);
-    }
+  return new Set(sourceFile.statements.flatMap(namesDeclaredBy));
+}
+
+/** The names that `statement`, an import or a declaration, binds. */
+export function namesDeclaredBy(statement: ts.Statement): string[] {
+  const namesIn = (name: ts.BindingName): string[] =>
+    ts.isIdentifier(name)
+      ? [name.text]
+      : name.elements.flatMap((el) => (ts.isOmittedExpression(el) ? [] : namesIn(el.name)));
+  if (ts.isVariableStatement(statement)) {
+    return statement.declarationList.declarations.flatMap((d) => namesIn(d.name));
   }
-  return names;
+  if (ts.isImportDeclaration(statement)) {
+    const { name, namedBindings } = statement.importClause ?? {};
+    const elements = namedBindings && ts.isNamedImports(namedBindings) && namedBindings.elements;
+    const named = elements || (namedBindings ? [namedBindings as ts.NamespaceImport] : []);
+    return [name, ...named.map((n) => n.name)].flatMap((id) => (id ? [id.text] : []));
+  }
+  const isDeclaration =
+    ts.isFunctionDeclaration(statement) ||
+    ts.isClassDeclaration(statement) ||
+    ts.isInterfaceDeclaration(statement) ||
+    ts.isTypeAliasDeclaration(statement) ||
+    ts.isEnumDeclaration(statement) ||
+    ts.isModuleDeclaration(statement) ||
+    ts.isImportEqualsDeclaration(statement);
+  return isDeclaration && statement.name ? [statement.name.text] : [];
 }

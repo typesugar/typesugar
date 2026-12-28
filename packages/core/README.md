@@ -77,6 +77,7 @@ import { defineExpressionMacro, globalRegistry } from "@typesugar/core";
 const myMacro = defineExpressionMacro({
   name: "myMacro",
   module: "@my-org/my-macros",
+  mustExpand: true,
   description: "Doubles a numeric literal at compile time",
   expand(ctx, callExpr, args) {
     const arg = args[0];
@@ -100,6 +101,7 @@ import { defineTaggedTemplateMacro, globalRegistry } from "@typesugar/core";
 const greetMacro = defineTaggedTemplateMacro({
   name: "greet",
   module: "@my-org/my-macros",
+  mustExpand: true,
   description: "Validates greeting templates at compile time",
   expand(ctx, node) {
     // node is the whole tagged template; node.template holds the text and substitutions.
