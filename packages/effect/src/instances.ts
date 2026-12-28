@@ -10,8 +10,8 @@
  * of, and that is what `summon<Monad<EffectOptionF>>()` reads. The tag names fp
  * by module: a file that uses one of its typeclasses imports it anyway.
  *
- * The functions fix `Effect`'s and `Either`'s error type, so they are called by
- * hand: `effectMonad<HttpError>()`.
+ * The functions for `Effect` and `Either` have no `@impl` tag, so nothing finds them:
+ * call them by hand, with the error type: `effectMonad<HttpError>()`.
  *
  * For `seq:` over `Effect` the generated code calls Effect's functions, such as
  * `Effect.flatMap(fa, f)`. For the other types it calls the instance (`receiver=`

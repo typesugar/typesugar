@@ -54,36 +54,37 @@ This generates:
 
 ## Creating Instances
 
-Tag each instance with `/** @impl Typeclass<Type> */`:
+Tag each instance with `/** @impl */`, and annotate it:
 
 ```typescript
-/** @impl Show<number> */
-const ShowNumber: Show<number> = {
+/** @impl */
+const showNumber: Show<number> = {
   show: (n) => n.toString(),
 };
 
-/** @impl Show<string> */
-const ShowString: Show<string> = {
+/** @impl */
+const showString: Show<string> = {
   show: (s) => `"${s}"`,
 };
 
-/** @impl Show<boolean> */
-const ShowBoolean: Show<boolean> = {
+/** @impl */
+const showBoolean: Show<boolean> = {
   show: (b) => (b ? "true" : "false"),
 };
 ```
 
-A bare `/** @impl */` reads the
-typeclass and type from the `const`'s annotation (`const ShowBoolean:
-Show<boolean>`); with neither a tag argument nor such an annotation it is an
-error. A `const` whose type annotation is `Show<number>` also counts as a
-`Show<number>` instance for resolution, tagged or not.
+The tag reads the typeclass and the type from the annotation. **Without a tag, nothing uses a value by itself**, whatever its annotation says. It can still be called, passed to a function, or used to build another instance:
 
-The typeclass a tag names must be a type in scope where the instance is
-declared (declared there or imported, `import type` included), or written as
-`import("module").Name`. The tag means that declaration, not any typeclass of
-that name: a tag naming a typeclass that isn't in scope is reported, and the
-`const` is not an instance.
+```typescript
+const showHex: Show<number> = { show: (n) => `0x${n.toString(16)}` };
+
+showHex.show(255); // "0xff"
+summon<Show<number>>().show(255); // "255": showNumber has the tag
+```
+
+So a type can have several instances, and the tag says which one is the default. `@derive(…)` and `derived<…>()` ask for an instance already, and need no tag.
+
+The long form, `/** @impl Show<number> */`, names the instance in the tag. Use it where there is no annotation that says it, as for a type constructor (`@impl Functor<Option>`). It has to agree with the annotation, if there is one ([TS9012](/errors/TS9012)). The typeclass it names must be a type in scope there (declared or imported, `import type` included), or written as `import("module").Name`: the tag means that declaration, not any typeclass of that name.
 
 ## Using Typeclasses
 
@@ -97,11 +98,10 @@ const showStr = summon<Show<string>>();
 showStr.show("hello"); // "\"hello\""
 ```
 
-An instance is found in this file, in what the file imports (by name, then any export of
-an imported module), and last in the package that declares the typeclass. So with
+An instance is found in the file, in what it imports, and last in the package that declares the typeclass. So with
 `import type { Ord } from "typesugar"`, which is `@typesugar/std`'s `Ord`,
-`summon<Ord<number>>()` finds std's `ordNumber` and imports it from `@typesugar/std`,
-though the file never imported that package. That includes instances a package exports
+`summon<Ord<number>>()` finds std's `ordNumber` and imports it, though the file never imported that package.
+[Which instance is used](#which-instance) has the order. That includes instances a package exports
 inside a namespace (`@typesugar/fp` exports its instances as `TC.ShowOps.showNumber`
 and so on); `summon` then imports the namespace. The
 typeclass is compared by identity: a renamed import (`Eq as Equal`) or a re-export is the
@@ -174,7 +174,44 @@ Where TypeScript can't be given the function call, the method call is an error t
 
 When TypeScript infers a literal type from the arguments (`max(3, 7)` with `max<A>(a: A, b: A, O: Ord<A> = implicit())` makes `A` the type `3 | 7`), the instance is looked up for its base type, so `Ord<number>` fills `O`.
 
-A typeclass with several type parameters is matched on all of them. For `convert<A, B>(a: A, C: Convert<A, B> = implicit()): B`, an instance for exactly the types of the call comes first. Otherwise its first type must be the same, and the others must fit how the typeclass uses them: what the instance returns must be what the call needs, and it must take what the call passes. A `Convert<string, string[]>` serves a call that needs a `string[] | null`. A typeclass that both returns and takes the type needs the same one. Two that fit equally well are an error.
+A typeclass can have several type parameters. The first type finds the instances, so put the one that the others follow from first. The other types choose between several instances. For `convert<A, B>(a: A, C: Convert<A, B> = implicit()): B`, `const n: number = convert(date)` uses a `Convert<Date, number>` and not a `Convert<Date, string>`. [Which instance is used](#which-instance) decides between those that agree.
+
+#### Types that only the instance says {#deciding-instances}
+
+Nothing in `nodeList(links)` says what the nodes of a `Links` are. The instance does, and TypeScript gives the call its types:
+
+```typescript
+/** @typeclass */
+interface GraphLike<G, N> {
+  nodes(graph: G): Iterable<N>;
+}
+function nodeList<G, N>(graph: G, GL: GraphLike<G, N> = implicit()): N[] {
+  return [...GL.nodes(graph)];
+}
+
+class Links {
+  constructor(readonly to: Map<number, number[]>) {}
+}
+/** @impl */
+const linksGraph: GraphLike<Links, number> = { nodes: (g) => g.to.keys() };
+
+const links = new Links(new Map([[1, [2]]]));
+nodeList(links).map((n) => n + 1); // number[]: TypeScript checks nodeList(links, linksGraph)
+```
+
+So a second parameter such as `E: Eq<N>` gets the instance for `number`, and in a callback `(n) => …` `n` is a `number`. The parameters can be in any order.
+
+An argument of another type than the instance has is an error, [TS9014](/errors/TS9014). If your graph has another type of node, pass its instance by hand: `nodeList(links, otherGraph)`.
+
+A generic instance is held to your value's type in the same way. With `setSink<A>(): Sink<Set<A>, A>` and a set of numbers, `put(numbers, "a")` is checked as `put(numbers, "a", setSink<number>())`. That needs a type which the file can name. For one that it can't, such as a type that its module doesn't export or a class expression, and in a JavaScript file, TypeScript works out the `A` from all the arguments and can take a wider one, as it does for `put(numbers, "a", setSink())` by hand. So give the type a name, and export it.
+
+An editor without typesugar's plugin shows `unknown` for such a type: `nodeList(links)` is an `unknown[]` there. Pass the instance by hand, and it shows the right types too:
+
+```typescript
+nodeList(links, linksGraph).map((n) => n + 1); // number[] in every editor
+```
+
+Where typesugar itself can't write the instance into the call, the type stays `unknown` as well, and you get a warning, [TS9015](/errors/TS9015). Where an argument has the type in it, say so in the parameter, and every editor knows it: `sum<S, A>(s: S & Iterable<A>, …)`.
 
 An `@impl` tag is a comment, and only names and literals are read from it (`Show<Item>`, `Unit<number, "km">`). Annotate an instance for any other type:
 
@@ -183,9 +220,21 @@ An `@impl` tag is a comment, and only names and literals are read from it (`Show
 const showItems: Show<Item[]> = { show: (items) => `${items.length} items` };
 ```
 
-Without the annotation, the types of the instance's own members decide. An instance whose `show` takes another type than `Item[]`, such as `any`, `unknown` or `readonly Item[]`, isn't used.
+Without the annotation, the instance's own members have to agree with the tag. For `@impl Show<Item[]>`, a `show` that takes an `Item[]`, `readonly Item[]` or `any` does. One that takes a `number` doesn't, and the instance isn't used.
 
-`= implicit()` is filled in at calls, not at `new`: pass the instance to a constructor yourself. You can import `implicit` under another name or re-export it. A default that does more than call it (`cfg.show ?? implicit()`) and one inside a destructured parameter (`{ S = implicit() }`) aren't filled in: a call that leaves them out is an error, and one whose argument may not have `S` is a warning. So is an argument for `S` that may be `undefined` (`S?: Show<A>` passed on).
+A constructor's parameter is filled in at `new` and at `super(…)`: `new Walker(graph)`.
+
+Where a parameter can't have a default, its type says that calls fill it in: `Implicit`, in an overload, an interface or a function type.
+
+```typescript
+import type { Implicit } from "typesugar";
+
+type Print = <A>(value: A, S?: Implicit<Show<A>>) => void;
+```
+
+The `.d.ts` that `typesugar build` writes for a library has it too, so the calls in a project that uses the library are filled in. See [Authoring libraries](./authoring-libraries.md) if something else writes yours.
+
+You can import `implicit` under another name or re-export it. A default that does more than call it (`cfg.show ?? implicit()`) and one inside a destructured parameter (`{ S = implicit() }`) aren't filled in: a call that leaves them out is an error, and one whose argument may not have `S` is a warning. So is an argument for `S` that may be `undefined` (`S?: Show<A>` passed on).
 
 Three kinds of call aren't looked at, so a default they leave out throws when it runs: `print.apply(…)`, a tagged template, and a call through a type whose signature has no `S` (`const p: (n: number) => void = print`).
 
@@ -258,13 +307,184 @@ class Point {
 summon<Eq<Point>>().equals(new Point(1, 2), new Point(1, 2)); // true
 ```
 
-### For Generics
+## Generic Instances {#generic-instances}
 
-Not supported yet: an instance that is itself generic (a
-`Show<A[]>` built from a `Show<A>`) cannot be declared. `@impl` on a function
-declaration is ignored with a warning, and `summon<Show<number[]>>()` then fails
-with TS9001. Write a concrete instance per element type (`Show<number[]>`) or
-pass the element instance explicitly.
+An instance can be written once for every `Set<A>`. It is a function with the tag. Its parameters are the instances that it needs:
+
+```typescript
+/** @impl */
+export function showSet<A>(S: Show<A>): Show<Set<A>> {
+  return { show: (set) => `{${[...set].map((x) => S.show(x)).join(", ")}}` };
+}
+```
+
+typesugar then builds the one a type needs, at any depth. `@typesugar/std` has them for arrays, tuples, `Set`, `Map`, `Record` and the readonly forms, so a type with such fields derives with nothing to declare or import:
+
+```typescript
+/** @derive(Eq) */
+interface Money {
+  cents: number;
+}
+
+/** @derive(Eq) */
+interface Order {
+  lines: Map<string, Set<Money>>; // eqMap(eqString, eqSet(Money.Eq))
+}
+```
+
+The output keeps each instance that is built in a variable, and fills it on first use: `(eqSet_Money ??= eqSet(Money.Eq)).equals(…)`. A file builds each one once.
+
+`summon`, `= implicit()`, an instance's method and the fields of a derived `Eq` or `Clone` use them. An operator doesn't yet, and nor do the fields of other derives.
+
+**What can be one.** Each parameter is a typeclass applied to one of the function's own type parameters, the return type is written, and each type parameter is part of the type that it makes an instance for. One that asks for a value, such as `eqBy<A>(key: (a: A) => string)`, can't: typesugar can only pass instances. A tag on a function that can't work is an error, [TS9012](/errors/TS9012), which says why. A generic instance can always be called by hand, `showSet(showNumber)`.
+
+**For several types.** A typeclass can be applied to more than one type, and so can its generic instance. The first type is what it is found by, so it has to mention every type parameter:
+
+```typescript
+/** @typeclass */
+interface Lookup<M, K, V> {
+  get(m: M, key: K): V | undefined;
+}
+
+/** @impl */
+export function mapLookup<K, V>(): Lookup<Map<K, V>, K, V> {
+  return { get: (m, key) => m.get(key) };
+}
+```
+
+The first type finds the instance, and TypeScript checks the others at the call. If an instance makes an `A[]` from a `Set<A>`, a `Set<number>` gives a `number[]` or a `readonly number[]`, but no `string[]`. Where several instances are for the first type, the one that can give what the call needs is used: one that makes a `Map` isn't used for a list. If only the types in their functions differ, as for a `Promise<A>` and a `Promise<A[]>`, that is TS9052, and you pass the one you mean.
+
+`summon` has no call for TypeScript to check, so write the instance's own types there: `summon<Convert<Set<number>, number[]>>()`, not `readonly number[]`. It has to be a type with a name: for an instance that makes a `{ run(): A }`, `summon` finds nothing. A type that is worked out from the first, such as `keyof R`, is taken as you write it.
+
+**For every type under a bound.** `Schema<S, …>` for each `S` that extends `ZodType`, whichever of Zod's classes it is:
+
+```typescript
+/** @impl */
+export function zodSchema<S extends ZodType>(): Schema<S, output<S>> {
+  return { parse: (schema, value) => schema.parse(value) };
+}
+```
+
+The bound has to say something. `S` alone and `S extends {}` would fit nearly every type, so they are TS9012. So is a bound with `null` or `undefined` in it, such as `S extends string | null`. A value of type `any` or `never` meets no bound.
+
+An instance for a bound covers its types, as `Eq<string>` covers `"a"`. So one for the type itself comes before it, and a narrower bound comes before a wider one. A bound can also be narrower than the type of another instance: for a `UserId`, which is a string, `S extends UserId` comes before `Eq<string>`.
+
+A bound is met by what a type has, as everywhere in TypeScript, not by its class. If `class NotFound extends HttpError {}` adds no members, an instance for `S extends NotFound` also serves an `HttpError`. A private member or a brand keeps others out. TypeScript is laxer in two places where typesugar isn't: a branded string doesn't meet `S extends object`, and a plain `number` doesn't meet an enum.
+
+Another instance can't ask for one of several types yet: `K` of a `Map<K, V>` can need an `Eq<K>`, but not a `Lookup<…>`.
+
+**What is missing is shown at the end of the chain**, and only that needs an instance:
+
+```
+error TS9001: No instance found for `Eq<Map<string, Set<Money>>>`
+  = note: Eq<Map<string, Set<Money>>> uses eqMap, which needs Eq<Set<Money>>
+  = note: Eq<Set<Money>> uses eqSet, which needs Eq<Money>
+  = note: Eq<Money> — no instance in scope
+```
+
+**Generic types of your own** can't have a derived instance yet: `@derive(Eq)` on `Box<T>` is [TS9106](/errors/TS9106). Write a generic instance for it.
+
+## Which Instance Is Used {#which-instance}
+
+`summon`, `= implicit()`, an instance's method (`a.equals(b)`) and the fields of a derived `Eq` or `Clone` choose by one rule. For a method it also holds [between typeclasses](./extension-methods.md#two-typeclasses-with-a-method-of-one-name) that both have one of that name.
+
+1. **The best match for the type.** One for the type itself comes before one for a wider type. A more specific one comes before a more general one. With several types, `Convert<A, B>`, one is better if it is at least as good for every type and better for one.
+2. **Then the nearest**: one in the file, one that the file imports by name (a default import too), one that comes with another import, and last those of the package that declares the typeclass. A type's own `Money.Eq` is as near as the name `Money` is. If `Money` is declared in a function, `Money.Eq` is used only where that name can be read.
+3. **Two that are equal in both are an error**, [TS9052](/errors/TS9052), which names them.
+
+The one that wins is final. If it needs another instance that is missing, that is an error, and the next one isn't tried.
+
+**The best match**: an exact instance comes before a generic one.
+
+```typescript
+/** @impl */ const eqTags: Eq<Set<string>> = {
+  equals: (a, b) => a.size === b.size,
+  notEquals: (a, b) => a.size !== b.size,
+};
+
+summon<Eq<Set<string>>>(); // eqTags
+summon<Eq<Set<number>>>(); // eqSet(eqNumber)
+```
+
+It does so from anywhere: an exact `Eq<Set<string>>` that comes with an import made for something else beats a generic one in the file. As you may not know that it is there, [TS9053](/errors/TS9053) warns.
+
+**A wider type**: an instance for a primitive also serves an enum, a literal or a brand of it, if the typeclass only takes values and never returns one, as `Eq`, `Ord`, `Hash`, `Show` and `Debug` do.
+
+```typescript
+type Size = "s" | "m";
+enum Level {
+  Low,
+  High,
+}
+/** @impl */ const eqLevel: Eq<Level> = {
+  equals: (a, b) => a === b,
+  notEquals: (a, b) => a !== b,
+};
+
+summon<Eq<Set<Size>>>(); // eqSet(eqString)
+summon<Eq<Level>>(); // eqLevel
+```
+
+**The nearest**: your own instance comes before the package's.
+
+```typescript
+/** @impl */ const caseless: Eq<string> = {
+  equals: (a, b) => a.toLowerCase() === b.toLowerCase(),
+  notEquals: (a, b) => a.toLowerCase() !== b.toLowerCase(),
+};
+
+summon<Eq<string>>(); // caseless
+summon<Eq<string[]>>(); // eqArray(caseless)
+```
+
+**Why this order?** How an import is written shouldn't replace an instance that somebody wrote for exactly this type. Otherwise importing `eqSet` by name, to call it by hand, would replace `eqTags`. The typeclass's own package comes last because its instances are defaults, and yours override them.
+
+### Getting the Instance You Want {#choosing-an-instance}
+
+| To                                       | Do this                                                       |
+| ---------------------------------------- | ------------------------------------------------------------- |
+| Settle it for one type                   | Declare the instance for that type in the file                |
+| Choose between two that are equally good | Import one of them by name                                    |
+| Keep one from being used                 | Leave off the tag                                             |
+| Decide for one use only                  | Call the instance, or pass it to the `= implicit()` parameter |
+
+To settle it for one type, build the instance from the one that you want. `caseless` has no tag here, so only `eqNames` uses it:
+
+```typescript
+const caseless: Eq<string> = {
+  equals: (a, b) => a.toLowerCase() === b.toLowerCase(),
+  notEquals: (a, b) => a.toLowerCase() !== b.toLowerCase(),
+};
+/** @impl */ const eqNames: Eq<Set<string>> = eqSet(caseless);
+
+summon<Eq<Set<string>>>(); // eqNames
+summon<Eq<string>>(); // eqString
+```
+
+To decide for one use only:
+
+```typescript
+/** @impl */ const byName: Eq<Item> = {
+  equals: (a, b) => a.name === b.name,
+  notEquals: (a, b) => a.name !== b.name,
+};
+const byPrice: Eq<Item> = {
+  equals: (a, b) => a.price === b.price,
+  notEquals: (a, b) => a.price !== b.price,
+};
+function same<A>(a: A, b: A, E: Eq<A> = implicit()): boolean {
+  return E.equals(a, b);
+}
+
+same(tea, coffee); // same(tea, coffee, byName)
+same(tea, coffee, byPrice); // same(tea, coffee, byPrice)
+```
+
+### Three Limits
+
+- **A generic instance in the file loses to an exact one that comes with an import.** TS9053 warns, and declaring the exact one in the file settles it.
+- **Generic code chooses before it knows the type.** In a function with an `Eq<A>` parameter, two `A`s are compared with that parameter, even if the file has an instance for the type that a caller passes.
+- **An operator on primitives stays native.** `a === b` on two strings compares them as JavaScript does, whatever `Eq<string>` the file has. An `Eq<string>` is itself written with `===`, and would call itself.
 
 ## Instances for Types You Don't Own {#external-types}
 
@@ -358,8 +578,8 @@ export const cloneFeature = (() => {
   ([TS9011](/errors/TS9011)).
 - **A top-level `const` only** ([TS9010](/errors/TS9010)), so that there is a
   declaration for other files to find.
-- **One instance per type.** Two instances for the same type in scope are an
-  ambiguity error at the call site that needs one.
+- **One instance per type and file.** Two that are equally near are an error where
+  one is needed ([TS9052](/errors/TS9052)).
 - **The published `.d.ts`** types the const as its instance type, with no
   import of `typesugar` (only of the typeclass's type, here from
   `@typesugar/std`). TypeScript writes an inferred type out in full, so for a
@@ -383,8 +603,10 @@ export const cloneFeature = (() => {
 Typeclass methods are available as extension methods (`a.equals(b)` instead of
 `Point.Eq.equals(a, b)`) — but, like operators, method syntax is import-scoped
 (PEP-052): it activates only in files that import the typeclass's
-`@syntax-methods` marker, or that declare the typeclass themselves. std ships
-these markers for every typeclass it defines:
+`@syntax-methods` marker, or that declare the typeclass themselves. A file that
+imports an instance by name also gets its methods, for the instance's own type
+([Typeclass Extensions](./extension-methods.md#typeclass-extensions)). std ships
+the markers for every typeclass it defines:
 
 ```typescript
 import { Eq } from "typesugar";
@@ -745,7 +967,7 @@ The transformer handles the encoding behind the scenes via two mechanisms:
 
 1. **`F<A>` rewriting (Tier 0)** — In typeclass bodies and generic functions, `F<A>` where `F` is a type parameter is rewritten to `Kind<F, A>` before type-checking. This is a pure AST operation — no TypeChecker needed.
 
-2. **Implicit resolution in `@impl` (Tier 1)** — `@impl Functor<Option>` sees that `Option` is a generic type with one parameter, generates the HKT encoding internally, and registers the instance. No `OptionF` or `@hkt` annotation needed. An unannotated instance `satisfies` Functor's members with `Option<A>` in place of `Kind<F, A>`: that types the parameters of its methods (and `this` in an object-literal method), a missing or misspelled member is an error at the instance (`typesugar check`, `build` and the editor all report it), and the instance keeps its own type, extra members included.
+2. **Implicit resolution in `@impl` (Tier 1)** — `@impl Functor<Option>` sees that `Option` is a generic type with one parameter, generates the HKT encoding internally, and makes the constant the instance. No `OptionF` or `@hkt` annotation needed. An unannotated instance `satisfies` Functor's members with `Option<A>` in place of `Kind<F, A>`: that types the parameters of its methods (and `this` in an object-literal method), a missing or misspelled member is an error at the instance (`typesugar check`, `build` and the editor all report it), and the instance keeps its own type, extra members included.
 
 ### Partial Application
 
@@ -860,25 +1082,16 @@ The migration is straightforward:
 
 Existing `TypeFunction` interfaces still work — this is backwards compatible. Migrate at your own pace.
 
-## Instance Resolution
+## Which Types an Instance Serves
 
-Instances are resolved at compile time:
+[Which Instance Is Used](#which-instance) says how typesugar chooses between the instances that serve a type.
 
-1. Exact match for the type (an `@impl` instance, a `const` annotated with
-   the instance type, or a `const` initialized by `derived<TC<T>>()`)
-2. Derived instance from `@derive`
+An instance declared for the value's own type wins, wherever it is declared: for a `Point` value, an imported `Eq<Point>`
+beats a local `Eq<Vec>` whose `Vec` has the same fields. The same holds for type arguments: for a `Box<Point>`, an imported
+`Eq<Box<Point>>` beats a local `Eq<Box<Vec>>`.
 
-If no instance is found, you get a compile error (TS9001). For now `summon`
-and `= implicit()` first try to derive one in place, with a TS9009 warning;
-that fallback is deprecated.
-
-### Which Types an Instance Serves
-
-The instance declared for the value's own type wins, wherever it is declared: for a `Point` value, an imported
-`Eq<Point>` beats a local `Eq<Vec>` whose `Vec` has the same fields. The type arguments of a generic don't count here: for a
-`Box<Point>`, a local `Eq<Box<Vec>>` beats an imported `Eq<Box<Point>>`. A type with no instance of its own is served by one
-for a type with exactly the same fields, all the way down, whatever the types are called. A class is served only by its own.
-[Which instance a field uses](./derive.md#which-instance-a-field-uses) has the details, which are the same here.
+A type with no instance of its own is served by one for a type with exactly the same fields, all the way down, whatever the
+types are called. A class is served only by its own. [Which instance a field uses](./derive.md#which-instance-a-field-uses) has the details, which are the same here.
 
 Any other instance could leave part of the value out, so using it is [TS9001](../errors/TS9001.md), and a note names it:
 
@@ -910,11 +1123,11 @@ or call `eqNote.equals(a, b)` yourself.
 Three kinds of value are served although their type has no instance of its own or of the same fields, because the instance reads all of them.
 They can also be inside another type: an `Eq<{ size: number }>` serves `{ size: Size }` when `Size` is an enum.
 
-| Value                                          | Served by                                                                         |
-| ---------------------------------------------- | --------------------------------------------------------------------------------- |
-| An object literal, `{ text: "a" }`             | An instance for a type whose other fields are all optional, such as an `Eq<Memo>` |
-| An operand narrowed to a member of a union     | The instance for the union                                                        |
-| An enum, or a primitive with an optional brand | The primitive's instance                                                          |
+| Value                                                    | Served by                                                                         |
+| -------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| An object literal, `memo === { text: "a" }`              | An instance for a type whose other fields are all optional, such as an `Eq<Memo>` |
+| An operand, or the `x` of `x.m()`, narrowed from a union | The instance for the union                                                        |
+| An enum, or a primitive with an optional brand           | The primitive's instance                                                          |
 
 A `Show<number>` serves a numeric enum, but a `Show<Color>` doesn't serve a `number`,
 which can be one that `Color` doesn't have. A value of an enum type, or one of its
@@ -929,29 +1142,19 @@ enum values stay the native ones (`c === Color.Green`).
 
 ## Coherence
 
-Keep to one instance per type per typeclass.
-
-> **Declarations are not checked yet; call sites are.** Two instance
-> declarations for the same (typeclass, type) pair both compile with no
-> diagnostic: the declaration-side diagnostics reserved for this (TS9050,
-> TS9051, TS9006) are defined but not emitted, and `CoherenceChecker` in
-> `@typesugar/core` is an experimental API that nothing calls. But a call site
-> that needs the instance (`summon`, `= implicit()`, operator and method sugar,
-> a `seq:`/`par:` comprehension) reports an error when more than one is in scope:
->
-> "Ambiguous Show instance for 'number': ShowNumber, ShowNumber2 are all in
-> scope. Keep exactly one in scope, or pass the instance explicitly."
->
-> Avoid duplicate instances, and use a newtype wrapper when you need a second
-> behaviour for the same type.
+typesugar doesn't report two instances for one type where they are declared. Only a use that can't choose is an error,
+[TS9052](../errors/TS9052.md): both match the type equally well and are equally near ([the rule](#which-instance)).
 
 ```typescript
-// Avoid: this declaration compiles, but summon<Show<number>>() is then an ambiguity error
-/** @impl Show<number> */
-const ShowNumber2: Show<number> = {
-  show: (n) => `num(${n})`,
-};
+/** @impl */
+const showNumber: Show<number> = { show: (n) => String(n) };
+/** @impl */
+const showHex: Show<number> = { show: (n) => `0x${n.toString(16)}` };
+
+summon<Show<number>>(); // error: TS9052 — Two instances fit Show<number> equally well
 ```
+
+Tag only the default one. The other can still be called, or passed to an `= implicit()` parameter.
 
 ## Comparison to Other Systems
 
@@ -974,6 +1177,6 @@ const ShowNumber2: Show<number> = {
 
 ### Don't
 
-- Define duplicate instances
+- Tag two instances for one type in one file
 - Use typeclasses for simple runtime polymorphism
 - Forget to export instances from your package

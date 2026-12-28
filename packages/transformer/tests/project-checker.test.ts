@@ -84,7 +84,7 @@ function makeProject(
 }
 
 /**
- * The TypeScript files of a folder of the repo, whose macros give the same result each time.
+ * The source files of a folder of the repo, whose macros give the same result each time.
  * It doesn't look inside `node_modules`: `readdirSync` follows the links there from package to
  * package, for a minute or more, and the test runner takes the silence for a failure.
  */
@@ -95,7 +95,7 @@ function filesOf(folder: string, under = ""): Record<string, string> {
     if (entry.isDirectory()) {
       if (entry.name === "node_modules" || entry.name === "dist") continue;
       Object.assign(found, filesOf(path.join(folder, entry.name), name));
-    } else if (/\.tsx?$/.test(entry.name)) {
+    } else if (/\.[jt]sx?$/.test(entry.name)) {
       found[name] = fs
         .readFileSync(path.join(repoRoot, folder, entry.name), "utf-8")
         .replaceAll("new Date()", "new Date(0)")
@@ -104,6 +104,10 @@ function filesOf(folder: string, under = ""): Record<string, string> {
   }
   return found;
 }
+
+/** A project in JavaScript, whose types are in its comments. */
+const javaScript = () => filesOf("packages/transformer/tests/fixtures/javascript");
+const JAVASCRIPT = { allowJs: true, checkJs: true };
 
 interface Run {
   code: number | null;
@@ -380,6 +384,52 @@ export const none = (o?: Option<User>) => o?.map((u) => u.name).getOrElse(() => 
 export const narrowed = (u?: User) => (u?.label() === "Ann!" ? u.name : "");
 `;
 
+  /** Which instance is used, and what is said of it (PEP-073): generic ones, and those for several types. */
+  const INSTANCES = `import "typesugar/required";
+import { derive, implicit, summon } from "typesugar";
+import type { Clone, Eq, Json } from "@typesugar/std";
+import type { Codec, Money, Rates } from "./money.js";
+export enum Color { Red, Blue }
+type Either<E, A> = { left: E } | { right: A };
+type Outcome = Either<string, Set<Money>>;
+interface Box<T> { value: T }
+/** @impl */ export function eqEither<E, A>(e: Eq<E>, a: Eq<A>): Eq<Either<E, A>> {
+  return {
+    equals: (x, y) => ("left" in x ? "left" in y && e.equals(x.left, y.left) : "right" in y && a.equals(x.right, y.right)),
+    notEquals: (x, y) => !eqEither(e, a).equals(x, y),
+  };
+}
+/** @impl */ export function eqBox<T extends string>(): Eq<Box<T>> { return { equals: () => true, notEquals: () => false }; }
+/** @impl */ export const caseless: Eq<string> = { equals: (a, b) => a.toLowerCase() === b.toLowerCase(), notEquals: (a, b) => a !== b };
+/** @impl */ export const cloneFn: Clone<(() => void) | null> = { clone: (f) => f };
+/** @impl */ export const text: Codec<Money, string> = { to: (m) => String(m.cents) };
+const same = <A,>(a: A, b: A, E: Eq<A> = implicit()): boolean => E.equals(a, b);
+const encoded = <A, B>(a: A, other: B, C: Codec<A, B> = implicit()): B => C.to(a) ?? other;
+/** @derive(Eq, Clone, Json) */
+export interface Cart { items: Map<string, Set<Money>>; color?: Color; tags: string[]; note: string | null; rates: Rates }
+/** @derive(Clone) */ export interface Hook { n: number; run?: (() => void) | null }
+/** @derive(Clone) */ export interface Event { at: Date; bytes: Uint8Array; span: [Date, Set<number>] }
+/** @impl */ export function eqLabelled<A, B>(a: Eq<A>, b: Eq<B>): Eq<[label: A, of: B, n: number]> {
+  return { equals: (x, y) => a.equals(x[0], y[0]) && b.equals(x[1], y[1]), notEquals: () => false };
+}
+export const pair = summon<Eq<[Set<string>, number]>>();
+export const row = summon<Eq<readonly [string, Money[]]>>();
+export const labelled = summon<Eq<[string, Money, number]>>();
+export const outcome = summon<Eq<Outcome>>();
+export const deep = summon<Eq<ReadonlyMap<Color, readonly Money[]>>>();
+export const box = summon<Eq<Box<"a" | "b">>>();
+export const carts = (a: Set<Cart>, b: Set<Cart>) => same(a, b) && same(a.size, b.size);
+export function none(m: Money): null { return encoded(m, null); }
+export const written = summon<Codec<Money, void>>();
+export function local<A>(a: A, E: Eq<A> = implicit()) { return same(a, a) && E.equals(a, a); }
+`;
+  const MONEY = `import "typesugar/required";
+import type { Eq } from "@typesugar/std";
+/** @derive(Eq, Clone, Json) */ export interface Money { cents: number }
+export type Rates = Record<string, number>;
+/** @typeclass */ export interface Codec<A, B> { to(a: A): B }
+`;
+
   /** What a type's tag names can be `null`: without `strictNullChecks`, that has to be asked with it. */
   const HELD = `import "typesugar";
 type Nullable<A> = A | null;
@@ -436,6 +486,8 @@ export const own = <A,>(a: A, b: A, E: Eq<A> = implicit()) => a.same(b);
         "printed-lib.ts": PRINTED_LIB,
         "default.ts": DEFAULT,
         "fields.ts": FIELDS,
+        "instances.ts": INSTANCES,
+        "money.ts": MONEY,
         "kinds.d.ts": KINDS,
         ...filesOf("packages/transformer/tests/fixtures/names", "names"),
         "routes.ts": ROUTES,
@@ -452,6 +504,7 @@ export const eqLater = derived<Eq<Later>>();
       1,
       { strict: false },
     ],
+    ["JavaScript, with its types in comments", javaScript, 3, JAVASCRIPT],
   ])("%s", async (_name, files, atLeast, options) => {
     const dir = makeProject(files(), options);
     const [six, seven] = await Promise.all([built(dir, "built-in"), built(dir, "project")]);
@@ -592,7 +645,10 @@ export interface User { id: Id; name: string }
 
   it("doesn't keep the programs from before an edit, nor their expanded ones", async () => {
     const text = (n: number) => `export const n = [${n}];\n`;
-    const dir = makeProject({ "main.ts": text(0) });
+    // What is known of a file is kept until that file is edited.
+    const unedited = ["other.ts", "script.js"];
+    const others = Object.fromEntries(unedited.map((name) => [name, "export const one = 1;\n"]));
+    const dir = makeProject({ "main.ts": text(0), ...others }, { allowJs: true });
     const configFile = path.join(dir, "tsconfig.json");
     const main = path.join(dir, "src/main.ts");
     const before: WeakRef<ts.Program>[] = [];
@@ -601,7 +657,9 @@ export interface User { id: Id; name: string }
     const edit = (n: number): void => {
       fs.writeFileSync(main, text(n));
       const { program, host, checker, sourceFile } = next();
-      checker.getTypeAtLocation(sourceFile("main.ts").statements[0]);
+      for (const name of ["main.ts", ...unedited]) {
+        checker.getTypeAtLocation(sourceFile(name).statements[0]);
+      }
       const { program: expanded } = inProject(configFile, () =>
         makeExpanded({
           ...{ program, options, host, rootNames: fileNames, reuse: undefined },
@@ -1127,6 +1185,140 @@ export const picked = derived<Ord<ReturnType<typeof some<"name">>["row"]>>();
     expect(() => checker.getTypeAtLocation(own.statements[0])).toThrow(
       /a tree that isn't the prog/
     );
+  });
+
+  it("finds a declaration inside a cast of a JavaScript file that nothing was asked about", () => {
+    const { program, checker, failures, file } = open(
+      {
+        "lib.js": `export const { box } = { box: /** @satisfies {Record<string, () => number>} */ ({ inner() { return 1; } }) };
+`,
+        "main.ts": `import { box } from "./lib.js";\nexport const n = box.inner();\n`,
+      },
+      JAVASCRIPT
+    );
+    const [, statement] = file.statements;
+    const call = (statement as ts.VariableStatement).declarationList.declarations[0].initializer;
+    const method = ((call as ts.CallExpression).expression as ts.PropertyAccessExpression).name;
+    const declared = checker.getSymbolAtLocation(method)?.valueDeclaration;
+    expect(failures.first).toBeUndefined();
+    expect(declared?.getText()).toBe("inner() { return 1; }");
+    expect(declared).toBe(program.getTypeChecker().getSymbolAtLocation(method)?.valueDeclaration);
+  });
+
+  /** An expression that is too deep to go through by recursion. */
+  const LONG = `export const long = ${Array(5000).fill("1").join(" + ")};\n`;
+
+  it("reads a JavaScript file with a very long expression", () => {
+    const main = `import "typesugar/required";
+import { fieldNames, typeInfo } from "typesugar";
+import type { Point, Task } from "./types.js";
+export const all = [fieldNames<Point>(), typeInfo<Point>(), fieldNames<Task>(), typeInfo<Task>()];
+`;
+    const types = `${LONG}
+export class Point { x = 1; name = "a"; }
+/**
+ * @typedef {object} Task
+ * @property {() => void} done
+ */
+`;
+    const dir = makeProject({ "main.ts": main, "types.js": types }, { allowJs: true });
+    const result = pipelineOf(dir).transform(path.join(dir, "src/main.ts"));
+    process.env.TYPESUGAR_CHECKER = "built-in";
+    const six = createPipeline(path.join(dir, "tsconfig.json"), {});
+    expect(result.diagnostics).toEqual([]);
+    expect(result.code).toContain('["x", "name"]');
+    expect(result.code).toContain('["done"]');
+    expect(result.code).toBe(six.transform(path.join(dir, "src/main.ts")).code);
+  });
+
+  it.each([
+    ["a property without its name", "function(): void"],
+    ["a property without its name", "module:foo"],
+    ["a function instead of an object", "{ n: number, cb: function(): void }"],
+  ])("asks TypeScript 6 where TypeScript 7 reads %s in a comment: %s", (_, unread) => {
+    const types = (type: string) =>
+      `/**\n * @typedef {object} Task\n * @property {${type}} done\n */\nexport {};\n`;
+    const text = `import "typesugar/required";
+import { fieldNames, typeInfo } from "typesugar";
+import type { Task } from "./types.js";
+export const task = [fieldNames<Task>(), typeInfo<Task>()];
+`;
+    const files = { "main.ts": text, "types.js": types("() => void"), "long.js": LONG };
+    // Without `checkJs`, 7 doesn't report the type that it can't read.
+    const dir = makeProject(files, { allowJs: true });
+    const [main, js] = ["main.ts", "types.js"].map((name) => path.join(dir, "src", name));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const pipeline = pipelineOf(dir);
+    pipeline.transform(main);
+    expect(warn).not.toHaveBeenCalled();
+
+    fs.writeFileSync(js, types(unread));
+    pipeline.invalidate(js);
+    const edited = pipeline.transform(main);
+    const place = `/src/types.js:3:15. Macros ask TypeScript 6's checker`;
+    const said = `it can't read the type \`${unread.match(/function.*void|module.*/)![0]}\` at `;
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(said));
+    if (!unread.startsWith("{")) expect(warn).toHaveBeenCalledWith(expect.stringContaining(place));
+
+    const anew = pipelineOf(dir).transform(main);
+    process.env.TYPESUGAR_CHECKER = "built-in";
+    const six = createPipeline(path.join(dir, "tsconfig.json"), {}).transform(main);
+    expect(six.code).toContain('["done"]');
+    for (const { code, diagnostics } of [edited, anew]) {
+      expect(diagnostics).toEqual([]);
+      expect(code).toBe(six.code);
+    }
+  });
+
+  it("knows what JavaScript declares in its comments, where TypeScript 6 has it", () => {
+    const { program, checker, failures } = open(javaScript(), JAVASCRIPT);
+    const place = (node: ts.Node) =>
+      `${ts.SyntaxKind[node.kind]} ${path.basename(node.getSourceFile().fileName)} ${node.pos}`;
+    const about = (checker: ts.TypeChecker, node: ts.Node) => {
+      const type = checker.getTypeAtLocation(node);
+      const symbols = [
+        checker.getSymbolAtLocation(node),
+        type.aliasSymbol,
+        ...type.getProperties(),
+      ];
+      const signatures = type.getCallSignatures().map((signature) => signature.declaration);
+      const declarations = [
+        ...symbols.flatMap((s) => [...(s?.declarations ?? []), s?.valueDeclaration]),
+        ...signatures,
+      ];
+      return [
+        checker.typeToString(type),
+        ...declarations.flatMap((d) =>
+          d && /\.js$/.test(d.getSourceFile().fileName) ? place(d) : []
+        ),
+      ];
+    };
+    const seen = new Set<string>();
+    const visit = (node: ts.Node, isInComment: boolean): void => {
+      const seven = about(checker, node);
+      seven.forEach((text) => seen.add(text.split(" ")[0]));
+      // Not the same: a tag's type, which only 7 has, and `this`, which 7 has a declaration for.
+      const isTheSame = !isInComment && node.getText() !== "this";
+      if (isTheSame) expect([place(node), ...seven]).toEqual([place(node), ...about(six, node)]);
+      if (ts.isTypeNode(node)) checker.getTypeFromTypeNode(node);
+      for (const doc of (node as { jsDoc?: ts.Node[] }).jsDoc ?? []) visit(doc, true);
+      ts.forEachChild(node, (child) => visit(child, isInComment));
+    };
+    const six = program.getTypeChecker();
+    for (const file of program.getSourceFiles()) {
+      if (/(options|tags)\.js$/.test(file.fileName)) {
+        file.statements.forEach((node) => visit(node, false));
+      }
+    }
+    expect(failures.first).toBeUndefined();
+    for (const kind of [
+      "JSDocTypedefTag",
+      "JSDocPropertyTag",
+      "JSDocSignature",
+      "JSDocCallbackTag",
+    ]) {
+      expect([...seen]).toContain(kind);
+    }
   });
 
   it("has no answer, and no failure, where the two parsers go on differently after a syntax error", () => {

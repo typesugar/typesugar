@@ -62,7 +62,7 @@ import {
   type TypeOf,
 } from "./chain-start.js";
 
-import { isDirective } from "./transformer-utils.js";
+import { endOfImports, prologueLength } from "./transformer-utils.js";
 import { type ChainedCall, chainedCallsOf } from "./written-calls.js";
 
 export type { TypeOf } from "./chain-start.js";
@@ -636,13 +636,7 @@ export class TransformedChains {
     const f = this.ctx.factory;
     const declared = this.declarationOf(names);
     const { statements } = list;
-    let at = 0;
-    while (at < statements.length && isDirective(statements[at])) at++;
-    for (let i = at; i < statements.length && ts.isSourceFile(list); i++) {
-      const isRemoved = statements[i].kind === ts.SyntaxKind.NotEmittedStatement;
-      if (!ts.isImportDeclaration(statements[i]) && !isRemoved) break;
-      at = i + 1;
-    }
+    const at = ts.isSourceFile(list) ? endOfImports(statements) : prologueLength(statements);
     const all = [...statements.slice(0, at), declared, ...statements.slice(at)];
     const node: ts.SourceFile | ts.Block | ts.ModuleBlock | ts.CaseOrDefaultClause = list;
     return (

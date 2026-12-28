@@ -133,11 +133,18 @@ approve-macros` (PEP-055) CLI command's `typesugar.config.ts` writer. When
   `= implicit()` parameter is for the type arguments TypeScript infers for the
   call, and a checker infers them only for calls in its own program: it knows no method `same`,
   and can't be asked about a call the transformer builds. It is every extension call, because the
-  type that one leaves (`const z = p.copy()`) decides the instances of others, also in other files. An AST rewrite would have to redo
-  TypeScript's inference (built once, in 2026-12, and dropped: it gave other instances than the
-  function call for some calls). It moves the user's own text and adds only the function's name,
-  the brackets and the comma, a test for a `?.` (`chain-start.ts`), and an import for a method of
-  an `@opaque` type. It finds the calls in the AST and types of the program before. A macro that
+  type that one leaves (`const z = p.copy()`) decides the instances of others, also in other
+  files. An AST rewrite would have to redo TypeScript's inference (built once, in 2026-12, and
+  dropped: it gave other instances than the function call for some calls). It moves the user's own
+  text and adds only the function's name, the brackets and the comma, a test for a `?.`
+  (`chain-start.ts`), and an import for a method of an `@opaque` type or for an instance. For the
+  same reason it adds the instance that says a type which nothing else in a call does:
+  `nodeList(links)` becomes `nodeList(links, linksGraph)` (PEP-076). That is chosen
+  while the call has no instance in it (`deciding-instances.ts`), as one in it says something of
+  the call's types too, and once the types of its arguments are known: `pick` comes last in
+  `const n = first(xs); pick([n], 1)`. It is chosen again if they are others in the end. Where
+  TypeScript makes another one of a generic instance than the call asks for, its types are written too:
+  `setSink<number>()`. It finds the calls in the AST and types of the program before. A macro that
   shows its argument to the user asks for `sourceTextOf(node)`, not `node.getText()`.
 
 ## Guard every file the transformer must run on
@@ -205,7 +212,8 @@ everything the derivation reads is written by the user, not by a macro.
 
 **What else an expansion reads is recorded too** (PEP-075), or a kept result would be used after it
 changed: a file (`ctx.addDependency`), whether a file is there, a folder's list or an environment
-variable (`recordAnswer`), every file of the project (`recordProjectRead`), and anything that can't be
+variable (`recordAnswer`), every file of the project (`recordProjectRead`), a package's module that no
+import of the file may lead to (`packageModule`, which finds it and records that), and anything that can't be
 asked again, such as the time (`ctx.doNotCache`). A setting of the typesugar config needs nothing: the
 whole config is in the cache's key.
 
@@ -248,12 +256,17 @@ that file's imports, resolved through the checker to a module export, never by a
 build-wide table keyed by the name. Two packages may offer the same name; they conflict
 only in a file that imports both under one name, and that is an error in that file.
 
-One documented exception: a side-effect import of a syntax module (the `syntax/*`
+One documented exception about names: a side-effect import of a syntax module (the `syntax/*`
 activation modules carrying `@syntax-labels`, e.g. `import "@typesugar/std/syntax/do"`)
 activates all of its labels under their own names, because label syntax is used as a set
 and some labels are reserved words (`import { let }` is a module syntax error). To rename
 one, import it by name (`import { let as doLet } from "@typesugar/std/syntax/do"`); a named
 import beats the side-effect one. See PEP-066 §6.
+
+A second exception is about versions: `@typesugar/macros` has the macros of `typesugar` itself, which are
+part of the transformer, so the transformer's version runs whichever one the import leads to. TS9708 reports
+an import that leads to another version. For every other macro package the import decides the version too
+(`MacroRegistry.copyFor`).
 
 A table is fine as a cache keyed by declaration identity (a symbol resolved through the
 checker), never as the source of truth keyed by a name. An `@opaque` type's methods need no

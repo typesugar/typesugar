@@ -7,6 +7,7 @@
 
 import ts from "typescript";
 import type { MacroContext } from "./types.js";
+import { hasRestParameter } from "./checker-internals.js";
 import { createCodePrinter } from "./code-printer.js";
 import { evaluateConfigCondition } from "./config-condition.js";
 import { copyErasure } from "./erasure-table.js";
@@ -199,30 +200,30 @@ export function ownTestFunctionInScope(ctx: MacroContext, at: ts.Node, name: str
  * that is a tuple it is found by its place; in an array, or in a union of tuples
  * of which some are shorter (Deno's `it`), it is any of the elements' types.
  */
-function argumentType(
+export function argumentType(
   checker: ts.TypeChecker,
   signature: ts.Signature,
   index: number,
-  location: ts.Node
+  location?: ts.Node
 ): ts.Type | undefined {
+  const typeOf = (symbol: ts.Symbol): ts.Type =>
+    location
+      ? checker.getTypeOfSymbolAtLocation(symbol, location)
+      : checker.getTypeOfSymbol(symbol);
   const parameters = signature.getParameters();
   const last = parameters.at(-1);
   if (!last) return undefined;
-  // A parameter the checker made has no declaration.
-  const declaration = last.valueDeclaration;
-  const isRest = !!declaration && ts.isParameter(declaration) && !!declaration.dotDotDotToken;
+  const isRest = hasRestParameter(signature);
   const rest = isRest ? parameters.length - 1 : parameters.length;
-  if (index < rest) return checker.getTypeOfSymbolAtLocation(parameters[index], location);
+  if (index < rest) return typeOf(parameters[index]);
   if (!isRest) return undefined;
-  const list = checker.getTypeOfSymbolAtLocation(last, location);
+  const list = typeOf(last);
   const element = checker.getPropertyOfType(list, String(index - rest));
-  return element
-    ? checker.getTypeOfSymbolAtLocation(element, location)
-    : checker.getIndexTypeOfType(list, ts.IndexKind.Number);
+  return element ? typeOf(element) : checker.getIndexTypeOfType(list, ts.IndexKind.Number);
 }
 
 // =============================================================================
-// forEachDescendant — whole-tree walks without one stack frame per level
+// Whole-tree walks without one stack frame per level
 // =============================================================================
 
 /**
@@ -245,6 +246,33 @@ export function forEachDescendant(root: ts.Node, fn: (node: ts.Node) => boolean 
     });
     for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
   }
+}
+
+/**
+ * The nodes under `root` that pass `test`, and every node around one: all that a copy of `root`
+ * with those changed has to rebuild. A node that a macro used in two places counts in both.
+ */
+export function pathsTo(root: ts.Node, test: (node: ts.Node) => boolean): Set<ts.Node> {
+  const around = new Map<ts.Node, ts.Node[]>();
+  const found: ts.Node[] = [];
+  const stack: ts.Node[] = [root];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if (test(node)) found.push(node);
+    ts.forEachChild(node, (child) => {
+      const parents = around.get(child);
+      if (parents) return void parents.push(node);
+      around.set(child, [node]);
+      stack.push(child);
+    });
+  }
+  const paths = new Set<ts.Node>();
+  for (let node = found.pop(); node; node = found.pop()) {
+    if (paths.has(node)) continue;
+    paths.add(node);
+    found.push(...(around.get(node) ?? []));
+  }
+  return paths;
 }
 
 // =============================================================================
@@ -844,7 +872,8 @@ export function jsDocTagPosition(tag: ts.JSDocTag): "line start" | "mid-line" | 
       .replace(/^[ \t]*\/\*\*/, "")
       .replace(/^[ \t]*\*/, "")
       .trimStart();
-    if (line.startsWith("```") || line.startsWith("~~~")) inFence = !inFence;
+    // Not a line such as "```x```", which is code of its own.
+    if (/^(?:`{3,}[^`]*$|~{3,})/.test(line)) inFence = !inFence;
   }
   // Not inside a fence: a real tag, even after an `@example` tag. In JSDoc an
   // `@example`'s content ends at the next line-start tag (TypeScript parses

@@ -29,6 +29,7 @@ import {
   resolveDoNotationInstance,
   STD_FLATMAP,
   STD_PAR_COMBINE,
+  untaggedDoText,
   type DoNotationMeta,
   type ResolvedDoNotationInstance,
 } from "@typesugar/macros";
@@ -819,7 +820,17 @@ function doInstanceModuleFor(
   return getDoInstanceModule(ctx.program, brand, type);
 }
 
-/** Report that nothing in scope says how to combine binds of `type` (TS9225). */
+/** Are the instance's functions called with the values, not as the values' own methods? */
+export function isStaticStyle(
+  doMeta: DoNotationMeta | undefined
+): doMeta is DoNotationMeta & { readonly receiver: string } {
+  return doMeta?.style === "static" && !!doMeta.receiver;
+}
+
+/**
+ * Report that nothing in scope says how to combine binds of `type` (TS9225), with the values that
+ * would if they had an `@impl` tag. `par:` can go by a static `FlatMap` too.
+ */
 export function reportNoInstance(
   ctx: MacroContext,
   typeclass: "FlatMap" | "ParCombine",
@@ -828,15 +839,24 @@ export function reportNoInstance(
   type: ts.Type | undefined
 ): void {
   const module = doInstanceModuleFor(ctx, brand, type);
-  const report = ctx.diagnostic(TS9225).at(bind).withArgs({ typeclass, brand });
+  const isSeq = typeclass === "FlatMap";
+  const own = untaggedDoText(ctx, isSeq ? STD_FLATMAP : STD_PAR_COMBINE, brand, type);
+  const untagged =
+    isSeq || own.notes.length > 0
+      ? own
+      : untaggedDoText(ctx, STD_FLATMAP, brand, type, isStaticStyle);
+  const builder = ctx.diagnostic(TS9225).at(bind).withArgs({ typeclass, brand });
   if (isNamesake(ctx, brand, type)) {
-    report.note(`This '${brand}' isn't the built-in type of that name.`);
+    builder.note(`This '${brand}' isn't the built-in type of that name.`);
   }
-  report
+  for (const note of untagged.notes) builder.note(note);
+  builder
+    .fix(untagged.fix)
     .help(
-      module
-        ? `Add \`import "${module}";\` to bring the ${brand} instance into scope.`
-        : `Import a module exporting an @impl ${typeclass}<${brand}> instance, or declare one in this file.`
+      untagged.help ??
+        (module
+          ? `Add \`import "${module}";\` to bring the ${brand} instance into scope.`
+          : `Import a module exporting an @impl ${typeclass}<${brand}> instance, or declare one in this file.`)
     )
     .emit();
 }
@@ -970,7 +990,7 @@ function mappedTypeNode(
  */
 export function importSelfReceiver(
   ctx: MacroContext,
-  scoped: Omit<ResolvedDoNotationInstance, "doMeta" | "brand">,
+  scoped: Omit<ResolvedDoNotationInstance, "doMeta" | "brand" | "resolved">,
   doMeta: DoNotationMeta,
   brand: string,
   bind: ts.Node

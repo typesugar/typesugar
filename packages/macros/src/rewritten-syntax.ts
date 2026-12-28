@@ -31,6 +31,7 @@ import {
 import { findImportedExtensionMatches, findLocalExtensionMatches } from "./extension-imports.js";
 import { unfilledImplicitCallee } from "./implicit-params.js";
 import type { InliningCheckerFailure } from "./instance-extraction.js";
+import { askingContext } from "./instance-resolver.js";
 import { operatorRewriteKind } from "./operator-chain-types.js";
 import { isMadeWithSugar } from "./sugared-types.js";
 import { activatedMethodTypeclasses, operatorActivation } from "./syntax-activation.js";
@@ -70,12 +71,13 @@ export function rewrittenSyntax(
       found = what && `it uses ${what}, which typesugar rewrites only in the function itself`;
       const undeclared = found ? undefined : undeclaredCallee(host, n);
       if (undeclared) found = `it uses '${undeclared}', which nothing declares`;
-      if (!found && ts.isCallExpression(n) && !isSyntheticNode(n)) {
+      const isCall = ts.isCallExpression(n) || ts.isNewExpression(n);
+      if (!found && isCall && !isSyntheticNode(n)) {
         const callee = unfilledImplicitCallee(host, n);
         found =
           callee &&
-          `its body calls ${callee}() without its = implicit() argument, which the specialized ` +
-            `copy could not pass on`;
+          `its body calls ${callee} without its = implicit() argument, which the ` +
+            `specialized copy could not pass on`;
       }
     } catch (error) {
       onCheckerFailure?.(n, error);
@@ -133,7 +135,7 @@ function rewrittenNode(host: RewriteCheckHost, node: ts.Node): string | undefine
     return isSuppliedMember(host, node) ? `'.${node.name.text}'` : undefined;
   }
   if (host.program && (ts.isBinaryExpression(node) || ts.isPrefixUnaryExpression(node))) {
-    const instance = operatorInstance(host, host.program, node);
+    const instance = operatorInstance(host.program, node);
     if (!instance || (instance === "dictionary" && host.fillsDictionaries)) return undefined;
     const operator = ts.isBinaryExpression(node) ? node.operatorToken.kind : node.operator;
     return `the operator '${ts.tokenToString(operator)}'`;
@@ -162,14 +164,13 @@ function macroTag(node: ts.Node): ts.JSDocTag | undefined {
 
 /** What an operator is rewritten to call, in the file it is written in, if anything. Throws when it can't tell. */
 export function operatorInstance(
-  { typeChecker }: Pick<RewriteCheckHost, "typeChecker">,
   program: ts.Program,
   node: ts.BinaryExpression | ts.PrefixUnaryExpression
 ): "dictionary" | "instance" | undefined {
   const sourceFile = node.getSourceFile();
   const { activated, tracker } = operatorActivation(program, sourceFile);
   if (activated.size === 0) return undefined;
-  const ctx = { typeChecker, program, sourceFile } as unknown as MacroContext;
+  const ctx = askingContext(program, sourceFile);
   return operatorRewriteKind(ctx, node, activated, {
     optedOut: (at) =>
       isInOptedOutScope(sourceFile, at, tracker, "operators") ||
