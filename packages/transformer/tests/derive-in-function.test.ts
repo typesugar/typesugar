@@ -39,7 +39,7 @@ describe("@derive on a type in a function", () => {
 }`);
     expect(code).not.toContain("namespace");
     expect(code.match(/const Local = \{/g)).toHaveLength(1);
-    expect(code).toMatch(/const Local = \{\s*Eq: \{ equals: /);
+    expect(code).toMatch(/const Local = \{\s*Eq: \{ equals\(/);
     expect(runMain(code).same("a", "a")).toEqual([true, true]);
     expect(runMain(code).same("a", "b")).toEqual([false, true]);
   });
@@ -52,8 +52,8 @@ describe("@derive on a type in a function", () => {
   return [new Local(x) === new Local(y), copy instanceof Local, copy.n];
 }`);
     expect(code).not.toContain("namespace");
-    expect(code).toContain("static readonly Eq = { equals: ");
-    expect(code).toContain("static readonly Clone = { clone: ");
+    expect(code).toContain("static readonly Eq = { equals(");
+    expect(code).toContain("static readonly Clone = { clone(");
     expect(runMain(code).same(1, 1)).toEqual([true, true, 1]);
     expect(runMain(code).same(1, 2)).toEqual([false, true, 1]);
   });
@@ -96,7 +96,7 @@ export function f(x: number) {
   const b: Local = { x };
   return a === b;
 }`);
-    expect(code).toContain("Local.Eq = { equals: ");
+    expect(code).toContain("Local.Eq = { equals(");
     expect([runMain(code).f(1), runMain(code).f(2)]).toEqual([true, false]);
   });
 

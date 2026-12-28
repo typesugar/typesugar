@@ -118,15 +118,9 @@ function lastExpressionStatement(sf: ts.SourceFile): ts.CallExpression {
 const noResolveMacroFromSymbol: ResolveMacroFn = () => undefined;
 const noResolveExtensionFromImports: ResolveExtensionFn = () => undefined;
 
-// The class below deliberately carries NO `@derive`/`@deriving` decorator or
-// JSDoc tag. `resolveMethodSugarInstance`'s Stage 2 fallback
-// (`typeDerivesTypeclass`) only fires when such a decorator/tag is present, so
-// omitting it isolates Stage 1 (`resolveInstance` + its `getSynthesized`
-// same-pass side-table) — otherwise Stage 2 would independently derive the
-// identical "Point.Eq" companion path and the test would pass whether or not
-// the getSynthesized wiring actually works (verified empirically: an earlier
-// draft of this test kept `@derive(Eq)` on the class and still passed with
-// `registerSynthesized` commented out, because Stage 2 papered over it).
+// The class below has no `@derive`, because the lookup finds a derived companion by the declaration
+// of its type too. Without the tag, only `registerSynthesized` can give `Point.Eq`, which is what
+// this tests.
 const SYNTHESIZED_DERIVE_SOURCE = [
   "/** @typeclass */",
   "interface Eq<A> {",

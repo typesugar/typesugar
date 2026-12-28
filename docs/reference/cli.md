@@ -157,7 +157,10 @@ typesugar check [options]
 > construct's expansion and report what is wrong inside it at the line you wrote
 > (`fetchAge(user.nme)` in a comprehension). The same goes for an `@impl` instance without a
 > type annotation, which meets its typeclass only in the expansion: a missing or misspelled
-> member is an error at the instance. The editor reports both too. An
+> member is an error at the instance. A file that uses a value which a derive makes (`Point.Eq`, or a
+> constructor from `@derive(Destructure)`), and each file that imports such a file, directly or through
+> others, is checked as if you had written that value below its type; see
+> [Values Made from a Derived One](../guides/derive.md#values-made-from-a-derived-one) for what is an error there. An
 > [extension](../guides/extension-methods.md) called as a method, `x.f(y)`, is checked as the function call `f(x, y)`. Use `typesugar check`, not `tsc --noEmit`, as the
 > CI type-check: `tsc --noEmit` never runs the transformer, so it type-checks the
 > unexpanded source.
@@ -204,7 +207,8 @@ TypeScript, which also writes the JavaScript and the `.d.ts` files
   even where the expansion moved the code. An unused `@ts-expect-error` is reported there. One above a call that
   [breaks a precondition](/guides/contracts#calls-that-break-a-precondition) (TS9901) is used.
 - **Unused bindings**: a binding your code uses as written is not reported unused because
-  the expansion stopped using it. An import a JSDoc `@derive` tag activates counts as used.
+  the expansion stopped using it. An import a JSDoc `@derive` tag activates counts as used. A name
+  that only a macro declares isn't reported.
 - **Code a macro discarded** (an argument it read at compile time, a decorator on an
   interface) is checked as written.
 
@@ -416,8 +420,12 @@ statements they changed or added, each with its place in the source:
 export namespace Point {
   /** @impl import("@typesugar/std").Eq<Point> */
   export const Eq = {
-    equals: (a: Point, b: Point): boolean => a.x === b.x,
-    notEquals: (a: Point, b: Point): boolean => !(a.x === b.x),
+    equals(a: Point, b: Point): boolean {
+      return a.x === b.x;
+    },
+    notEquals(a: Point, b: Point): boolean {
+      return !(a.x === b.x);
+    },
   };
 }
 

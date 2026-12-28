@@ -371,7 +371,7 @@ describe("Inline union derivation generates correct code", () => {
     // Should generate the instance as a namespace companion
     expect(result.code).toContain("namespace Choice");
     expect(result.code).toContain("export const Eq");
-    expect(result.code).toContain("equals = (a: Choice, b: Choice)");
+    expect(result.code).toContain("equals(a: Choice, b: Choice): boolean");
     // Instances are resolved at compile time via companion namespaces.
     // No runtime registerInstance calls are emitted.
   });
