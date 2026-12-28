@@ -42,7 +42,7 @@ outside the CLI.
   and literal cases (false errors), and `match-switch.ts` (a macro bug).
 - **The expanded check** (`--check=expanded`, W1) passes every case but `match-switch.ts` (a macro
   bug). It registers no suppression rule on the corpus, and `build --check=expanded` reports the
-  same errors as `check`. Since W2 it reads `@opaque` and `@adt` types as declared: an implicit
+  same errors as `check`. Since W2 it reads `@opaque` types as declared: an implicit
   conversion between a type and its representation is an error there (the `@expanded` markers in
   `opaque-conversions.ts`), and what the JavaScript erases is still in the checked text, so
   `opaque-erasures.ts` checks clean. A member the expansion leaves behind is valid to TypeScript, so
@@ -55,7 +55,7 @@ outside the CLI.
 | ------------------------ | ---------------------------------------------------------- | --------------------------------------- |
 | `opaque-conversions.ts`  | TypeRewriteAssignment                                      | `opaque-assignment-suppression.test.ts` |
 | `opaque-violations.ts`   | none; misuse of an `@opaque` type                          | W1                                      |
-| `opaque-erasures.ts`     | none; every erasure point (helper modules `meters.ts`, `shapes.ts`) | new (W2)                     |
+| `opaque-erasures.ts`     | none; every erasure point (helper module `meters.ts`) | new (W2)                     |
 | `opaque-narrowing.ts`    | none; narrowing and optional chains through an erased accessor (helper module `boxes.ts`) | W2 review |
 | `opaque-missed.ts`       | none; members the expansion doesn't erase (TS9228), also marked in `boxes.ts` | W2 review |
 | `opaque-macro-types.ts`  | none; `@opaque` values of names a macro binds              | W2 review                               |

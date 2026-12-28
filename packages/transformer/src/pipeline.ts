@@ -529,7 +529,7 @@ export function macroTransformerFactory(
       // Scan for imports and opt-out directives
       scanImportsForScope(sourceFile, globalResolutionScope, program);
 
-      // @opaque / @adt types are found by declaration through
+      // @opaque types are found by declaration through
       // @typesugar/core's per-Program index (PEP-060 D2), whichever file is
       // transformed first; this registers the providers that derive them.
       ensureTypeRewriteProviders();

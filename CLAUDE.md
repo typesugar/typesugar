@@ -186,7 +186,7 @@ Two shapes exist in this codebase; only one is safe against this bug:
   was added) — unsafe by construction for anything synthesized mid-pass.
 
 A third shape is safe for things that are NOT synthesized: **derive from the
-declaration, cached per program by declaration identity**. `@opaque`/`@adt`
+declaration, cached per program by declaration identity**. `@opaque`
 type rewrites work this way (PEP-060 D2): `@typesugar/core`'s
 `getTypeRewriteForType` resolves a value's type through the checker to its
 declaration, and a per-`ts.Program` index derives the rewrite from that

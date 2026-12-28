@@ -31,7 +31,6 @@ import "./hkt.js"; // Higher-Kinded Type F<_> syntax support
 import "./retired.js"; // Removed decorators, to say what to write instead
 import "./extension.js"; // Standalone extension methods for concrete types
 import "./opaque.js"; // @opaque type macro (PEP-012)
-import "./adt.js"; // @adt macro for algebraic data types (PEP-014)
 
 // --- Diagnostic suppression rules ---
 // NOTE: diagnostic-suppression-rules.ts is NOT imported as a side-effect module.
@@ -510,9 +509,6 @@ export {
   deriveOpaqueInterfaceRewrite,
   opaqueTagType,
 } from "./opaque.js";
-
-// --- ADT macro (PEP-014) ---
-export { adtAttribute, deriveAdtTypeRewrite } from "./adt.js";
 
 // --- Diagnostic Suppression Rules ---
 export {

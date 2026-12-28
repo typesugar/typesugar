@@ -29,11 +29,7 @@ import {
 } from "./representation-probe.js";
 import { typeInTag } from "./tag-type.js";
 import { canonicalSymbol } from "./type-node-scope.js";
-import {
-  forEachTypeWithin,
-  getTypeRewriteDeclarations,
-  getTypeRewriteForType,
-} from "./type-rewrite-registry.js";
+import { forEachTypeWithin, getTypeRewriteForType } from "./type-rewrite-registry.js";
 
 /** On a constructor of an `@opaque` type: its author's word that it only returns its argument. */
 export const OPAQUE_IDENTITY_TAG = "opaque-identity";
@@ -131,7 +127,7 @@ export interface Nullish {
 /**
  * `declared`: which of `null` and `undefined` `type` says a value can be.
  * `erased`: which one of its values can be at run time all the same, as an
- * `@opaque` or `@adt` type is represented by it: `null` for `None` in an
+ * `@opaque` type is represented by it: `null` for `None` in an
  * `Option<User>`, on `@opaque A | null`. A type parameter that isn't known yet
  * says nothing.
  */
@@ -149,10 +145,6 @@ export function nullishOf(
   const walk = (type: ts.Type, to: typeof declared, depth: number): void =>
     forEachTypeWithin(checker, type, (t) => {
       add(to, t);
-      if (t.symbol && nullVariantsOf(program).has(canonicalSymbol(checker, t.symbol))) {
-        erased.null = true;
-        return true;
-      }
       const parts = depth < 20 ? nullishPartsOf(program, t) : undefined;
       if (!parts) return false;
       const args =
@@ -167,33 +159,6 @@ export function nullishOf(
     });
   walk(type, declared, 0);
   return { declared, erased };
-}
-
-const nullVariants = new WeakMap<ts.Program, ReadonlySet<ts.Symbol>>();
-
-/**
- * The variants of `@adt` types that are `null` at run time (`@adt { Leaf: null }`),
- * by the symbol the union names. A union of the type with another has lost the
- * type's own name, and is known by its variants.
- */
-function nullVariantsOf(program: ts.Program): ReadonlySet<ts.Symbol> {
-  let known = nullVariants.get(program);
-  if (known) return known;
-  const checker = program.getTypeChecker();
-  const found = new Set<ts.Symbol>();
-  for (const [declaration, entry] of getTypeRewriteDeclarations(program)) {
-    if (!ts.isTypeAliasDeclaration(declaration) || !ts.isUnionTypeNode(declaration.type)) continue;
-    for (const variant of declaration.type.types) {
-      if (!ts.isTypeReferenceNode(variant)) continue;
-      const symbol = checker.getSymbolAtLocation(variant.typeName);
-      const rewrite = entry.constructors?.get(variant.typeName.getText());
-      if (symbol && rewrite?.kind === "constant" && rewrite.value === "null") {
-        found.add(canonicalSymbol(checker, symbol));
-      }
-    }
-  }
-  nullVariants.set(program, (known = found));
-  return known;
 }
 
 /** By declaration: asking TypeScript costs a program. */
@@ -217,7 +182,6 @@ function nullishPartsOf(program: ts.Program, type: ts.Type): readonly NullishPar
     const parameter = parameters.indexOf(text);
     return parameter >= 0 ? [parameter] : [];
   };
-  // An `@adt` type's is a union of its variants, with `null` for one that is `null`.
   const written = ts.isUnionTypeNode(tag.node) ? [...tag.node.types] : [tag.node];
   const plain = ts.isTypeAliasDeclaration(declaration)
     ? written.map(tag.textOf)

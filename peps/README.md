@@ -22,7 +22,7 @@ _Implemented_ / _Complete_ / _Done_ (shipped) · _Superseded_ / _Withdrawn_
 | [011](PEP-011-sfinae-diagnostic-resolution.md)          | SFINAE Diagnostic Resolution                                  | Done                                                                         |
 | [012](PEP-012-type-macros.md)                           | Type Macros                                                   | Done                                                                         |
 | [013](PEP-013-interactive-playground.md)                | Interactive Playground                                        | Complete (Wave 8 deferred)                                                   |
-| [014](PEP-014-adt-macro.md)                             | ADT Macro for Zero-Cost Discriminated Unions                  | Done                                                                         |
+| [014](PEP-014-adt-macro.md)                             | ADT Macro for Zero-Cost Discriminated Unions                  | Withdrawn: `@adt` removed 2026-12-28                                         |
 | [015](PEP-015-browser-compatible-transformer-core.md)   | Browser-Compatible Transformer Core                           | Done                                                                         |
 | [016](PEP-016-server-backed-playground.md)              | Server-Backed Playground                                      | Done (superseded by [024](PEP-024-playground-architecture-consolidation.md)) |
 | [017](PEP-017-derive-unification.md)                    | Unify `@derive`/`@deriving` — "Everything is a Typeclass"     | Done                                                                         |
