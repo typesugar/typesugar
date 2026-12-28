@@ -548,7 +548,7 @@ derivation, in place of the call (shortened):
 
 ```typescript
 export const cloneFeature = (() => {
-  const cloneGeometry = (a: Feature["geometry"]): Feature["geometry"] => {
+  function cloneGeometry(a: Feature["geometry"]): Feature["geometry"] {
     switch (a.type) {
       case "Point":
         return {
@@ -558,14 +558,16 @@ export const cloneFeature = (() => {
         };
       // ... a case per geometry type; a GeometryCollection's geometries.map(cloneGeometry)
     }
-  };
+  }
   return {
-    clone: (a: Feature): Feature => ({
-      ...a,
-      geometry: cloneGeometry(a.geometry),
-      properties: a.properties && { ...a.properties },
-      ...(a.bbox && { bbox: a.bbox.slice() as typeof a.bbox }),
-    }),
+    clone(a: Feature): Feature {
+      return {
+        ...a,
+        geometry: cloneGeometry(a.geometry),
+        properties: a.properties && { ...a.properties },
+        ...(a.bbox && { bbox: a.bbox.slice() as typeof a.bbox }),
+      };
+    },
   };
 })();
 ```

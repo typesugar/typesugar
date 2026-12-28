@@ -16,7 +16,6 @@ import {
 } from "@typesugar/core";
 import {
   createDecidingInstanceRule,
-  createDerivedCompanionAccessRule,
   createDerivedDeclarationReferenceRule,
   createExtensionMethodCallRule,
   createJSDocDeriveImportRule,
@@ -85,9 +84,6 @@ export function registerAllDiagnosticSuppressionRules(
   if (registerDiagnosticSuppressionRuleOnce(createTypeRewriteAssignmentRule())) {
     registered.push("TypeRewriteAssignment");
   }
-  if (registerDiagnosticSuppressionRuleOnce(createDerivedCompanionAccessRule())) {
-    registered.push("DerivedCompanionAccess");
-  }
   if (registerDiagnosticSuppressionRuleOnce(createDerivedDeclarationReferenceRule())) {
     registered.push("DerivedDeclarationReference");
   }
@@ -121,7 +117,6 @@ export const ALL_DIAGNOSTIC_SUPPRESSION_RULE_NAMES = [
   "OperatorOverload",
   "RewrittenOperatorResult",
   "TypeRewriteAssignment",
-  "DerivedCompanionAccess",
   "DerivedDeclarationReference",
   "JSDocDeriveImport",
   "ExtensionImport",

@@ -87,7 +87,7 @@ const cases: Record<string, Case> = {
         }
         export const result = Geo.mk(1).equals(Geo.mk(1));`,
     },
-    error: ["'Point'", "not exported from the namespace 'Geo'"],
+    error: ["No instance found for `Eq<Point>`", "Export Point from the namespace Geo"],
   },
   "a namespace of another module": {
     files: {
@@ -104,6 +104,23 @@ const cases: Record<string, Case> = {
         export const result = S.mk(1).equals(S.mk(1));`,
     },
     result: true,
+  },
+  "a namespace the file does not import": {
+    files: {
+      "geo.ts": `${EQ}export namespace Geo.Flat {\n${POINT}}
+        export const mk = Geo.Flat.mk;`,
+      "main.ts": `${EQ}import { mk } from "./geo";
+        export const result = [mk(1).equals(mk(1)), mk(1).equals(mk(2))];`,
+    },
+    result: [true, false],
+  },
+  "a type that the namespace of another module does not export": {
+    files: {
+      "geo.ts": `${EQ}export namespace Geo {\n${POINT.replace("export interface", "interface")}}`,
+      "main.ts": `${EQ}import { Geo } from "./geo";
+        export const result = Geo.mk(1).equals(Geo.mk(1));`,
+    },
+    error: ["this file can't import Point", "Export Point from the namespace Geo"],
   },
   "a default export": {
     files: {
@@ -161,7 +178,19 @@ const cases: Record<string, Case> = {
       "main.ts": `${EQ}import { mk } from "./point";
         export const result = mk(1).equals(mk(1));`,
     },
-    error: ["'Point'", "point.ts', which does not export it", "Export 'Point' from that module"],
+    error: [
+      "No instance found for `Eq<Point>`",
+      "this file can't import Point",
+      "Export Point from its module",
+    ],
+  },
+  "a type its module exports as a type only": {
+    files: {
+      "point.ts": `${EQ}${POINT.replace("export interface", "interface")}export type { Point };`,
+      "main.ts": `${EQ}import { mk } from "./point";
+        export const result = mk(1).equals(mk(1));`,
+    },
+    error: ["this file can't import Point", "and not as a type only"],
   },
   "a class under a second name": {
     files: {
@@ -332,6 +361,58 @@ const cases: Record<string, Case> = {
     },
     result: [false, true],
   },
+  "a class named like a built-in, of another module": {
+    files: {
+      "models.ts": `${EQ}/** @derive(Eq) */
+        export class File { constructor(public name: string) {} }
+        export const load = (name: string) => new File(name);`,
+      "main.ts": `${EQ}import { load } from "./models";
+        export const result = load("a").equals(load("a"));`,
+    },
+    result: true,
+  },
+  "a class named like a built-in, which the file imports": {
+    files: {
+      "models.ts": `${EQ}/** @derive(Eq) */
+        export class File { constructor(public name: string) {} }`,
+      "main.ts": `${EQ}import { File } from "./models";
+        export const result = new File("a").equals(new File("a"));`,
+    },
+    result: true,
+  },
+  "a derive without brackets, before prose": {
+    files: {
+      "main.ts": `${READ}/**
+         * @derive Json, Debug
+         * Users compare by value.
+         */
+        class User { constructor(public id: number) {} }
+        export const result = new User(1).debug();`,
+    },
+    result: "User { id: 1 }",
+  },
+  "a typeclass that only the prose after a derive names": {
+    files: {
+      "main.ts": `${READ}/**
+         * @derive(Json)
+         * Debug it with care.
+         */
+        class User { constructor(public id: number) {} }
+        export const text = (u: User) => u.debug();`,
+    },
+    keeps: "u.debug()",
+  },
+  "a derive of a typeclass that has no derivation": {
+    files: {
+      "main.ts": `/** @typeclass */
+        interface Label<A> { label(a: A): string }
+        /** @derive(Label) */
+        class User { constructor(public id: number) {} }
+        export const text = (u: User) => u.label();`,
+    },
+    error: ["Unknown derive: 'Label'"],
+    keeps: "u.label()",
+  },
   "a class named like a built-in": {
     files: {
       "main.ts": `${EQ}/** @derive(Eq) */
@@ -382,8 +463,10 @@ beforeAll(() => {
 
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
+const folderOf = (name: string): string => path.join(dir, `c${Object.keys(cases).indexOf(name)}`);
+
 function transformCase(name: string): { code: Record<string, string>; errors: string[] } {
-  const folder = path.join(dir, `c${Object.keys(cases).indexOf(name)}`);
+  const folder = folderOf(name);
   const code: Record<string, string> = {};
   const errors: string[] = [];
   for (const rel of Object.keys(cases[name].files)) {
@@ -419,13 +502,27 @@ describe("method sugar runs against the companion of the receiver's type", () =>
     if (error) {
       expect(errors).toHaveLength(1);
       for (const part of error) expect(errors[0]).toContain(part);
-      return;
+    } else {
+      expect(errors).toEqual([]);
     }
-    expect(errors).toEqual([]);
-    if (keeps) {
-      expect(code["main.ts"]).toContain(keeps);
-      return;
-    }
+    if (keeps) expect(code["main.ts"]).toContain(keeps);
+    if (error || keeps) return;
     expect(load(code, "main.ts").result, code["main.ts"]).toEqual(result);
+  });
+
+  it("leaves the places of the program's nodes as they are", () => {
+    const name = "a default export";
+    const file = program.getSourceFile(path.join(folderOf(name), "main.ts"))!;
+    const receivers: ts.Node[] = [];
+    const visit = (n: ts.Node): void => {
+      if (ts.isPropertyAccessExpression(n)) receivers.push(n.expression);
+      ts.forEachChild(n, visit);
+    };
+    visit(file);
+    const placesOf = () => receivers.map(({ pos, end }) => [pos, end]);
+    const before = placesOf();
+    transformCase(name);
+    expect(before).toHaveLength(1);
+    expect(placesOf()).toEqual(before);
   });
 });

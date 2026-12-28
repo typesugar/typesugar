@@ -155,7 +155,7 @@ export function isRefusedCall(checker: ts.TypeChecker, call: FillableCall): bool
 }
 
 /** The type that argument `index` of `call` has, and the one that it should have, if that isn't it. */
-function refusedArgument(
+export function refusedArgument(
   checker: ts.TypeChecker,
   call: FillableCall,
   index: number

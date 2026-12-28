@@ -168,6 +168,7 @@ import {
   isBuiltinObjectSymbol,
   isBuiltinObjectType,
   suggestedInstanceName,
+  withThisInArrows,
 } from "./derived-in-place.js";
 
 /**
@@ -451,6 +452,7 @@ export function typeclassKeyOf(tc: TypeclassRef | TypeclassKey): TypeclassKey | 
  *   registration names the declaration it applies to; lookups go from a
  *   declaration the checker resolved to its `(module, name)`, never from a
  *   name as written.
+ * - `builtins`: the strategies that are this file's.
  * - `mirrorTypes`: the field and variant types behind each Generic mirror.
  * - `scopeDependence`: incremented whenever a derivation's code depends on the
  *   requesting file's SCOPE (an instance resolved from scope or an import
@@ -468,8 +470,9 @@ export function typeclassKeyOf(tc: TypeclassRef | TypeclassKey): TypeclassKey | 
  * - `cloneGen`: the state of the `Clone` derivation in progress.
  * - `declaration`: that with the `@derive` in progress, for a warning.
  */
-const derivationStore = sharedAcrossBuilds("derivations@5", () => ({
+const derivationStore = sharedAcrossBuilds("derivations@6", () => ({
   strategies: new Map<string, GenericDerivation>(),
+  builtins: new WeakSet<GenericDerivation>(),
   mirrorTypes: new WeakMap<GenericMeta, MirrorTypes>(),
   scopeDependence: 0,
   lambdaDepth: 0,
@@ -519,6 +522,7 @@ function registerBuiltinDerivation(name: string, strategy: GenericDerivation): v
   const key = strategyKey(STD_MODULE, name);
   if (genericDerivations.has(key)) return;
   genericDerivations.set(key, strategy);
+  derivationStore.builtins.add(strategy);
 }
 
 /**
@@ -712,6 +716,9 @@ export function tryDeriveViaGeneric(
     const how = { apart: takesApartFor(ref), within };
     const { result, uses, changes } = withFieldUses(derive, how);
     if (result.expression) {
+      if (derivationStore.builtins.has(getGenericDerivation(ref)!)) {
+        result.expression = withThisInArrows(result.expression);
+      }
       const again = (): DerivationResult | undefined => {
         const args = [typeclass, typeName, node, concreteType, knownSymbol, within] as const;
         const then = tryDeriveViaGeneric(unheard(ctx), ...args);
@@ -2595,6 +2602,11 @@ export function makePrimitiveChecker(
   };
 }
 
+// The functions of each instance are written as methods, `show(a: T) { ... }`. TypeScript compares a
+// method's parameters both ways, as those of `Show<T>` itself, but those of a function in a property one
+// way: with those, `class Dog extends Animal` with a derived `Eq` on both would be an error (TS2417).
+// `withThisInArrows` makes arrow functions of those that have the type `this`.
+
 // Show derivation via Generic
 registerBuiltinDerivation("Show", {
   typeclassName: "Show",
@@ -2629,7 +2641,7 @@ registerBuiltinDerivation("Show", {
 
     if (parts.some((p) => p === null)) return null;
 
-    return `({ show: (a: ${typeName}) => \`${typeName}(\${[${parts.join(", ")}].join(", ")})\` })`;
+    return `({ show(a: ${typeName}) { return \`${typeName}(\${[${parts.join(", ")}].join(", ")})\`; } })`;
   },
 
   deriveSum(ctx, typeName, meta) {
@@ -2639,7 +2651,7 @@ registerBuiltinDerivation("Show", {
       .map((tag) => `case ${JSON.stringify(tag)}: return \`${tag}(\${JSON.stringify(a)})\``)
       .join("; ");
 
-    return `({ show: (a: ${typeName}) => { switch (${access("(a as any)", meta.discriminant)}) { ${cases}; default: return String(a) } } })`;
+    return `({ show(a: ${typeName}) { switch (${access("(a as any)", meta.discriminant)}) { ${cases}; default: return String(a) } } })`;
   },
 });
 
@@ -2677,7 +2689,8 @@ registerBuiltinDerivation("Eq", {
     }
 
     const body = checks.length > 0 ? checks.join(" && ") : "true";
-    return `({ equals: (a: ${typeName}, b: ${typeName}): boolean => ${body}, notEquals: (a: ${typeName}, b: ${typeName}): boolean => !(${body}) })`;
+    const params = `(a: ${typeName}, b: ${typeName}): boolean`;
+    return `({ equals${params} { return ${body}; }, notEquals${params} { return !(${body}); } })`;
   },
 
   deriveSum(ctx, typeName, meta) {
@@ -2718,7 +2731,12 @@ registerBuiltinDerivation("Eq", {
 
     const tagA = access("(a as any)", disc);
     const tagB = access("(b as any)", disc);
-    return `(() => { const equals = (a: ${typeName}, b: ${typeName}): boolean => { if (${tagA} !== ${tagB}) return false; switch (${tagA}) { ${cases.join(" ")} default: return false; } }; return { equals, notEquals: (a: ${typeName}, b: ${typeName}): boolean => !equals(a, b) }; })()`;
+    const params = `(a: ${typeName}, b: ${typeName}): boolean`;
+    return (
+      `(() => { const __eq = { equals${params} { if (${tagA} !== ${tagB}) return false; ` +
+      `switch (${tagA}) { ${cases.join(" ")} default: return false; } }, ` +
+      `notEquals${params} { return !__eq.equals(a, b); } }; return __eq; })()`
+    );
   },
 });
 
@@ -2832,7 +2850,7 @@ registerBuiltinDerivation("Hash", {
 
     if (hashSteps.some((s) => s === null)) return null;
 
-    return `({ hash: (a: ${typeName}): number => { let h = 0; ${hashSteps.join("; ")}; return h >>> 0; } })`;
+    return `({ hash(a: ${typeName}): number { let h = 0; ${hashSteps.join("; ")}; return h >>> 0; } })`;
   },
 
   deriveSum(ctx, typeName, meta) {
@@ -2868,7 +2886,7 @@ registerBuiltinDerivation("Hash", {
         `case ${JSON.stringify(v.tag)}: { let h = ${seed}; ${steps.join("; ")}; return h >>> 0; }`
       );
     }
-    return `({ hash: (a: ${typeName}): number => { switch (${access("(a as any)", disc)}) { ${cases.join(" ")} default: return 0; } } })`;
+    return `({ hash(a: ${typeName}): number { switch (${access("(a as any)", disc)}) { ${cases.join(" ")} default: return 0; } } })`;
   },
 });
 
@@ -3372,7 +3390,7 @@ function cloneHelperName(g: CloneGen, t: ts.Type, path: string): string {
 }
 
 /**
- * A discriminated union's clone as a helper, `const cloneX = (a: X): X => {
+ * A discriminated union's clone as a helper, `function cloneX(a: X): X {
  * switch (a.type) { ... } }`, with one `case` group per distinct variant body.
  * Registered before its body is generated, so a variant that contains the
  * union (a GeometryCollection's `geometries`) calls the helper.
@@ -3417,7 +3435,7 @@ function cloneSumHelper(
     .join(" ");
   g.helpers.push({
     name,
-    fn: `(a: ${typeText}): ${typeText} => { switch (${access("a", disc)}) { ${cases} } }`,
+    fn: `(a: ${typeText}): ${typeText} { switch (${access("a", disc)}) { ${cases} } }`,
   });
   return name;
 }
@@ -3460,7 +3478,7 @@ function cloneProduct(g: CloneGen, t: ts.Type, x: string, path: string): string 
   g.inProgress.push(t);
   try {
     const helperBody = inMethod(() => cloneProductBody(g, t, "a", path));
-    g.helpers.push({ name, fn: `(a: ${typeText}): ${typeText} => (${helperBody})` });
+    g.helpers.push({ name, fn: `(a: ${typeText}): ${typeText} { return ${helperBody}; }` });
   } finally {
     g.inProgress.pop();
     g.depth = savedDepth;
@@ -3633,7 +3651,7 @@ function deriveClone(ctx: MacroContext, typeName: string, meta: GenericMeta): st
           : `...(${acc} && { ${objKey(name)}: ${c} })`
       );
     });
-    return `({ clone: (a: ${typeName}): ${typeName} => ({ ${parts.join(", ")} }) })`;
+    return `({ clone(a: ${typeName}): ${typeName} { return { ${parts.join(", ")} }; } })`;
   }
 
   const g: CloneGen = {
@@ -3645,34 +3663,37 @@ function deriveClone(ctx: MacroContext, typeName: string, meta: GenericMeta): st
   };
   return withState(deriveState, { cloneGen: g }, () => {
     const root = types.self;
-    // The instance's `clone` member: an arrow function, or a helper's name.
-    let member: string;
     if (meta.kind === "sum") {
       if (!root.isUnion()) return null;
       // By the field that the union was accepted for: another may not tell all members apart.
       const helper = cloneSumHelper(g, root, typeName, meta.discriminant);
-      if (!helper) return null;
-      member = helper;
-    } else {
-      const expr = cloneProduct(g, root, "a", typeName);
-      member = g.helperNames.get(root) ?? `(a: ${typeName}): ${typeName} => (${expr})`;
+      return helper ? cloneInstance(g, ownOrCall(g, helper, typeName)) : null;
     }
-    return cloneInstance(g, member);
+    const expr = cloneProduct(g, root, "a", typeName);
+    const helper = g.helperNames.get(root);
+    const own = `(a: ${typeName}): ${typeName} { return ${expr}; }`;
+    return cloneInstance(g, helper ? ownOrCall(g, helper, typeName) : own);
   });
 }
 
-/** The instance whose `clone` is `member`: an arrow function, or a helper's name. */
-function cloneInstance(g: CloneGen, member: string): string {
-  // A helper referenced only as the member (a union that doesn't contain
-  // itself) is the member itself: `({ clone: (a: T): T => { switch ... } })`.
-  const own = g.helpers.find((h) => h.name === member);
-  if (own && !g.helperRefs.get(own.name)) {
-    g.helpers.splice(g.helpers.indexOf(own), 1);
-    member = own.fn;
-  }
-  return g.helpers.length > 0
-    ? `(() => { ${g.helpers.map((h) => `const ${h.name} = ${h.fn};`).join(" ")} return { clone: ${member} }; })()`
-    : `({ clone: ${member} })`;
+/**
+ * The parameter and body of a `clone` that `helper` does. One that only `clone` would call (of a union
+ * that doesn't contain itself) is `clone` itself: `({ clone(a: T): T { switch ... } })`.
+ */
+function ownOrCall(g: CloneGen, helper: string, typeName: string): string {
+  const own = g.helpers.find((h) => h.name === helper);
+  if (!own || g.helperRefs.get(helper))
+    return `(a: ${typeName}): ${typeName} { return ${helper}(a); }`;
+  g.helpers.splice(g.helpers.indexOf(own), 1);
+  return own.fn;
+}
+
+/** The instance whose `clone` has the parameter and body `fn`. */
+function cloneInstance(g: CloneGen, fn: string): string {
+  const helpers = g.helpers.map((h) => `function ${h.name}${h.fn}`);
+  return helpers.length > 0
+    ? `(() => { ${helpers.join(" ")} return { clone${fn} }; })()`
+    : `({ clone${fn} })`;
 }
 
 /** The part of a {@link CloneGen} that each instance has of its own. */
@@ -3702,8 +3723,7 @@ function cloneApart(ctx: MacroContext, t: ts.Type): TakenApart["apart"] | undefi
     const path = type ? printRef(type) : "any";
     return writeApart(ctx, STD_CLONE, () => {
       const copy = inMethod(() => cloneValue(g, t, "a", path)) ?? "a";
-      const body = copy.startsWith("{") ? `(${copy})` : copy;
-      return cloneInstance(g, `${isTyped ? "(a)" : "(a: any)"} => ${body}`);
+      return cloneInstance(g, `${isTyped ? "(a)" : "(a: any)"} { return ${copy}; }`);
     });
   };
 }
@@ -4535,7 +4555,7 @@ registerBuiltinDerivation("Debug", {
         return `${f.name}: \${${shown}}`;
       })
       .join(", ");
-    const instance = `({ debug: (a: ${typeName}): string => \`${typeName} { ${pairs} }\` })`;
+    const instance = `({ debug(a: ${typeName}): string { return \`${typeName} { ${pairs} }\`; } })`;
     return g?.usesContents ? withContents(ctx, instance) : instance;
   },
 
@@ -4551,7 +4571,7 @@ registerBuiltinDerivation("Debug", {
         return `case ${JSON.stringify(v.tag)}: return \`${v.typeName}(\${${shown}})\`;`;
       })
       .join(" ");
-    const instance = `({ debug: (a: ${typeName}): string => { switch (${access("(a as any)", disc)}) { ${cases} default: return String(a) } } })`;
+    const instance = `({ debug(a: ${typeName}): string { switch (${access("(a as any)", disc)}) { ${cases} default: return String(a) } } })`;
     return g?.usesContents ? withContents(ctx, instance) : instance;
   },
 });
@@ -4593,7 +4613,7 @@ registerBuiltinDerivation("Default", {
         return `${objKey(name)}: ${val}`;
       })
       .join(", ");
-    return `({ default: (): ${typeName} => ({ ${defaults} }) })`;
+    return `({ default(): ${typeName} { return { ${defaults} }; } })`;
   },
 });
 
@@ -4665,7 +4685,7 @@ registerBuiltinDerivation("Json", {
     const reads = converted.length > 0;
     const value = reads ? `{ ...obj, ${converted.join(", ")} }` : "obj";
     return withJsonHelpers(
-      `({ toJson: (a: ${typeName}): unknown => ({ ${toFields} }), fromJson: (json: unknown): ${typeName} => { if (typeof json !== "object" || json === null) throw new Error("Expected object"); const obj = json as Record<string, ${reads ? "any" : "unknown"}>; ${validations} return ${value} as unknown as ${typeName}; } })`,
+      `({ toJson(a: ${typeName}): unknown { return { ${toFields} }; }, fromJson(json: unknown): ${typeName} { if (typeof json !== "object" || json === null) throw new Error("Expected object"); const obj = json as Record<string, ${reads ? "any" : "unknown"}>; ${validations} return ${value} as unknown as ${typeName}; } })`,
       reads,
       helpers
     );
@@ -4695,7 +4715,7 @@ registerBuiltinDerivation("Json", {
     const read = own.length > 0 ? `{ ...(${whole ?? "obj"}), ${own.join(", ")} }` : whole;
     const fields = [`...${written.whole ?? "a"}`, ...written.own].join(", ");
     return withJsonHelpers(
-      `({ toJson: (a: ${typeName}): unknown => ({ ${fields} }), fromJson: (json: unknown): ${typeName} => { if (typeof json !== "object" || json === null) throw new Error("Expected object"); const obj = json as Record<string, ${read ? "any" : "unknown"}>; if (typeof ${d} !== "string") throw new Error("Missing discriminant"); if (![${validTags}].includes(${d} as string)) throw new Error("Invalid tag"); return ${read ? `(${read})` : "obj"} as unknown as ${typeName}; } })`,
+      `({ toJson(a: ${typeName}): unknown { return { ${fields} }; }, fromJson(json: unknown): ${typeName} { if (typeof json !== "object" || json === null) throw new Error("Expected object"); const obj = json as Record<string, ${read ? "any" : "unknown"}>; if (typeof ${d} !== "string") throw new Error("Missing discriminant"); if (![${validTags}].includes(${d} as string)) throw new Error("Invalid tag"); return ${read ? `(${read})` : "obj"} as unknown as ${typeName}; } })`,
       read !== undefined,
       helpers
     );
@@ -4734,7 +4754,7 @@ registerBuiltinDerivation("TypeGuard", {
         return inField(f.name, () => guardExpr(ctx, f.type, text, v, f.optional));
       }),
     ];
-    return `({ is: (value: unknown): boolean => ${checks.join(" && ")} })`;
+    return `({ is(value: unknown): boolean { return ${checks.join(" && ")}; } })`;
   },
 
   deriveSum(ctx, typeName, meta) {
@@ -4743,7 +4763,7 @@ registerBuiltinDerivation("TypeGuard", {
     const validTags = tagsOf(meta)
       .map((tag) => JSON.stringify(tag))
       .join(", ");
-    return `({ is: (value: unknown): boolean => typeof value === "object" && value !== null && typeof ${d} === "string" && [${validTags}].includes(${d}) })`;
+    return `({ is(value: unknown): boolean { return typeof value === "object" && value !== null && typeof ${d} === "string" && [${validTags}].includes(${d}); } })`;
   },
 });
 
@@ -4781,7 +4801,7 @@ registerBuiltinDerivation("Semigroup", {
       if (c === null) return null;
       combines.push(`${objKey(f.name)}: ${c}`);
     }
-    return `({ combine: (a: ${typeName}, b: ${typeName}): ${typeName} => ({ ${combines.join(", ")} }) })`;
+    return `({ combine(a: ${typeName}, b: ${typeName}): ${typeName} { return { ${combines.join(", ")} }; } })`;
   },
 });
 
@@ -4827,7 +4847,10 @@ registerBuiltinDerivation("Monoid", {
       empties.push(`${objKey(f.name)}: ${e}`);
       combines.push(`${objKey(f.name)}: ${c}`);
     }
-    return `({ empty: (): ${typeName} => ({ ${empties.join(", ")} }), combine: (a: ${typeName}, b: ${typeName}): ${typeName} => ({ ${combines.join(", ")} }) })`;
+    return (
+      `({ empty(): ${typeName} { return { ${empties.join(", ")} }; }, ` +
+      `combine(a: ${typeName}, b: ${typeName}): ${typeName} { return { ${combines.join(", ")} }; } })`
+    );
   },
 });
 
@@ -4839,15 +4862,16 @@ registerBuiltinDerivation("Monoid", {
  * instance with only `compare` fails at runtime ("lessThan is not a function").
  */
 function ordFromCompare(typeName: string, compareBody: string): string {
-  const sig = `(a: ${typeName}, b: ${typeName}): boolean =>`;
+  const params = `(a: ${typeName}, b: ${typeName})`;
+  const test = (name: string, is: string) =>
+    `${name}${params}: boolean { return __ord.compare(a, b) ${is} 0; }`;
   return (
     // `-1 | 0 | 1`: the `Ordering` of std's and fp's `Ord` (not `number`,
     // which isn't assignable to it), written out so no import is needed.
-    `(() => { const compare = (a: ${typeName}, b: ${typeName}): -1 | 0 | 1 => { ${compareBody} }; ` +
-    `return { compare, ` +
-    `equals: ${sig} compare(a, b) === 0, notEquals: ${sig} compare(a, b) !== 0, ` +
-    `lessThan: ${sig} compare(a, b) < 0, lessThanOrEqual: ${sig} compare(a, b) <= 0, ` +
-    `greaterThan: ${sig} compare(a, b) > 0, greaterThanOrEqual: ${sig} compare(a, b) >= 0 }; })()`
+    `(() => { const __ord = { compare${params}: -1 | 0 | 1 { ${compareBody} }, ` +
+    `${test("equals", "===")}, ${test("notEquals", "!==")}, ` +
+    `${test("lessThan", "<")}, ${test("lessThanOrEqual", "<=")}, ` +
+    `${test("greaterThan", ">")}, ${test("greaterThanOrEqual", ">=")} }; return __ord; })()`
   );
 }
 

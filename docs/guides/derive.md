@@ -69,7 +69,7 @@ because declaration emit drops an import that only a comment uses:
 ```typescript
 export declare namespace User {
   /** @impl import("@typesugar/std").Eq<User> */
-  const Eq: { equals: (a: User, b: User) => boolean; notEquals: (a: User, b: User) => boolean };
+  const Eq: { equals(a: User, b: User): boolean; notEquals(a: User, b: User): boolean };
 }
 ```
 
@@ -162,11 +162,11 @@ export interface Shape {
   bbox?: [number, number, number, number];
 }
 // Shape.Clone compiles to:
-// { clone: (a: Shape): Shape => ({
+// { clone(a: Shape): Shape { return {
 //   ...a,
 //   points: a.points.map(e => e.slice()),
 //   ...(a.bbox && { bbox: a.bbox.slice() as typeof a.bbox }),
-// }) }
+// }; } }
 ```
 
 A discriminated union becomes a `switch` on its discriminant, and a type that contains itself (a tree, or GeoJSON's `GeometryCollection` inside `Geometry`) becomes a local helper that calls itself; derivation itself never loops. A _value_ that contains itself (a cycle such as `node.parent.child === node`) is cloned until the stack overflows, as any field-wise clone would be; give such a type a hand-written `Clone`.
@@ -184,7 +184,7 @@ const c1 = new Config("localhost", 3000);
 const c2 = summon<Clone<Config>>().clone(c1);
 c2 instanceof Config; // true
 // Config.Clone compiles to:
-// { clone: (a: Config): Config => (Object.assign(Object.create(Object.getPrototypeOf(a)), a)) }
+// { clone(a: Config): Config { return Object.assign(Object.create(Object.getPrototypeOf(a)), a); } }
 ```
 
 Some classes can't be copied field by field, and `@derive(Clone)` on them is an error ([TS9106](/errors/TS9106)) that says why: a class with a `#private` member (field, method or accessor, or an `accessor` field), whose copy, made outside the class, could not have it; and a class that extends `Error`, whose state lives in internal slots. A type with `Map`, `Date` or another built-in underneath is [refused by every derive](#types-a-derive-refuses). Write their `Clone` by hand with `/** @impl Clone<T> */`.
@@ -670,6 +670,89 @@ It supports every typeclass in the table above, and field instances come from sc
 ## Types in a Function
 
 A type declared in a function can derive too, with the same operators and `summon`. TypeScript allows no namespace there, so an interface or an alias gets a constant, `const Local = { Eq: { … } }`, and a class gets static members.
+
+## Types in a Namespace
+
+A type in a namespace gets its companion there, so outside `Shop` the instance is `Shop.Item.Eq`:
+
+```typescript
+export namespace Shop {
+  /** @derive(Eq) */
+  export interface Item {
+    price: number;
+  }
+}
+
+/** @derive(Eq) */
+export interface Cart {
+  items: Set<Shop.Item>; // compared with Shop.Item.Eq
+}
+```
+
+`summon`, `= implicit()`, the operators and the fields of another derive find it, in this file and in others. For a method, `extend` or `= implicit()`, a file that gets a `Shop.Item` from a function doesn't have to import `Shop`. For an operator it does. A type that its namespace doesn't export has no name outside it, and nothing outside it can use its instance: the error says what to export.
+
+`import Item = Shop.Item;` gives the type and its companion a shorter name. Inside `Shop`, `Item` is the companion, so don't give a constant or function of the file the same name.
+
+## Default Exports
+
+A derived type can be the default export of its file, and has its companion where it is imported:
+
+```typescript
+/** @derive(Eq) */
+export default interface Money {
+  cents: number;
+}
+```
+
+```typescript
+import Money from "./money.js";
+
+Money.Eq.equals({ cents: 1 }, { cents: 1 }); // true
+```
+
+`export default Money;` on a line of its own does the same, and so does `export = Money` in CommonJS. In the output, the default export is a statement of its own, `export { Money as default };`, because TypeScript doesn't merge a namespace with a declaration that is the default export.
+
+## Values Made from a Derived One
+
+The macros run before a companion or a constructor has a type: give what you make from one a type before you use an operator or an extension on it:
+
+```typescript
+import type { Destructure, Semigroup } from "@typesugar/std";
+import "@typesugar/std/syntax/semigroup/ops";
+
+/** @derive(Semigroup, Destructure) */
+interface Point {
+  x: number;
+}
+
+const a: Point = Point(1);
+const b: Point = Point(2);
+a + b; // { x: 3 }
+
+Point(1) + Point(2); // an error, which says to write the two lines above
+```
+
+`typesugar check` and `build` report such a use, because it would throw or give a wrong value:
+
+| Without a type on the value                                         | Why it is an error                                     |
+| ------------------------------------------------------------------- | ------------------------------------------------------ |
+| `Point(1) < Point(2)`, `Point(1).norm()`                            | The operator or the extension stays as written         |
+| `pick(Size(1)) === pick(Size(2))`, where `pick` has overloads       | It gets the instance of the first overload's type      |
+| `a === points.find((p) => p.x > 5)`, where `points` is `[Point(1)]` | The operator has no test for the value that is missing |
+
+TypeScript takes a variable of a union type as the variant that was last assigned to it. So after `const shape: Shape = Circle("circle", 1)`, where only `Shape` derives `Eq`, `shape.equals(other)` is an error (TS2339). Write `extend(shape).equals(other)`, or `shape === other` with the operators.
+
+Some uses aren't found yet, so give these values a type too:
+
+- an operator on a name that a comprehension or a `match` arm gives such a value: `x === a` after `x << Promise.resolve(Point(1))`
+- arrays of two types for one `= implicit()` parameter: `isSame([a], [pick(Size(2))])`
+- a derived field whose type is taken from such a value: `interface Box { size: typeof x }` after `const x = pick(Size(1))`
+- a `match` on such a value that leaves out a variant, which throws at that variant
+- with `check --strict`, or with TypeScript 7.1: an argument of another type than the call's instance is for, `has(links, Point(1))`, where `has` is in the same file and `links` is a graph of numbers
+
+The editor doesn't report an operator that stays as written, and has a warning for an extension that does.
+
+The companion is a value with the name of the type. Another value of that name beside it (`const Point = 1`, an imported `Point`) is an error. It also hides one from further out: with a derived `Map`, `new Map()` in that file is an error, and `new globalThis.Map()` is the global one.
 
 ## See Expanded Code
 
