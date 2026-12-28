@@ -15,6 +15,7 @@ import {
   type PositionMapFn,
 } from "@typesugar/core";
 import {
+  createDecidingInstanceRule,
   createDerivedCompanionAccessRule,
   createDerivedDeclarationReferenceRule,
   createExtensionMethodCallRule,
@@ -99,6 +100,9 @@ export function registerAllDiagnosticSuppressionRules(
   if (registerDiagnosticSuppressionRuleOnce(createLabelImportRule())) {
     registered.push("LabelImport");
   }
+  if (registerDiagnosticSuppressionRuleOnce(createDecidingInstanceRule())) {
+    registered.push("DecidingInstance");
+  }
 
   return registered;
 }
@@ -122,4 +126,5 @@ export const ALL_DIAGNOSTIC_SUPPRESSION_RULE_NAMES = [
   "JSDocDeriveImport",
   "ExtensionImport",
   "LabelImport",
+  "DecidingInstance",
 ] as const;
