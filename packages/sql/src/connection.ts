@@ -7,10 +7,13 @@
  * ```typescript
  * import pg from "pg";
  * import { Transactor } from "@typesugar/sql";
- * import { pgPool } from "@typesugar/sql/pg";
+ * import "@typesugar/sql/pg";
  *
- * const xa = Transactor.fromPool(new pg.Pool(), pgPool);
+ * const xa = Transactor.fromPool(new pg.Pool());
  * ```
+ *
+ * The transformer passes the instance. Without the transformer, pass it as the second
+ * argument: `pgPool`.
  *
  * The instances live in one entry per driver (`@typesugar/sql/pg`, `/mysql2`,
  * `/better-sqlite3`, `/node-sqlite`, `/pglite`), so that this one needs no driver.
