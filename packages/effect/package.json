@@ -1,7 +1,7 @@
 {
   "name": "@typesugar/effect",
   "version": "0.4.0",
-  "description": "Effect-TS adapter for typesugar - do-notation and comprehension syntax",
+  "description": "Effect TS for typesugar - typeclass instances for its types, do-notation, services and layers",
   "author": "Dean Povey <dean.povey@gmail.com>",
   "repository": {
     "type": "git",
