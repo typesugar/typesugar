@@ -47,6 +47,7 @@
     "@types/node": "^22.15.30",
     "@types/react": "^19.2.14",
     "@typesugar/codec": "workspace:*",
+    "@typesugar/collections": "workspace:*",
     "@typesugar/contracts": "workspace:*",
     "@typesugar/contracts-refined": "workspace:*",
     "@typesugar/core": "workspace:*",
