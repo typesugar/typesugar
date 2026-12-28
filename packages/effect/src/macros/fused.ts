@@ -33,7 +33,12 @@
  */
 
 import * as ts from "typescript";
-import { type MacroContext, defineAttributeMacro, defineExpressionMacro } from "@typesugar/core";
+import {
+  type MacroContext,
+  defineAttributeMacro,
+  defineExpressionMacro,
+  isJavaScript,
+} from "@typesugar/core";
 import { effectMember } from "./effect-module.js";
 
 /** Is `node` a call of effect's `Effect.<method>`? */
@@ -123,10 +128,6 @@ function composeFunctions(ctx: MacroContext, f: ts.Expression, g: ts.Expression)
     f,
     g,
   ]);
-}
-
-function isJavaScript(file: ts.SourceFile): boolean {
-  return /\.[cm]?jsx?$/.test(file.fileName);
 }
 
 /**

@@ -18,7 +18,7 @@ import { removeRequiredGuard } from "./required-guard.js";
 import {
   hasImplicitParams,
   implTagOf,
-  reportHiddenInstance,
+  reportHiddenInstances,
   reportUnfillableDefaults,
   transformImplicitsCall,
   type FillableCall,
@@ -814,8 +814,6 @@ class MacroTransformer {
       }
     }
 
-    reportHiddenInstance(this.ctx, node);
-
     const transformed = this.tryTransform(node);
     if (transformed !== undefined) {
       // PEP-060 item 3 policy 2: the expanded-program check places an error
@@ -1550,6 +1548,7 @@ class MacroTransformer {
       );
       // PEP-066 §6: a label this file's imports give two meanings (TS9227).
       reportLabelImportProblems(this.ctx);
+      reportHiddenInstances(this.ctx);
       reportRetiredDirective(this.ctx);
       reportRetiredImports(this.ctx);
       reportUnfilledLabelValues(this.ctx, cleanedStatements, this.failedLabelValues);

@@ -297,6 +297,7 @@ export {
   forEachDescendant,
   pathsTo,
   isAssignment,
+  VALUE_ERROR_CODES,
   valueReportedAt,
   jsValueToExpression,
   numberToExpression,

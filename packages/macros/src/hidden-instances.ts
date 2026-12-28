@@ -9,42 +9,68 @@
 
 import * as ts from "typescript";
 import {
+  acceptsError,
   createCodePrinter,
   type DiagnosticFix,
+  forEachDescendant,
+  globalResolutionScope,
+  hasRestParameter,
   isAssignment,
+  isInOptedOutScope,
   isJavaScript,
   isSyntheticNode,
   type MacroContext,
+  type ResolutionScopeTracker,
   sourceTextOf,
   TS9018,
 } from "@typesugar/core";
-import { programHasImplicits } from "./implicit-files.js";
+import { canChange } from "./can-change.js";
+import { has, programHasImplicits } from "./implicit-files.js";
 import { isFillableCall, valueParameters } from "./implicit-params.js";
 import { writtenType } from "./instance-emission.js";
 import { lineOf } from "./instance-messages.js";
 import {
+  type Asking,
   canHoldFunctions,
   findLostInstance,
+  indexedType,
   type LostInstance,
+  passedAt,
   type Step,
+  whatItHas,
 } from "./lost-instances.js";
 
-type Asking = Pick<MacroContext, "program" | "typeChecker">;
-
-/** What `value` loses in its place, if it has one and TypeScript lets it go there otherwise. */
-export function hiddenInstance(ctx: Asking, value: ts.Node): LostInstance | undefined {
+/**
+ * What `value` loses in its place, if it has one and TypeScript lets it go there otherwise. Nothing
+ * in code that typesugar leaves alone, as `scopes` says.
+ */
+export function hiddenInstance(
+  ctx: Asking,
+  value: ts.Node,
+  scopes: ResolutionScopeTracker
+): LostInstance | undefined {
   if (!canHoldInstance(value) || isSyntheticNode(value)) return undefined;
-  if (!isPassedOn(value) || !mayHavePlace(value)) return undefined;
-  if (!programHasImplicits(ctx)) return undefined;
+  if (!mayHavePlace(value) || !programHasImplicits(ctx)) return undefined;
   const { typeChecker: checker } = ctx;
-  const own = checker.getTypeAtLocation(value);
-  const place = canHoldFunctions(own) ? placeTypeOf(checker, value) : undefined;
+  const type = checker.getTypeAtLocation(value);
+  const own = isWithoutNone(value) ? checker.getNonNullableType(type) : type;
+  const place = canHoldFunctions(whatItHas(checker, own)) ? placeTypeOf(checker, value) : undefined;
   if (!place) return undefined;
   const wanted = checker.getNonNullableType(place);
   const lost = findLostInstance(ctx, own, wanted, membersAfter(checker, value));
   // Else the two don't fit for another reason, which TypeScript reports.
-  const isAllowed = lost && (lost.isOther || checker.isTypeAssignableTo(own, place));
-  return isAllowed ? lost : undefined;
+  const isAllowed = lost && (lost.passesOther || checker.isTypeAssignableTo(own, place));
+  return isAllowed && !isInOptedOutScope(value.getSourceFile(), value, scopes) ? lost : undefined;
+}
+
+/** Is it left out that `value` can be nothing: `value!`, `value ?? other`? */
+function isWithoutNone(value: ts.Node): boolean {
+  const { parent } = value;
+  if (ts.isParenthesizedExpression(parent)) return isWithoutNone(parent);
+  if (ts.isNonNullExpression(parent)) return true;
+  if (!ts.isBinaryExpression(parent) || parent.left !== value) return false;
+  const { kind } = parent.operatorToken;
+  return kind === ts.SyntaxKind.QuestionQuestionToken || kind === ts.SyntaxKind.BarBarToken;
 }
 
 /** An expression that isn't put together from others: those have a place of their own. */
@@ -73,13 +99,23 @@ function membersAfter(checker: ts.TypeChecker, value: ts.Expression): ReadonlySe
   return new Set(names);
 }
 
-/** TS9018, where `value` loses the instance of a function. */
-export function reportHiddenInstance(ctx: MacroContext, value: ts.Node): void {
-  const lost = hiddenInstance(ctx, value);
-  if (!lost) return;
-  const { typeChecker: checker } = ctx;
-  const { help, fix } = advice(ctx, value as ts.Expression, lost);
-  const used = checker.typeToString(lost.placeType);
+/**
+ * TS9018, for each value of the file that loses the instance of a function. Also in code that a macro
+ * takes away: TypeScript's error about a value is left out wherever `hiddenInstance` finds a loss.
+ */
+export function reportHiddenInstances(ctx: MacroContext): void {
+  if (!programHasImplicits(ctx)) return;
+  forEachDescendant(ctx.sourceFile, (node) => {
+    const lost = hiddenInstance(ctx, node, globalResolutionScope);
+    if (lost && !acceptsError(ctx.sourceFile, node.getStart(ctx.sourceFile))) {
+      report(ctx, node as ts.Expression, lost);
+    }
+  });
+}
+
+function report(ctx: MacroContext, value: ts.Expression, lost: LostInstance): void {
+  const { help, fix } = advice(ctx, value, lost);
+  const used = ctx.typeChecker.typeToString(lost.placeType);
   ctx
     .diagnostic(TS9018)
     .at(value)
@@ -88,7 +124,7 @@ export function reportHiddenInstance(ctx: MacroContext, value: ts.Node): void {
       name: lost.param.name.getText(),
     })
     .note(
-      lost.isOther
+      lost.passesOther
         ? `It is used as \`${used}\`, which passes something else there`
         : `It is used as \`${used}\`, and nothing fills it in for a call of that`
     )
@@ -119,45 +155,47 @@ interface Advice {
 }
 
 function advice(ctx: MacroContext, value: ts.Expression, lost: LostInstance): Advice {
-  const { path, isClass, signature } = lost;
+  if (lost.path.length > 0) return { help: helpInside(ctx, value, lost) };
+  if (!lost.isClass) return functionAdvice(ctx, value, lost);
   const text = sourceTextOf(value);
-  if (path.length === 0)
-    return isClass ? classAdvice(lost, text) : functionAdvice(ctx, value, lost);
+  const args = namesOf(lost, givenIn(ctx, lost).length, text).join(", ");
+  const body = `{ constructor(${args}) { super(${args}); } }`;
+  return { help: `Pass a class that extends it: class extends ${text} ${body}` };
+}
+
+/** Where the function is in the value. */
+function helpInside(ctx: MacroContext, value: ts.Expression, lost: LostInstance): string {
+  const { path, isClass, signature } = lost;
   const decl = signature.getDeclaration();
-  const { name } = (ts.isConstructorDeclaration(decl) ? decl.parent : decl) as { name?: ts.Node };
+  const name = ts.getNameOfDeclaration(ts.isConstructorDeclaration(decl) ? decl.parent : decl);
   const called = name ? `\`${name.getText()}\`` : "it";
   if (isClass) {
-    return {
-      help: `Put a class there that extends ${called}, with a constructor that calls super()`,
-    };
+    return `Put a class there that extends ${called}, with a constructor that calls super()`;
   }
   const last = path[path.length - 1];
   const written = last.to === "member" ? writtenAt(last.symbol) : undefined;
-  if (written) {
-    const { text: arrow } = functionText(ctx, lost, sourceTextOf(written), "as printed");
-    const { name: member } = (last as Extract<Step, { to: "member" }>).symbol;
-    return {
-      help: `Write a function where it is put in (${lineOf(written)}): ${member}: ${arrow}`,
-    };
+  if (last.to === "member" && written) {
+    const types = givenIn(ctx, lost).map((type) =>
+      type === "anything" ? "any" : ctx.typeChecker.typeToString(type)
+    );
+    const arrow = arrowText(lost, sourceTextOf(written), types);
+    return `Write a function where it is put in (${lineOf(written)}): ${last.symbol.name}: ${arrow}`;
   }
   if (path.every(({ to }) => to === "member")) {
-    const { text: arrow } = functionText(ctx, lost, pathText(text, path));
-    return { help: `Write a function that calls it: ${arrow}` };
+    const text = pathText(sourceTextOf(value), path);
+    return `Write a function that calls it: ${arrowText(lost, text, givenIn(ctx, lost).map(noType))}`;
   }
-  return { help: `Put a function there that calls ${called}` };
-}
-
-function classAdvice(lost: LostInstance, text: string): Advice {
-  const args = namesOf(lost, text).join(", ");
-  const body = `{ constructor(${args}) { super(${args}); } }`;
-  return { help: `Pass a class that extends it: class extends ${text} ${body}` };
+  return `Put a function there that calls ${called}`;
 }
 
 function functionAdvice(ctx: MacroContext, value: ts.Expression, lost: LostInstance): Advice {
   const { typeChecker: checker } = ctx;
   const text = sourceTextOf(value);
+  const given = givenIn(ctx, lost);
   const isInferred = isPlaceInferred(checker, value);
-  if (isInferred && placeTypes(checker, value, lost).some((t) => t.flags & ts.TypeFlags.Unknown)) {
+  const isUnknown = (type: (typeof given)[number]): boolean =>
+    type !== "anything" && !!(type.flags & ts.TypeFlags.Unknown);
+  if (isInferred && given.some(isUnknown)) {
     return { help: `Say for which type it is: ${text}<…>` };
   }
   const [forAll] = (lost.signature.typeParameters && lost.place.typeParameters) ?? [];
@@ -165,24 +203,29 @@ function functionAdvice(ctx: MacroContext, value: ts.Expression, lost: LostInsta
     const name = forAll.symbol.name;
     return { help: `Say one type in its place, instead of \`${name}\`: an instance is for one` };
   }
-  const arrow = functionText(
-    ctx,
-    lost,
-    text,
-    isInferred && !isJavaScript(ctx.sourceFile) ? "for the file" : undefined
-  );
-  const help = `Write a function that calls it: ${arrow.text}`;
-  if (!arrow.isWhole || !isNamed(value)) return { help };
+  if (ts.isAwaitExpression(value)) {
+    return { help: "Keep what it gives in a constant, and write a function that calls that" };
+  }
+  const saysNoType = isInferred || hasMoreFunctions(checker, value);
+  const isTyped = saysNoType && !isJavaScript(ctx.sourceFile);
+  const types = given.map(isTyped ? (type) => fileText(ctx, type) : noType);
+  const arrow = arrowText(lost, text, types);
+  const help = `Write a function that calls it: ${arrow}`;
+  const decl = lost.signature.getDeclaration();
+  const needsThis = decl.parameters.length > valueParameters(decl).length;
+  const canBeCalled = isNamed(value) && (!needsThis || ts.isPropertyAccessExpression(value));
+  if (!canBeCalled || (isTyped && types.includes(undefined))) return { help };
   const { parent } = value;
   const file = value.getSourceFile();
   const isShorthand = ts.isShorthandPropertyAssignment(parent);
-  const newText = isShorthand || isAlone(value) ? arrow.text : `(${arrow.text})`;
+  const newText = isShorthand || isAlone(value) ? arrow : `(${arrow})`;
   const fix: DiagnosticFix = {
     id: "write-function",
-    description: `Write ${arrow.text}`,
+    description: `Write ${arrow}`,
     preferred: true,
-    // Who takes an argument can compare it with another one: `removeEventListener`.
-    safe: !isFillableCall(parent),
+    // Who takes an argument can compare it with another one: `removeEventListener`. And the arrow
+    // reads `value` when it is called, which can be another function by then.
+    safe: !isFillableCall(parent) && !canChange(ctx, value),
     edits: [
       {
         file: file.fileName,
@@ -195,45 +238,56 @@ function functionAdvice(ctx: MacroContext, value: ts.Expression, lost: LostInsta
   return { help, fix };
 }
 
-/** `(a) => labelOf(a)`. It isn't whole if a type of it can't be written in the file. */
-function functionText(
-  ctx: MacroContext,
+/** `(a) => labelOf(a)`, with the types that are given for its parameters, one for each. */
+function arrowText(
   lost: LostInstance,
   called: string,
-  types?: "as printed" | "for the file"
-): { readonly text: string; readonly isWhole: boolean } {
-  const { typeChecker: checker, sourceFile } = ctx;
-  const names = namesOf(lost, called);
-  const typeTexts = types
-    ? placeTypes(checker, sourceFile, lost).map((type) => {
-        if (types === "as printed") return checker.typeToString(type);
-        const node = writtenType(ctx, type, sourceFile);
-        return node && typePrinter.printNode(ts.EmitHint.Unspecified, node, sourceFile);
-      })
-    : [];
-  const params = names.map((name, i) => (typeTexts[i] ? `${name}: ${typeTexts[i]}` : name));
-  const text = `(${params.join(", ")}) => ${called}(${names.join(", ")})`;
-  return { text, isWhole: !typeTexts.includes(undefined) };
+  types: readonly (string | undefined)[]
+): string {
+  const names = namesOf(lost, types.length, called);
+  const params = names.map((name, i) => (types[i] ? `${name}: ${types[i]}` : name));
+  return `(${params.join(", ")}) => ${called}(${names.join(", ")})`;
+}
+const noType = (): undefined => undefined;
+
+/** `type` as the file can write it, if it can. */
+function fileText(ctx: MacroContext, type: ts.Type | "anything"): string | undefined {
+  const node = type === "anything" ? undefined : writtenType(ctx, type, ctx.sourceFile);
+  return node && typePrinter.printNode(ts.EmitHint.Unspecified, node, ctx.sourceFile);
 }
 const typePrinter = createCodePrinter({ removeComments: true });
 
-/** How many parameters come before the instance, and are in the place too. */
-const countOf = ({ index, place }: LostInstance): number =>
-  Math.min(index, place.parameters.length);
-
-function placeTypes(checker: ts.TypeChecker, at: ts.Node, lost: LostInstance): readonly ts.Type[] {
-  const params = lost.place.parameters.slice(0, countOf(lost));
-  return params.map((p) => checker.getTypeOfSymbolAtLocation(p, at));
+/** What a call in the place passes for the parameters before the instance. */
+function givenIn({ typeChecker }: Asking, { index, place }: LostInstance) {
+  const given: (ts.Type | "anything")[] = [];
+  for (let i = 0; i < index; i++) {
+    const type = passedAt(typeChecker, place, i);
+    if (!type) break;
+    given.push(type);
+  }
+  return given;
 }
 
-/** Those of the function's own parameters, which can be `{ a }` or a name that `called` has. */
-function namesOf(lost: LostInstance, called: string): readonly string[] {
+/** Those of the function's own first parameters, which can be `{ a }` or a name that `called` has. */
+function namesOf(lost: LostInstance, count: number, called: string): readonly string[] {
   const taken = new Set(called.split(/[^\w$]+/));
-  return valueParameters(lost.signature.getDeclaration())
-    .slice(0, countOf(lost))
-    .map(({ name }, i) =>
-      ts.isIdentifier(name) && !taken.has(name.text) ? name.text : `arg${i + 1}`
-    );
+  const params = valueParameters(lost.signature.getDeclaration()).slice(0, count);
+  const own = params.map(({ name }) =>
+    ts.isIdentifier(name) && !taken.has(name.text) ? name.text : undefined
+  );
+  return own.map((name, i) => {
+    if (name) return name;
+    let free = `arg${i + 1}`;
+    while (taken.has(free) || own.includes(free)) free += "_";
+    return free;
+  });
+}
+
+/** Can `value` be one of several functions there? Then the place says no type for a parameter. */
+function hasMoreFunctions(checker: ts.TypeChecker, value: ts.Expression): boolean {
+  const place = placeTypeOf(checker, value);
+  const functions = place?.isUnion() && place.types.filter((t) => t.getCallSignatures().length > 0);
+  return !!functions && functions.length > 1;
 }
 
 /** The function that an object of the program has for `member`, if only its name is there. */
@@ -292,26 +346,14 @@ function isPlaceInferred(checker: ts.TypeChecker, value: ts.Expression): boolean
     !!checker
       .getSymbolAtLocation(node.typeName)
       ?.declarations?.some((d) => (own as readonly ts.Node[]).includes(d));
-  const functions = all(type, ts.isFunctionTypeNode);
-  const calledWith =
-    functions.length > 0
-      ? functions.flatMap((f) => f.parameters.flatMap((p) => p.type ?? []))
-      : [type];
-  return calledWith.some((t) => all(t, isOwn).length > 0);
-}
-
-/** `node` and what is in it, where `one` is right. */
-function all<T extends ts.Node>(
-  node: ts.Node,
-  one: ((n: ts.Node) => n is T) | ((n: ts.Node) => boolean)
-): readonly T[] {
-  const found: T[] = [];
-  const visit = (n: ts.Node): void => {
-    if (one(n)) found.push(n as T);
-    ts.forEachChild(n, visit);
+  const calledWith: ts.TypeNode[] = [];
+  const isFunction = (node: ts.Node): void => {
+    if (ts.isFunctionTypeNode(node))
+      calledWith.push(...node.parameters.flatMap((p) => p.type ?? []));
   };
-  visit(node);
-  return found;
+  forEachDescendant(type, isFunction);
+  const isWithout = !has(type, ts.isFunctionTypeNode);
+  return (isWithout ? [type] : calledWith).some((t) => has(t, isOwn));
 }
 
 /**
@@ -322,7 +364,10 @@ function all<T extends ts.Node>(
 export function placeTypeOf(checker: ts.TypeChecker, value: ts.Expression): ts.Type | undefined {
   const holders: ts.Node[] = [value];
   for (let next = holderOf(value); next; next = holderOf(next)) holders.push(next);
-  if (!holders.some(ts.isSatisfiesExpression)) return writtenPlaceType(checker, value);
+  // TypeScript gives none for what a getter of an object gives: `{ get f() { return make; } }`.
+  const isChecked = holders.some(ts.isSatisfiesExpression);
+  const written = isChecked ? undefined : writtenPlaceType(checker, value);
+  if (written || !(isChecked || holders.some(ts.isGetAccessor))) return written;
   let type = checker.getContextualType(holders.at(-1) as ts.Expression);
   for (let i = holders.length - 1; type && i > 0; i--) {
     type = partOf(checker, checker.getNonNullableType(type), holders[i], holders[i - 1]);
@@ -330,11 +375,19 @@ export function placeTypeOf(checker: ts.TypeChecker, value: ts.Expression): ts.T
   return type;
 }
 
-/** TypeScript's contextual type, and that of what is spread into an array, which it doesn't give. */
+/** TypeScript's contextual type, and that of what is spread, which it doesn't give. */
 function writtenPlaceType(checker: ts.TypeChecker, value: ts.Expression): ts.Type | undefined {
   const { parent } = value;
   if (ts.isSpreadElement(parent) && ts.isArrayLiteralExpression(parent.parent)) {
     return writtenPlaceType(checker, parent.parent);
+  }
+  if (ts.isSpreadElement(parent) && isFillableCall(parent.parent)) {
+    const signature = checker.getResolvedSignature(parent.parent);
+    if (!signature || !hasRestParameter(signature)) return undefined;
+    const last = signature.parameters.length - 1;
+    const rest = checker.getTypeOfSymbol(signature.parameters[last]);
+    const isInRest = parent.parent.arguments!.indexOf(parent) >= last;
+    return isInRest && checker.isArrayType(rest) ? rest : undefined;
   }
   const type = checker.getContextualType(value);
   if (type || !ts.isArrayLiteralExpression(parent)) return type;
@@ -353,16 +406,10 @@ function partOf(
     const symbol = checker.getPropertyOfType(type, name);
     return symbol && checker.getTypeOfSymbolAtLocation(symbol, holder);
   };
-  /** From `{ [key: string]: F }`, or a pattern: `` Record<`on${string}`, F> ``. */
-  const indexed = (name: string): ts.Type | undefined => {
-    const key = checker.getStringLiteralType(name);
-    const infos = checker.getIndexInfosOfType(type);
-    return infos.find(({ keyType }) => checker.isTypeAssignableTo(key, keyType))?.type;
-  };
   if (ts.isObjectLiteralExpression(holder) && !ts.isSpreadAssignment(part)) {
     const { name } = part as ts.ObjectLiteralElementLike;
     const symbol = name && checker.getSymbolAtLocation(name);
-    return symbol && (member(symbol.name) ?? indexed(symbol.name));
+    return symbol && (member(symbol.name) ?? indexedType(checker, type, symbol.name));
   }
   if (ts.isArrayLiteralExpression(holder)) {
     const index = holder.elements.indexOf(part as ts.Expression);
@@ -403,14 +450,14 @@ function holderOf(node: ts.Node): ts.Node | undefined {
     ts.isParenthesizedExpression(parent) ||
     ts.isNonNullExpression(parent) ||
     ts.isSatisfiesExpression(parent) ||
-    ts.isConditionalExpression(parent) ||
+    (ts.isConditionalExpression(parent) && parent.condition !== node) ||
     (ts.isBinaryExpression(parent) && canGive(parent, node)) ||
     ts.isArrayLiteralExpression(parent) ||
     ts.isSpreadElement(parent) ||
     ts.isObjectLiteralExpression(parent) ||
     ts.isSpreadAssignment(parent) ||
-    ts.isPropertyAssignment(parent) ||
-    ts.isShorthandPropertyAssignment(parent) ||
+    (ts.isPropertyAssignment(parent) && parent.initializer === node) ||
+    (ts.isShorthandPropertyAssignment(parent) && parent.name === node) ||
     (ts.isAsExpression(parent) && ts.isConstTypeReference(parent.type)) ||
     (ts.isArrowFunction(parent) && parent.body === node && !parent.type);
   return isPart ? parent : undefined;
@@ -418,25 +465,29 @@ function holderOf(node: ts.Node): ts.Node | undefined {
 
 /**
  * Can the place of `value` say a type, as far as the syntax shows? Most can't, such as that of
- * `const n = size(links)`, and the checker needn't be asked about those.
+ * `const n = size(links)`, and the checker needn't be asked about those. None for the function of a
+ * call, a name of something or a type.
  */
 function mayHavePlace(value: ts.Node): boolean {
+  // Its setter can say it.
+  if (ts.isGetAccessor(value)) return true;
   const { parent } = value;
   const holder = holderOf(value);
   if (holder) return saysType(holder) || mayHavePlace(holder);
-  if (ts.isVariableDeclaration(parent) || ts.isPropertyDeclaration(parent)) return saysType(parent);
   if (ts.isReturnStatement(parent) || ts.isYieldExpression(parent)) {
     const around = ts.findAncestor(parent, ts.isFunctionLike);
-    return !!around && saysType(around);
+    if (!around || ts.isFunctionDeclaration(around)) return !!around && saysType(around);
+    return saysType(around) || mayHavePlace(around);
   }
-  if (ts.isAwaitExpression(parent)) return mayHavePlace(parent);
+  if (ts.isVariableDeclaration(parent) || ts.isPropertyDeclaration(parent)) {
+    return parent.initializer === value && saysType(parent);
+  }
+  if (ts.isParameter(parent) || ts.isBindingElement(parent)) return parent.initializer === value;
+  if (ts.isCallExpression(parent) || ts.isNewExpression(parent)) return parent.expression !== value;
   if (ts.isTemplateSpan(parent)) return ts.isTaggedTemplateExpression(parent.parent.parent);
+  if (ts.isExportAssignment(parent)) return saysType(parent);
   return (
-    ts.isCallExpression(parent) ||
-    ts.isNewExpression(parent) ||
-    ts.isArrowFunction(parent) ||
-    ts.isParameter(parent) ||
-    ts.isBindingElement(parent) ||
+    (ts.isArrowFunction(parent) && parent.body === value) ||
     ts.isJsxExpression(parent) ||
     ts.isJsxSpreadAttribute(parent) ||
     ts.isAssertionExpression(parent) ||
@@ -447,22 +498,5 @@ function mayHavePlace(value: ts.Node): boolean {
 /** Is the type of a variable, or of what a function gives, written at it? In JavaScript, in a comment. */
 const saysType = (node: ts.Node): boolean =>
   !!(node as { type?: ts.TypeNode }).type ||
-  !!(ts.isFunctionLike(node) ? ts.getJSDocReturnType(node) : ts.getJSDocType(node));
-
-/** Can `value` be for a place that has a type? Not the function of a call, a name of something, or a type. */
-function isPassedOn(value: ts.Expression): boolean {
-  const { parent } = value;
-  // `extends Names<string>` makes a class, and doesn't pass that one on.
-  if (!parent || ts.isTypeNode(parent) || ts.isHeritageClause(parent)) return false;
-  if (ts.isShorthandPropertyAssignment(parent)) return parent.name === value;
-  const { name, propertyName, tagName, tag } = parent as Partial<
-    Record<"name" | "propertyName" | "tagName" | "tag", ts.Node>
-  >;
-  if ([name, propertyName, tagName, tag].includes(value)) return false;
-  const isUsedHere =
-    ts.isCallExpression(parent) ||
-    ts.isNewExpression(parent) ||
-    ts.isPropertyAccessExpression(parent) ||
-    ts.isElementAccessExpression(parent);
-  return !isUsedHere || parent.expression !== value;
-}
+  !!ts.getJSDocType(node) ||
+  (ts.isFunctionLike(node) && !!ts.getJSDocReturnType(node));

@@ -247,6 +247,7 @@ In these places nothing says so, and a default that is left out throws when it r
 - a value that goes to `any`, `unknown`, `object` or `Function`, or to a type parameter: its type no longer has the function;
 - a method that is called by way of an interface or a type parameter's bound which doesn't show `S`;
 - an overloaded function of which only some overloads have `S`;
+- what `yield*` gives on, and what is deep inside two big generic types;
 - a value with a `satisfies`, which an async function gives or which goes into a union that has another member;
 - a default that TS9016 is about, in a package: only the package's own build reports it.
 

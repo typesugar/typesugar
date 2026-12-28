@@ -39,6 +39,7 @@ import {
   isLabelValueWrapper,
   packageNameOfFile,
   packageOfSpecifier,
+  VALUE_ERROR_CODES,
   valueReportedAt,
 } from "@typesugar/core";
 import { getOperatorCandidates } from "./typeclass-index.js";
@@ -1151,13 +1152,15 @@ export function createDecidingInstanceRule(): DiagnosticSuppressionRule {
 export function createHiddenInstanceRule(): DiagnosticSuppressionRule {
   return {
     name: "HiddenInstance",
-    errorCodes: [2322, 2345, 2379, 2769],
+    errorCodes: VALUE_ERROR_CODES,
 
     shouldSuppress({ start, length = 1 }, typeChecker, sourceFile, context): boolean {
       const node = start === undefined ? undefined : findNodeAtPosition(sourceFile, start, length);
       const program = context?.program;
       if (!node || !program) return false;
-      return !!hiddenInstance({ program, typeChecker }, valueReportedAt(node))?.isOther;
+      const scopes = scopeTrackerOf(sourceFile, program);
+      const lost = hiddenInstance({ program, typeChecker }, valueReportedAt(node), scopes);
+      return !!lost?.passesOther;
     },
   };
 }

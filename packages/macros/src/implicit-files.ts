@@ -73,5 +73,5 @@ const possibleParameters = (file: ts.SourceFile): readonly ts.ParameterDeclarati
   });
 
 /** Is `node`, or something in it, `one`? */
-const has = (node: ts.Node, one: (n: ts.Node) => boolean): boolean =>
+export const has = (node: ts.Node, one: (n: ts.Node) => boolean): boolean =>
   one(node) || ts.forEachChild(node, (child) => has(child, one)) === true;

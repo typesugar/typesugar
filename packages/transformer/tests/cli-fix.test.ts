@@ -745,12 +745,13 @@ export function fmtNum(a: number, L: Label<number> = implicit()): string { retur
 export function over(a: number, L?: Implicit<Label<number>>): string;
 export function over(a: number, wide: boolean, L?: Implicit<Label<number>>): string;
 export function over(a: number, b?: unknown, L?: unknown): string {
-  return ((L ?? b) as Label<number>).label(a);
+  return ((L ?? b) as Label<number>).label(a) + (b === true ? " wide" : "");
 }
+export function two(a: number, b = 0, L: Label<number> = implicit()): string { return L.label(a + b); }
 export type F = (a: number) => string;
 `;
     const main = (use: string) =>
-      `${GUARD}import { type F, fmtNum, isLong, labelOf, over } from "./label.js";\n${use}\n`;
+      `${GUARD}import { type F, fmtNum, isLong, type Label, labelOf, over, two } from "./label.js";\nimport type { Implicit } from "typesugar";\n${use}\n`;
 
     it("fixes one that is given a name, a member, a result, a default and an element", async () => {
       const uses = `const f: F = labelOf;
@@ -796,6 +797,71 @@ console.log(pipe(labelOf<number>, (s) => s.length)(55), pipe(fmtNum, (s) => s.le
       expect(stdout).toBe('[ "#1", "#2" ] [ 22 ] #3\n#4\n3 2\n'.replaceAll('"', "'"));
       expect(text).toContain("pipe((a: number) => labelOf<number>(a), (s) => s.length)");
     });
+
+    it("keeps the arguments that another overload and a list take", async () => {
+      const uses = `const wide: (a: number, w: boolean) => string = over;
+const list: (...args: [number, number]) => string = two;
+console.log(wide(1, true), list(1, 2));`;
+      const dir = makeProject({ "src/label.ts": LABEL, "src/main.ts": main(uses) });
+      const { output } = await fixAndRun(dir, "src/main.ts");
+      expect(output).toBe("#1 wide #3\n");
+      expect(read(dir, "src/main.ts")).toContain("= (a, b) => two(a, b);");
+    });
+
+    it("offers it for a value that can change: the new function reads it when it is called", async () => {
+      const uses = `const all: { label: (a: number, L?: Implicit<Label<number>>) => string } = { label: fmtNum };
+const original: F = all.label;
+all.label = (a) => "wrapped " + original(a);
+let current = fmtNum;
+const saved: F = current;
+current = (a) => "other" + a;
+console.log(all.label(1), saved(1));`;
+      const dir = makeProject({ "src/label.ts": LABEL, "src/main.ts": main(uses) });
+      const { document } = await cliJson(dir, "check");
+      expect(document.diagnostics.map((d) => [d.code, d.fixes[0].safe])).toEqual([
+        ["TS9018", false],
+        ["TS9018", false],
+      ]);
+    });
+
+    it.each(["source", "expanded"])(
+      "TypeScript's error goes only where it is said: %s",
+      async (check) => {
+        const codes = async (use: string, options?: object) => {
+          const dir = makeProject({ "src/label.ts": LABEL, "src/main.ts": use }, options);
+          const { document } = await cliJson(dir, "check", `--check=${check}`);
+          return document.diagnostics
+            .filter((d) => d.file?.endsWith("main.ts"))
+            .map((d) => d.code)
+            .sort();
+        };
+        const imports = `import { type F, fmtNum } from "./label.js";\n`;
+        const mapped = "export const all: string[] = [1].map(fmtNum);\n";
+        const [alone, discarded, unused, returned, byDefault] = await Promise.all([
+          codes(`"use no typesugar";\n${imports}${mapped}`),
+          codes(
+            `${GUARD}import { cfg } from "typesugar";\n${imports}export const all = cfg("debug", [1].map(fmtNum), []);\n`
+          ),
+          codes(
+            `${GUARD}${imports}export function one(): void {\n  const unused: F = fmtNum;\n}\n`,
+            {
+              noUnusedLocals: true,
+            }
+          ),
+          codes(
+            `${GUARD}${imports}export const f = (): ((a: number, i: number) => string) => {\n  return fmtNum;\n};\n`
+          ),
+          codes(
+            `${GUARD}${imports}export const f = (g: (a: number, i: number) => string = fmtNum) => g;\n`
+          ),
+        ]);
+        expect(alone).toEqual(["TS2345"]);
+        expect(discarded).toEqual(["TS9018"]);
+        expect(unused).toEqual(["TS6133", "TS9018"]);
+        expect(returned).toEqual(["TS9018"]);
+        expect(byDefault).toEqual(["TS9018"]);
+      }
+    );
   });
 
   it("removes the options that are gone, and only typesugar's (TS2353)", async () => {

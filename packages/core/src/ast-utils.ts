@@ -310,12 +310,16 @@ export function isAssignment(node: ts.Node): node is ts.BinaryExpression {
   return kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment;
 }
 
+/** TypeScript's errors that say that a value doesn't fit where it goes. 2379 is 2345 with `exactOptionalPropertyTypes`. */
+export const VALUE_ERROR_CODES: readonly number[] = [2322, 2345, 2379, 2769];
+
 /**
- * The value that TypeScript's error at `node` is about, when it says that a value doesn't fit where
- * it goes. For `const f: F = make` that error is at `f`.
+ * The value that TypeScript's error at `node` is about, one of {@link VALUE_ERROR_CODES}. For
+ * `const f: F = make` that error is at `f`, and for `(f: F = make) => f` at the parameter.
  */
 export function valueReportedAt(node: ts.Node): ts.Node {
   if (ts.isReturnStatement(node)) return node.expression ?? node;
+  if (ts.isParameter(node)) return node.initializer ?? node;
   const { parent } = node;
   if (parent && isAssignment(parent)) return parent.left === node ? parent.right : node;
   const { name, initializer } = (parent ?? {}) as Partial<ts.VariableDeclaration>;

@@ -51,6 +51,14 @@ interface Bus {
 declare const bus: Bus;
 declare const algorithms: { label(a: number, L?: Implicit<Label<number>>): string };
 declare let changing: typeof labelOf;
+declare function wide(a: number, L?: Implicit<Label<number>>): string;
+declare function wide(a: number, w: boolean, L?: Implicit<Label<number>>): string;
+declare function each1(...all: F[]): void;
+declare function callWith<A extends unknown[], R>(f: (...args: A) => R, ...args: A): R;
+declare function debounce<A extends unknown[], R>(f: (...args: A) => R): (...args: A) => R;
+declare const options: { f?: typeof fmtNum; all: Map<string, typeof fmtNum> };
+declare const given: Set<F>;
+declare const key: unique symbol;
 declare function tag(texts: TemplateStringsArray, f: F): string;
 
 // The function itself, in a place that says how it is called.
@@ -73,6 +81,35 @@ export const tagged = tag`${/*!TS9018*/labelOf}`;
 export function* yielded(): Generator<F> {
   yield /*!TS9018*/labelOf;
 }
+export const generator: () => Generator<F> = function* () {
+  yield /*!TS9018*/labelOf;
+};
+export const items: { all(): AsyncGenerator<F> } = {
+  async *all() {
+    yield /*!TS9018*/labelOf;
+  },
+};
+export class Settable {
+  #f: F = String;
+  get f() {
+    return /*!TS9018*/fmtNum;
+  }
+  set f(f: F) {
+    this.#f = f;
+  }
+  g(): F {
+    return this.#f;
+  }
+}
+export const got: { f: F } = {
+  get f() {
+    return /*!TS9018*/fmtNum;
+  },
+};
+export const sure: F = /*!TS9018*/options.all.get("a")!;
+export const orOther: F = /*!TS9018*/options.f ?? String;
+export const constrained = <T extends typeof fmtNum>(f: T): F => /*!TS9018*/f;
+export const secondOverload: (a: number, w: boolean) => string = /*!TS9018*/wide;
 bus.addEventListener("saved", /*!TS9018*/labelOf);
 export const exported: F = /*!TS9018*/algorithms.label;
 export const overloaded: F = /*!TS9018*/over;
@@ -119,6 +156,30 @@ const make = () => fmtNum;
 export const made: () => F = /*!TS9018*/make;
 export const classes: { Db: new (n: number) => Db } = { ...{ /*!TS9018*/Db } };
 
+export const iterated: Iterable<F> = /*!TS9018*/listed;
+export const arrayLike: ArrayLike<F> = /*!TS9018*/listed;
+const numbered = { 1: fmtNum, on1: fmtNum, [key]: fmtNum };
+export const byNumber: Record<number, F> = /*!TS9018*/numbered;
+export const byPattern: Record<`on${string}`, F> = /*!TS9018*/numbered;
+export const bySymbol: { [key]: F } = /*!TS9018*/numbered;
+each1(.../*!TS9018*/listed);
+export class Itself {
+  label = fmtNum;
+  api(): { label: F } {
+    return /*!TS9018*/this;
+  }
+}
+declare const deepArray: (typeof fmtNum)[][][];
+export const inArrays: F[][][] = /*!TS9018*/deepArray;
+declare const deepTuple: [[[typeof fmtNum]]];
+export const inTuples: [[[F]]] = /*!TS9018*/deepTuple;
+declare const deepMap: Map<string, Map<string, Map<string, typeof fmtNum>>>;
+export const inMaps: Map<string, Map<string, Map<string, F>>> = /*!TS9018*/deepMap;
+declare const deepBox: Box<Box<Box<typeof fmtNum>>>;
+export const inBoxes: Box<Box<Box<F>>> = /*!TS9018*/deepBox;
+declare const rows: { on: (typeof fmtNum)[] }[][];
+export const inRows: { on: F[] }[][] = /*!TS9018*/rows;
+
 // A place that isn't one plain signature.
 export const places: { (a: number): string; (a: number, b: number): string } = /*!TS9018*/fmtNum;
 export const rest: (...args: [number]) => string = /*!TS9018*/fmtNum;
@@ -128,6 +189,12 @@ const use = (f: F): string => f(1);
 export const taker: (f: typeof labelOf) => string = /*!TS9018*/use;
 
 // Nothing is lost.
+export const passesBoth: (a: number, w: boolean, L: Label<number>) => string = wide;
+export const passesAll: (...args: [number, Label<number>]) => string = fmtNum;
+export const passesAny: (...args: any[]) => unknown = fmtNum;
+export const calledWith = callWith(fmtNum, 1, labelNumber) + debounce(fmtNum)(1, labelNumber);
+export const looksFor: ReadonlySet<typeof fmtNum> = given;
+export const condition: F = (make() ? (a: number) => String(a) : (a: number) => "" + a) satisfies F;
 export const own = labelOf;
 export const sameBox: Box<typeof fmtNum> = boxed;
 export const checked = { f: labelOf } satisfies { f: F };

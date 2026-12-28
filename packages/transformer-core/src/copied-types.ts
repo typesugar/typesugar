@@ -12,13 +12,13 @@ import {
   canonicalSymbol,
   cloneNodeDeep,
   isSyntheticNode,
+  isJavaScript,
   isTypeNodeNameableAt,
   leftmostIdentifier,
   symbolOfPrintedName,
   typeToPortableTypeNode,
   type MacroContext,
 } from "@typesugar/core";
-import { isJavaScript } from "./transformer-utils.js";
 
 export type CopiedFunction = ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration;
 

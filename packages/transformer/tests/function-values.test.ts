@@ -68,6 +68,21 @@ describe("a function used as a value", () => {
       "(arg1) => a.f(arg1)",
     ],
     [
+      "a place that passes a list",
+      "const f: (...args: [number]) => string = fmtNum; void f;",
+      "(a) => fmtNum(a)",
+    ],
+    [
+      "a place that can be another function too",
+      "declare let f: F | ((a: number, b: string) => string); f = fmtNum;",
+      "(a: number) => fmtNum(a)",
+    ],
+    [
+      "a function whose own names can't all be used",
+      'declare function pat(arg2: number, { n }: { n: number }, L?: Implicit<Label<number>>): string; import type { Implicit } from "typesugar"; import type { Label } from "./lib.js"; const f: (a: number, b: { n: number }) => string = pat; void f;',
+      "(arg2, arg2_) => pat(arg2, arg2_)",
+    ],
+    [
       "a place that passes less than the function takes",
       'declare function two(a: number, b?: number, L?: Implicit<Label<number>>): string; import type { Implicit } from "typesugar"; import type { Label } from "./lib.js"; const f: F = two; void f;',
       "(a) => two(a)",
@@ -96,6 +111,13 @@ describe("a function used as a value", () => {
   it("asks for one type where the place is for all of them", () => {
     expect(helpOf("const f: <T>(a: T) => string = labelOf; void f;")).toBe(
       "Say one type in its place, instead of `T`: an instance is for one"
+    );
+  });
+
+  it("says to keep what is waited for", () => {
+    const use = "const p = Promise.resolve(fmtNum); const f: F = await p; void f; export {};";
+    expect(helpOf(use)).toBe(
+      "Keep what it gives in a constant, and write a function that calls that"
     );
   });
 
@@ -154,6 +176,34 @@ describe("a function in a value", () => {
     ],
   ])("%s", (_, use, help) => {
     expect(helpOf(use)).toBe(help);
+  });
+});
+
+describe("a function that is used in", () => {
+  const errorsIn = (use: string, name = "main.ts"): readonly string[] => {
+    const imports = name.endsWith(".js") ? IMPORTS.replace("type F, ", "") : IMPORTS;
+    const files = { "lib.ts": LIB, [name]: imports + use };
+    const { located } = transformAll(files, [name], { allowJs: true, checkJs: true });
+    return located[name].map(({ message }) => /TS\d+/.exec(message)![0]);
+  };
+
+  it.each([
+    [
+      "a function",
+      "/** @type {() => (a: number) => string} */ export function g() { return labelOf; }",
+    ],
+    ["the default export", "/** @type {(a: number) => string} */ export default fmtNum;"],
+  ])("JavaScript, with a type for %s", (_, use) => {
+    expect(errorsIn(use, "main.js")).toEqual(["TS9018"]);
+  });
+
+  it("code that typesugar leaves alone isn't reported", () => {
+    const use = 'export function f(): F { "use no typesugar"; return labelOf; }';
+    expect(errorsIn(use)).toEqual([]);
+  });
+
+  it("a line whose error is expected isn't reported", () => {
+    expect(errorsIn("// @ts-expect-error: it passes an index\n[1].map(fmtNum);")).toEqual([]);
   });
 });
 

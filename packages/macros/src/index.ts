@@ -201,7 +201,7 @@ export {
 export { moveAddedInstances, recordAddedInstances } from "./added-instances.js";
 export { refusedArgument } from "./deciding-messages.js";
 export { mayDeclareImplicits, programHasImplicits } from "./implicit-files.js";
-export { reportHiddenInstance } from "./hidden-instances.js";
+export { reportHiddenInstances } from "./hidden-instances.js";
 export { reportUndefinedInstances, reportUnfillableDefaults } from "./unfilled-implicits.js";
 export { isTypeReference } from "./same-type.js";
 export {

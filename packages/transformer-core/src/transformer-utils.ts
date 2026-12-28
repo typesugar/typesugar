@@ -24,10 +24,6 @@ export function safeGetNodeText(node: ts.Node, sourceFile?: ts.SourceFile): stri
   }
 }
 
-export function isJavaScript(file: ts.SourceFile): boolean {
-  return /\.[cm]?jsx?$/.test(file.fileName);
-}
-
 /** A statement like `"use strict";` or `"use client";`. */
 export function isDirective(s: ts.Statement): boolean {
   return ts.isExpressionStatement(s) && ts.isStringLiteral(s.expression);
