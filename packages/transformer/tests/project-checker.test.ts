@@ -1502,7 +1502,7 @@ export interface Holder<F> { value: F<number>; id: number }
     const declaration = program.getSourceFile(main)!.statements[3] as ts.VariableStatement;
     const { name } = declaration.declarationList.declarations[0];
     const typeIn = (c: ts.TypeChecker) => c.typeToString(c.getTypeAtLocation(name));
-    expect(typeIn(program.getTypeChecker())).toMatch(/^Kind<ArrayF, number>$/);
+    expect(typeIn(program.getTypeChecker())).toBe("number[]");
     expect(pipeline.transform(main).diagnostics).toEqual([]);
   });
 

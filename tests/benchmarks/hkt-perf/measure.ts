@@ -33,19 +33,12 @@ function measureTypeCheck(encoding: string, tscPath: string): number {
   const tsconfig = resolve(encodingDir, "tsconfig.json");
 
   const start = performance.now();
-  try {
-    execSync(`${tscPath} --noEmit -p ${tsconfig}`, {
-      encoding: "utf8",
-      stdio: "pipe",
-      timeout: 60000,
-    });
-  } catch (e: unknown) {
-    // Type errors result in exit code 2 - that's fine, we're measuring time
-    const error = e as { status?: number; stderr?: string; stdout?: string };
-    if (error.status !== 2 && error.stderr) {
-      console.error(`Error in ${encoding}:`, error.stderr);
-    }
-  }
+  // Throws on a type error: a program that isn't checked to the end can't be compared.
+  execSync(`${tscPath} --noEmit -p ${tsconfig}`, {
+    encoding: "utf8",
+    stdio: "pipe",
+    timeout: 60000,
+  });
   const elapsed = performance.now() - start;
 
   return elapsed;
@@ -164,38 +157,6 @@ async function main() {
         relative.padStart(18)
     );
   }
-
-  console.log();
-  console.log("═".repeat(80));
-  console.log();
-
-  // Interpretation
-  const typesugarResult = results.find((r) => r.encoding === "typesugar-encoding")!;
-  const effectResult = results.find((r) => r.encoding === "effect-encoding")!;
-
-  console.log("Interpretation:");
-  console.log();
-  console.log(`  PREPROCESSED (concrete types):     ${formatMs(baseline.median)}`);
-  console.log(`    → This is what typesugar compiles TO (our target)`);
-  console.log();
-  console.log(`  TYPESUGAR HKT (Apply<F, A>):       ${formatMs(typesugarResult.median)}`);
-  console.log(`    → ${formatRelative(typesugarResult.median, baseline.median)} than target`);
-  console.log(`    → Uses conditional type in Apply<> for resolution`);
-  console.log();
-  console.log(`  EFFECT HKT (TypeLambda):           ${formatMs(effectResult.median)}`);
-  console.log(`    → ${formatRelative(effectResult.median, baseline.median)} than target`);
-  console.log(`    → Uses this-type unification + indexed access`);
-  console.log();
-
-  const typesugarOverhead = ((typesugarResult.median - baseline.median) / baseline.median) * 100;
-  const effectOverhead = ((effectResult.median - baseline.median) / baseline.median) * 100;
-
-  console.log("Key insight:");
-  console.log(`  • typesugar HKT overhead: ~${typesugarOverhead.toFixed(0)}%`);
-  console.log(`  • Effect HKT overhead: ~${effectOverhead.toFixed(0)}%`);
-  console.log();
-  console.log("  Both HKT encodings add type-checking overhead vs concrete types.");
-  console.log("  typesugar's preprocessor eliminates this by rewriting to concrete types.");
 }
 
 main().catch((e) => {

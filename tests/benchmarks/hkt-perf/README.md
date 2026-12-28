@@ -1,83 +1,25 @@
-# HKT Encoding Compile-Time Benchmark
+# HKT encoding: type-checking benchmark
 
-Measures **type-checking time** (`tsc --noEmit`) for different HKT encoding approaches.
-
-## Run the Benchmark
+What `tsc --noEmit` costs for one program of about 200 lines, written three ways:
 
 ```bash
 pnpm tsx tests/benchmarks/hkt-perf/measure.ts --iterations 10
 ```
 
-## Encodings Compared
+| Folder                | How it writes "`F` applied to `A`"                                                                                                                                       |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `typesugar-encoding/` | `Kind<F, A>` of `@typesugar/type-system`, read from its source: a conditional type that stays open while `F` is a type parameter, and is the data type once `F` is known |
+| `effect-encoding/`    | Effect's `TypeLambda`, with a `Kind` of five type parameters                                                                                                             |
+| `preprocessed/`       | Not at all: each function is written for `Option`, `Array` and so on. The baseline                                                                                       |
 
-### 1. `typesugar-encoding/`
+## Results
 
-typesugar's approach: `Kind<F, A> = F & { __kind__: A }` with `Apply<F, A>` for resolution.
+TypeScript 6.0.3, 28 December 2026. Types and instantiations are the program's own, from `--extendedDiagnostics`, and don't vary between runs.
 
-- Uses phantom intersection type
-- Requires `Apply<>` or preprocessor to resolve to concrete types
-- Simple encoding, minimal type-level computation
+| Folder                | Types | Instantiations |
+| --------------------- | ----- | -------------- |
+| `preprocessed/`       | 745   | 1,392          |
+| `typesugar-encoding/` | 1,636 | 4,317          |
+| `effect-encoding/`    | 1,599 | 6,079          |
 
-### 2. `effect-encoding/`
-
-Effect-TS's approach: `TypeLambda` with `this`-type unification.
-
-- Uses `Kind<F, In, Out2, Out1, Target>` (5 type parameters)
-- Explicit variance positions for soundness
-- More type parameters = more type-level computation per application
-
-### 3. `preprocessed/`
-
-What typesugar compiles to: concrete types only, no HKT.
-
-- Direct `Option<number>`, `Array<string>`, etc.
-- Specialized functions instead of generic HKT functions
-- Represents optimal type-checking performance (baseline)
-
-## Results Summary
-
-On small benchmarks (~200 lines each), all three encodings type-check in similar time:
-
-| Encoding     | Median Time | vs Baseline |
-| ------------ | ----------- | ----------- |
-| preprocessed | ~780ms      | (baseline)  |
-| typesugar    | ~760ms      | ~same       |
-| effect       | ~755ms      | ~same       |
-
-**Key finding:** At this scale, the HKT encoding choice has minimal impact on compile time. Most time is `tsc` startup overhead.
-
-## Implications
-
-1. **For small files:** Choose based on ergonomics and type safety, not performance
-2. **For large codebases:** HKT overhead compounds, but typesugar's preprocessor eliminates it
-3. **typesugar's value proposition:** Write ergonomic HKT syntax, compile to concrete types
-
-## The typesugar Advantage
-
-typesugar gives you the best of both worlds:
-
-- **Source code:** Ergonomic `Kind<F, A>` syntax with full HKT polymorphism
-- **Type-checked code:** Preprocessor rewrites to concrete types before `tsc` sees it
-- **Result:** HKT expressiveness with concrete-type performance
-
-```typescript
-// You write:
-function map<F>(F: Functor<F>): <A, B>(fa: F<A>, f: (a: A) => B) => F<B>;
-
-// Preprocessor emits (for concrete uses):
-function mapOption<A, B>(fa: Option<A>, f: (a: A) => B): Option<B>;
-```
-
-## Scaling Considerations
-
-To measure HKT overhead at scale:
-
-1. **More type applications:** The benchmark has ~50 type applications. Real codebases have thousands.
-2. **Deeper nesting:** More nested `Kind<F, Kind<G, Kind<H, A>>>` increases computation.
-3. **More type parameters:** Effect's 5-arity Kind vs typesugar's 2-arity.
-
-A more realistic benchmark would:
-
-- Generate 1000+ type applications
-- Include complex generic function chains
-- Measure incremental type-checking (after edits)
+At this size the time says nothing: nearly all of it is `tsc` starting and reading its library. What the encoding costs in a larger program is measured on fp's and effect's sources, in [PEP-062, Wave 4](../../../peps/PEP-062-typeclass-dispatch-everywhere.md).
