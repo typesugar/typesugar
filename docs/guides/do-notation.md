@@ -39,7 +39,7 @@ Without an import the labels are left as ordinary JavaScript and the compiler wa
 Instance resolution is scope-based too (no global registry): the `FlatMap`/`ParCombine` instance for a type must be declared in the file or exported by a module the file imports.
 
 - **Std builtins** (`Array`, `Promise`, `Iterable`, `AsyncIterable`) ride the same marker — `import "@typesugar/std/syntax/do"` activates the labels AND brings their instances into scope, so the common case needs nothing extra.
-- **Effect** — use `import "@typesugar/effect/syntax/do"` instead; one import activates the labels and provides the Effect instances (it re-exports the std builtins too).
+- **Effect** — use `import "@typesugar/effect/syntax/do"` instead; one import activates the labels and provides the instances for `Effect` and for Effect's `Option`, `Either`, `Stream` and `STM` (it re-exports the std builtins too).
 - **fp types** (`Option`, `Either`, `List`, `IO`) — any import from `@typesugar/fp` brings their instances into scope. Their values are erased (`Some(10)` is just `10` at runtime), so `seq:` over them compiles to static calls on the instance (`flatMapOption.flatMap(10, …)`), and the instance import is added for you. `par:` works too: with no `ParCombine` instance in scope, the independent binds are chained through the same instance (`flatMapEitherInstance.flatMap(Right(1), a => flatMapEitherInstance.map(Right(2), b => a + b))`). `||`/`??` fallbacks work for `Option` and `Either`, whose instances declare `orElse=`; `List` and `IO` reject them with a compile error.
 - **Custom monads** — see [Custom Types](#custom-types) below.
 
@@ -421,7 +421,7 @@ Built-in `FlatMap` instances:
 | `Iterable`      | `flatMapIterable.flatMap(fa, f)` (static; imported for you)      |
 | `AsyncIterable` | `flatMapAsyncIterable.flatMap(fa, f)` (static; imported for you) |
 
-From other packages: `Effect` (`Effect.flatMap(fa, f)`, via `@typesugar/effect/syntax/do`) and the `@typesugar/fp` types `Option`, `Either`, `List` and `IO` (static calls on `flatMapOption`, `flatMapEitherInstance`, `flatMapList` and `flatMapIO`, imported for you).
+From other packages: `Effect` (`Effect.flatMap(fa, f)`) and Effect's `Option`, `Either`, `Stream` and `STM` (static calls on `flatMapEffectOption`, `flatMapEffectEither`, `flatMapEffectStream` and `flatMapEffectSTM`, imported for you), all via `@typesugar/effect/syntax/do`, and the `@typesugar/fp` types `Option`, `Either`, `List` and `IO` (static calls on `flatMapOption`, `flatMapEitherInstance`, `flatMapList` and `flatMapIO`, imported for you).
 
 Plain iterables (`Set`, `Map`, generators) and async iterables have no `.flatMap` method, so the comprehension calls the std instance directly; the result is a lazy iterable.
 
@@ -437,7 +437,7 @@ Plain iterables (`Set`, `Map`, generators) and async iterables have no `.flatMap
 | fp `Option`/`Either`/`List`/`IO` | Chained through the FlatMap instance: `F.flatMap(fa, a => F.map(fb, b => expr))` |
 | Other                            | `.map().ap()` on the values' own methods                                         |
 
-The `.map().ap()` fallback only works for values that have those methods. A type with no `ParCombine` instance whose FlatMap instance is static style (the fp types, whose erased values have no methods) chains the independent binds through that instance instead. This runs the binds one after another, so it does not accumulate errors: an `Either` `par:` stops at the first `Left`.
+The `.map().ap()` fallback only works for values that have those methods; a type without `map` is TS9225. A type with no `ParCombine` instance whose FlatMap instance is static style (the fp types, whose erased values have no methods) chains the independent binds through that instance instead. This runs the binds one after another, so it does not accumulate errors: an `Either` `par:` stops at the first `Left`.
 
 ### AsyncIterable with par:
 
@@ -577,7 +577,7 @@ The comprehension macros infer the type constructor ("brand") of the effect expr
 
 A constant that only has the type, `const flatMapBox: FlatMap<Box<unknown>> = …`, isn't used. If the instance is missing, the error names such a constant, and `typesugar fix` adds the tag.
 
-A local instance wins over an imported one, and an instance whose brand is spelled exactly (`FlatMap<Box>`) wins over the `BoxF`/`_BoxTag` naming conventions. When no instance carries the brand's name, an instance whose declared type is made of the same classes or interfaces serves it: with `@impl FlatMap<Result>` for `type Result<T, E> = Ok<T, E> | Err<T, E>`, a first bind typed `Ok<…>`, `Err<…>`, or an alias of `Result` resolves to it, and an unrelated type that only shares a name doesn't. Two instances at the same level (two local ones, or two imported modules that both provide one) are an error naming both, never a pick by import order. The resolved instance's `@do-methods` metadata drives code emission. If no instance is in scope, the macro reports error TS9225 (`No FlatMap instance for 'X' is in scope`) with a hint naming the import to add. There is no process-global registry — resolution is per-file, driven entirely by what the file imports.
+A local instance wins over an imported one, and an instance whose brand is spelled exactly (`FlatMap<Box>`) wins over the `BoxF`/`_BoxTag` naming conventions. An instance of the brand's name that is declared for another type is passed over: with two libraries' `Option` in one file, each gets its own. When none is left, an instance whose declared type is made of the same classes or interfaces serves the bind: with `@impl FlatMap<Result>` for `type Result<T, E> = Ok<T, E> | Err<T, E>`, a first bind typed `Ok<…>`, `Err<…>`, or an alias of `Result` resolves to it, and an unrelated type that only shares a name doesn't. Two instances at the same level (two local ones, or two imported modules that both provide one) are an error naming both, never a pick by import order. The resolved instance's `@do-methods` metadata drives code emission. If no instance is in scope, the macro reports error TS9225 (`No FlatMap instance for 'X' is in scope`) with a hint naming the import to add. There is no process-global registry — resolution is per-file, driven entirely by what the file imports.
 
 ## Before/After Comparison
 

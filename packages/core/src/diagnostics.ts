@@ -1428,7 +1428,7 @@ global registry).
 
 Fix one of:
 1. Import the module that provides the instance, e.g.:
-     import "@typesugar/effect/syntax/do";   // FlatMap/ParCombine for Effect
+     import "@typesugar/effect/syntax/do";   // Effect, and its Option, Either, Stream, STM
    (the std builtins — Array, Promise, Iterable, AsyncIterable — come with
    the "@typesugar/std/syntax/do" marker you already import for the labels)
 2. Declare an instance in this file:
@@ -1869,6 +1869,7 @@ Valid:
   /** @impl Functor<Option> */      // Option<A> has one type param
   /** @impl Functor<Array> */       // Array<A> has one type param
   /** @impl Functor<Either<string>> */  // Partially applied: fixes E, varies A
+  /** @impl Functor<OptionF> */     // interface OptionF { __kind__: unknown; _: Option<this["__kind__"]> }
 
 Invalid:
   /** @impl Functor<number> */      // number is not a type constructor

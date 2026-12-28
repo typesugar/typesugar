@@ -263,7 +263,7 @@ importers:
         specifier: workspace:*
         version: link:../../../packages/validate
       effect:
-        specifier: ^3.0.0
+        specifier: ^3.11.0
         version: 3.19.19
       typescript:
         specifier: ^6.0.3
@@ -504,9 +504,6 @@ importers:
       '@typesugar/std':
         specifier: workspace:*
         version: link:../std
-      '@typesugar/testing':
-        specifier: workspace:*
-        version: link:../testing
       '@typesugar/type-system':
         specifier: workspace:*
         version: link:../type-system
@@ -514,12 +511,18 @@ importers:
         specifier: workspace:@typesugar/typescript@*
         version: link:../typescript
     devDependencies:
+      '@typesugar/fp':
+        specifier: workspace:*
+        version: link:../fp
+      '@typesugar/testing':
+        specifier: workspace:*
+        version: link:../testing
       effect:
         specifier: ^3.14.0
         version: 3.19.19
-      effect-3.0:
-        specifier: npm:effect@3.0.0
-        version: effect@3.0.0
+      effect-3.11:
+        specifier: npm:effect@3.11.0
+        version: effect@3.11.0
       tsup:
         specifier: ^8.0.0
         version: 8.5.1(postcss@8.5.6)(tsx@4.21.0)(typescript@packages+typescript)(yaml@2.8.2)
@@ -3664,8 +3667,8 @@ packages:
     resolution: {integrity: sha512-UgGlf8IW75je7HZjNDpJdCv4cGJWIi6yumFdZ0R7A8/CIhQiWUjyGLCxdHpd8bmyD1gnkfUNK0oeOXqUS2cpfQ==}
     engines: {ecmascript: '>= es5', node: '>=4'}
 
-  effect@3.0.0:
-    resolution: {integrity: sha512-8yVxuahojpD8Y6ynrvIlSWD2xsea/PyGnjA4V5c7v0fOMJafgsKUNUHErBAr6YoPikmtOfR9zqNWRd9u5QaWEQ==}
+  effect@3.11.0:
+    resolution: {integrity: sha512-uPWp/L0kMaKPi7hgXkfu0KUuxQzpXt20F2p6aBwU/gyJBay6t1XsTi0lFoHdk3fuqQCFt10VUYuPUeh3JY4TMQ==}
 
   effect@3.19.19:
     resolution: {integrity: sha512-Yc8U/SVXo2dHnaP7zNBlAo83h/nzSJpi7vph6Hzyl4ulgMBIgPmz3UzOjb9sBgpFE00gC0iETR244sfXDNLHRg==}
@@ -8256,7 +8259,9 @@ snapshots:
     dependencies:
       version-range: 4.15.0
 
-  effect@3.0.0: {}
+  effect@3.11.0:
+    dependencies:
+      fast-check: 3.23.2
 
   effect@3.19.19:
     dependencies:

@@ -328,6 +328,10 @@ const sum = chunkFoldable.foldLeft(Chunk.make(1, 2, 3), 0, (acc, x) => acc + x);
 | Option (Effect's) | Functor, Monad, MonadError              |
 | Either (Effect's) | Functor, Monad, MonadError              |
 
+These are `@typesugar/fp`'s typeclasses, so `summon<Monad<EffectOptionF>>()` finds the one for `Option`.
+`BigDecimal`, `Duration` and `DateTime` have instances of std's typeclasses, for `+`, `<` and `===`: see
+[Typeclass Instances](../guides/effect.md#typeclass-instances).
+
 ## Planned: Track 2 — Fx Compile-Away (not available yet)
 
 The current implementation (Track 1) enhances Effect-TS ergonomics while keeping the Effect runtime.

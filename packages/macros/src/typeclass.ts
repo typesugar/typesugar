@@ -71,6 +71,7 @@ import {
   type DiagnosticFix,
   MacroContext,
   parseTypeInstantiation,
+  splitTopLevelTypeArgs,
   isSyntheticNode,
   packageNameOfSourceFile,
   packageModule,
@@ -85,13 +86,7 @@ import {
 import { inliningFailureReporter, methodInlineSymbols } from "./instance-extraction.js";
 import { objectCanChange } from "./can-change.js";
 import { rewrittenSyntax } from "./rewritten-syntax.js";
-import {
-  appliedName,
-  derivedCallOf,
-  implTagOf,
-  implTextOf,
-  needsArguments,
-} from "./instance-scanner.js";
+import { appliedName, derivedCallOf, implTagOf, implTextOf } from "./instance-scanner.js";
 import { readGenericInstance, type InstanceType } from "./generic-instance.js";
 import { typeclassArguments } from "./type-arguments.js";
 import { writtenType } from "./instance-emission.js";
@@ -151,8 +146,13 @@ import {
 } from "./union-members.js";
 import { declaringFiles, getOrCreateWeak, recordUndo, sharedAcrossBuilds } from "@typesugar/core";
 import { tagAgreement } from "./tag-agreement.js";
+import { isGenericDeclaration, needsArguments } from "./type-declarations.js";
 import { firstUnresolvedTagReport, unresolvedTagMessage } from "./typeclass-identity.js";
-import { resolveTypeConstructorViaTypeChecker, parseTypeConstructor } from "./hkt.js";
+import {
+  namesTypeFunction,
+  resolveTypeConstructorViaTypeChecker,
+  parseTypeConstructor,
+} from "./hkt.js";
 import {
   type AskingContext,
   isExpansion,
@@ -1299,17 +1299,6 @@ function getOrCreateCompanionSet(ctx: MacroContext): Map<string, EmittedCompanio
   return m;
 }
 
-/** Does a type-argument list have more than one argument (`A, B<C, D>`)? */
-function hasTopLevelComma(text: string): boolean {
-  let depth = 0;
-  for (const ch of text) {
-    if (ch === "<" || ch === "(" || ch === "[" || ch === "{") depth++;
-    else if (ch === ">" || ch === ")" || ch === "]" || ch === "}") depth--;
-    else if (ch === "," && depth === 0) return true;
-  }
-  return false;
-}
-
 /**
  * Decide whether `@impl TC<typeName>` may emit a `namespace typeName { export
  * const TC = ... }` companion. Only a plain identifier naming an interface,
@@ -1693,24 +1682,26 @@ export const implAttribute = defineAttributeMacro({
     let updatedTarget: ts.Node = target;
     let annotation = decl?.type;
     if (isHKTInstance && decl) {
-      // Tier 1 implicit resolution: if typeName isn't a known type function,
-      // try to resolve it via TypeChecker and auto-register
-      const { base: resolvedBase, fixedArgs } = parseTypeConstructor(typeName);
+      // Tier 1 implicit resolution: if the type constructor (the first argument, `OptionF` of
+      // `MonadError<OptionF, string>`) isn't a known type function, try to resolve it via
+      // TypeChecker and auto-register
+      const [typeConstructor, ...otherArguments] = splitTopLevelTypeArgs(typeName);
+      const { base: resolvedBase, fixedArgs } = parseTypeConstructor(typeConstructor);
       const expansions = hktExpansionsFor(ctx.program);
-      const registered = expansions.has(typeName) || expansions.has(resolvedBase);
+      const registered = expansions.has(typeConstructor) || expansions.has(resolvedBase);
       // False when the instance's type argument is valid but has no
       // single-hole expansion: then no expanded type is emitted at all.
       // Decided on every instance (resolution is memoized per program), not
       // only the first that registers the name: `EitherF` after
       // `EitherF<string>` registered `EitherF` → `Either` must not expand to
-      // `Either<A>`.
-      let expandable = true;
-      let resolution = resolveTypeConstructorViaTypeChecker(ctx, typeName);
+      // `Either<A>`. Nor has a typeclass of several types one: the expansion
+      // puts one type in the place of one parameter.
+      let expandable = otherArguments.length === 0;
+      let resolution = resolveTypeConstructorViaTypeChecker(ctx, typeConstructor);
       // A generic type-level function (`EitherF<E>`) is not the data type to
       // expand into: `EitherF<A>` is not `Either<?, A>` (turf case study,
       // round 2). It is a valid HKT argument; handle it as a `*F` name below.
-      const isTypeFunction = resolution?.isTypeFunction === true;
-      if (isTypeFunction) resolution = undefined;
+      if (resolution?.isTypeFunction) resolution = undefined;
       if (resolution) {
         // Auto-register the base type as an HKT expansion
         if (!registered) {
@@ -1733,9 +1724,12 @@ export const implAttribute = defineAttributeMacro({
           expandable = false;
         }
       }
-      if (!resolution && isTypeFunction) expandable = false;
-      else if (!resolution && !registered) {
-        ctx.diagnostic(TS9305).at(target).withArgs({ type: typeName }).emit();
+      // A type function that isn't named after its data type (`LookupF` for
+      // `Option<A>`) is as valid; there is no data type to expand it into.
+      if (!resolution && namesTypeFunction(ctx, resolvedBase)) {
+        expandable = false;
+      } else if (!resolution && !registered) {
+        ctx.diagnostic(TS9305).at(target).withArgs({ type: typeConstructor }).emit();
       }
 
       const expandedType =
@@ -1829,16 +1823,13 @@ export const implAttribute = defineAttributeMacro({
       "any",
       "object",
     ];
-    // A multi-parameter typeclass (`@impl Destructure<typeof Some, Option<A>, A>`)
-    // has no single type to hang a companion on; the instance is found by its
-    // own resolver (std match-extractors.ts), so there is nothing to warn about.
-    // Nor is there one for an instance in a function: a namespace isn't allowed
+    // There is none for an instance in a function: a namespace isn't allowed
     // there (TS1235), and it would hide the type's own value (`new Point()`).
     const isLocal =
       ts.isVariableDeclaration(target) &&
       ts.isVariableStatement(target.parent?.parent ?? target) &&
       isInFunctionOrBlock(target.parent.parent);
-    if (!primitives.includes(typeName) && !hasTopLevelComma(typeName) && !isLocal) {
+    if (!primitives.includes(typeName) && !isLocal) {
       const host = findCompanionHost(ctx.sourceFile, typeName);
       const emitted = getOrCreateCompanionSet(ctx);
       const key = `${typeName}.${companionName}`;
@@ -1849,8 +1840,9 @@ export const implAttribute = defineAttributeMacro({
         !isSyntheticNode(target) &&
         host.pos > target.pos;
       if (host === undefined) {
-        // `Set<string>`, a type not declared in this file, or an enum: no
-        // companion, and nothing to warn about (see findCompanionHost).
+        // `Set<string>`, several types (`typeof Some, Option<A>, A`), a type not
+        // declared in this file, or an enum: no companion, and nothing to warn
+        // about (see findCompanionHost).
       } else if (hostAfterImpl) {
         ctx.reportWarning(
           target,
@@ -2491,14 +2483,8 @@ function defaultedGenericType(ctx: MacroContext, typeNode: ts.TypeNode): ts.Type
   try {
     let sym = ctx.typeChecker.getSymbolAtLocation(typeNode.typeName);
     if (sym && sym.flags & ts.SymbolFlags.Alias) sym = ctx.typeChecker.getAliasedSymbol(sym);
-    const generic = sym?.declarations?.find(
-      (d): d is ts.InterfaceDeclaration | ts.TypeAliasDeclaration | ts.ClassDeclaration =>
-        (ts.isInterfaceDeclaration(d) ||
-          ts.isTypeAliasDeclaration(d) ||
-          ts.isClassDeclaration(d)) &&
-        (d.typeParameters?.length ?? 0) > 0
-    );
-    if (!generic || !generic.typeParameters!.every((tp) => tp.default)) return undefined;
+    const generic = sym?.declarations?.find(isGenericDeclaration);
+    if (!generic?.typeParameters.every((tp) => tp.default)) return undefined;
     return ctx.typeChecker.getTypeFromTypeNode(typeNode);
   } catch (e) {
     ctx.reportWarning(
