@@ -432,6 +432,9 @@ importers:
       '@typesugar/std':
         specifier: workspace:*
         version: link:../std
+      '@typesugar/typeclass':
+        specifier: workspace:*
+        version: link:../typeclass
     devDependencies:
       effect:
         specifier: ^3.0.0

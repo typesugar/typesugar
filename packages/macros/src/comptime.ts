@@ -773,6 +773,7 @@ const evaluated = new WeakMap<MacroContext, WeakMap<ts.Node, ts.Expression>>();
 export const comptimeMacro = defineExpressionMacro({
   name: "comptime",
   module: "typesugar",
+  mustExpand: true,
   description: "Evaluate an expression at compile time",
 
   expand(

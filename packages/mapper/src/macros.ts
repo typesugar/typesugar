@@ -10,6 +10,7 @@ import {
 export const transformIntoMacro = defineExpressionMacro({
   name: "transformInto",
   module: "@typesugar/mapper",
+  mustExpand: true,
   description: "Zero-cost compile-time object mapping",
 
   expand(
@@ -51,6 +52,7 @@ export const transformIntoMacro = defineExpressionMacro({
 export const transformArrayIntoMacro = defineExpressionMacro({
   name: "transformArrayInto",
   module: "@typesugar/mapper",
+  mustExpand: true,
   description: "Zero-cost compile-time array mapping",
 
   expand(
