@@ -150,7 +150,11 @@ export const effectOptionMonad = {
     Option.flatMap(fa, f),
 };
 
-/** MonadError for `Option`. `None` holds no error, so the error is always `undefined`. */
+/**
+ * `None` holds no error, so the error is always `undefined`.
+ *
+ * @impl import("@typesugar/fp").MonadError<EffectOptionF, undefined>
+ */
 export const effectOptionMonadError = {
   ...effectOptionMonad,
   raiseError: <A>(_e: undefined): Option.Option<A> => Option.none(),

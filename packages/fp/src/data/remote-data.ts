@@ -459,6 +459,7 @@ export function refresh<E, A>(rd: RemoteData<E, A>): RemoteData<E, A> {
 
 /**
  * Eq instance for RemoteData
+ * @impl
  */
 export function getEq<E, A>(EE: Eq<E>, EA: Eq<A>): Eq<RemoteData<E, A>> {
   const eq: Eq<RemoteData<E, A>> = {
@@ -476,6 +477,7 @@ export function getEq<E, A>(EE: Eq<E>, EA: Eq<A>): Eq<RemoteData<E, A>> {
 
 /**
  * Ord instance for RemoteData (NotAsked < Loading < Failure < Success)
+ * @impl
  */
 export function getOrd<E, A>(OE: Ord<E>, OA: Ord<A>): Ord<RemoteData<E, A>> {
   const stateOrder = (rd: RemoteData<E, A>): number => {
@@ -508,6 +510,7 @@ export function getOrd<E, A>(OE: Ord<E>, OA: Ord<A>): Ord<RemoteData<E, A>> {
 
 /**
  * Show instance for RemoteData
+ * @impl
  */
 export function getShow<E, A>(SE: Show<E>, SA: Show<A>): Show<RemoteData<E, A>> {
   return {

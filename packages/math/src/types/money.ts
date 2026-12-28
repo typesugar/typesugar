@@ -544,6 +544,7 @@ export function moneyNumeric<C extends CurrencyDef>(currency: C): Numeric<Money<
 
 /**
  * Create an Eq typeclass instance for Money<C>.
+ * @impl
  */
 export function moneyEq<C extends CurrencyDef>(): Eq<Money<C>> {
   return {
@@ -554,6 +555,7 @@ export function moneyEq<C extends CurrencyDef>(): Eq<Money<C>> {
 
 /**
  * Create an Ord typeclass instance for Money<C>.
+ * @impl
  */
 export function moneyOrd<C extends CurrencyDef>(): Ord<Money<C>> {
   return makeOrd(moneyCompare);

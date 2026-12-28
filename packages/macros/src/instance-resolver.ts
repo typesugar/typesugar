@@ -27,7 +27,6 @@ import {
   packageNameOfSourceFile,
   packageNameOfSpecifier,
   packageModule,
-  recordProjectRead,
   resolveModuleInProgram,
   splitTopLevelTypeArgs,
   TS9001,
@@ -445,12 +444,13 @@ export function hasUntagged(ctx: MacroContext, tc: TypeclassRef): boolean {
 /** `inst` as the lookup in progress reads it: 0.5 read less of a long tag. */
 function asRead(inst: ScannedInstance): ScannedInstance {
   // remove-in 0.7.0: `before`, with TS9054
-  return isTagNeeded() ? wholeInstance(inst) : (inst.before ?? inst);
+  const { before } = inst;
+  return isTagNeeded() ? wholeInstance(inst) : before && before !== "nothing" ? before : inst;
 }
 
 /** Can the lookups of one instance use `inst`? A generic one is only for `findInstance`. */
 function isCandidate(inst: ScannedInstance): boolean {
-  return !inst.generic && (!isTagNeeded() || isAutomatic(inst));
+  return !inst.generic && (isTagNeeded() ? isAutomatic(inst) : inst.before !== "nothing");
 }
 
 // ============================================================================
@@ -1698,9 +1698,13 @@ export function isWorkingInstance(
 // The typeclass's own package (implicit scope of the typeclass)
 // ============================================================================
 
+/** The file that declares the typeclass. */
+export const declaringFile = ({ symbol }: TypeclassRef): ts.SourceFile | undefined =>
+  symbol && declaringFiles(symbol)[0];
+
 /** The package that declares the typeclass. */
-export function declaringPackage({ symbol }: TypeclassRef): string | undefined {
-  const declaring = symbol && declaringFiles(symbol)[0];
+export function declaringPackage(tc: TypeclassRef): string | undefined {
+  const declaring = declaringFile(tc);
   return declaring && packageNameOfSourceFile(declaring);
 }
 
@@ -1739,7 +1743,7 @@ export function homeModules(ctx: AskingContext, tc: TypeclassRef): readonly Impo
 /** The entry of the package that declares the typeclass, if the file can import it. */
 export function declaringModule(ctx: AskingContext, tc: TypeclassRef): readonly ImportedModule[] {
   const name = declaringPackage(tc);
-  return name && tc.symbol ? moduleAt(ctx, name, declaringFiles(tc.symbol)[0]) : [];
+  return name ? moduleAt(ctx, name, declaringFile(tc)) : [];
 }
 
 /** `specifier` as if the file imported it, so an emitted import of it resolves the same way. */
@@ -1805,73 +1809,6 @@ export function resolveInModules(
     return exported.length > 0 ? exported : matching(homeNamespaces(ctx, home, tc));
   });
   return pickResult(matches, tc.name, forType);
-}
-
-/** An instance a typesugar package exports: what to import, and from where. */
-export interface ShippedInstance {
-  name: string;
-  module: string;
-  resolved: ResolvedInstance;
-}
-
-/**
- * The packages to search for an instance of `tc` to suggest: the typeclass's
- * own, and the `@typesugar` packages in the program, each only when it resolves
- * from this file.
- */
-function shippingPackages(ctx: MacroContext, tc: TypeclassRef): readonly ImportedModule[] {
-  const own = declaringModule(ctx, tc);
-  const modules = own.length > 0 ? own : homeModules(ctx, tc);
-  const packages = new Set<string>();
-  recordProjectRead(); // An import in any file can bring a package in.
-  for (const sf of ctx.program.getSourceFiles()) {
-    const name = sf === ctx.sourceFile ? undefined : packageNameOfSourceFile(sf);
-    if (name?.startsWith("@typesugar/")) packages.add(name);
-  }
-  const all = [...modules, ...[...packages].flatMap((name) => moduleAt(ctx, name))];
-  return [...new Map(all.map((m) => [m.resolvedPath, m])).values()];
-}
-
-/**
- * The instance of `tc` for `forType` that an installed package exports and
- * this file does not import (`eqDate` of `@typesugar/std` for `Eq<Date>`), for
- * a diagnostic to name. Searched: the typeclass's own package, and the
- * `@typesugar` packages in the program, each only when it resolves from this
- * file. The instance's type is compared by identity (its symbol), so one that
- * merely accepts the type is not suggested. Undefined when none, or more than
- * one, fits.
- */
-export function findShippedInstance(
-  ctx: MacroContext,
-  tc: TypeclassArg,
-  forType: ts.Type,
-  scanner: InstanceScanner = defaultScanner
-): ShippedInstance | undefined {
-  const ref = typeclassRefOf(tc);
-  const checker = ctx.typeChecker;
-  const found: ShippedInstance[] = [];
-  for (const { specifier: module, module: symbol, resolvedPath } of shippingPackages(ctx, ref)) {
-    const matches = filterMatches(
-      checker,
-      scanner.scanModule(checker, symbol, resolvedPath, ctx.program, scanWarnings(ctx), ref),
-      ref,
-      forType,
-      checker.typeToString(forType),
-      resolvedPath,
-      "module-scan",
-      scanWarnings(ctx),
-      module,
-      true
-    );
-    const picked = pickResult(matches, ref.name, forType);
-    if (picked?.kind === "ambiguous") return undefined;
-    // `Point.Eq` is a companion: the type is what the file imports, not this.
-    if (!picked || picked.exportName.includes(".")) continue;
-    found.push({ name: picked.exportName, module, resolved: picked });
-  }
-  // One instance a second package re-exports is still one.
-  const [shipped, ...others] = firstOfEach(found, ({ resolved }) => originKey(resolved));
-  return others.length === 0 ? shipped : undefined;
 }
 
 // ============================================================================
