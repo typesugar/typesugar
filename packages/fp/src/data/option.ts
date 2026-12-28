@@ -86,7 +86,8 @@ export function unwrapDefined<T>(d: Defined<T>): T {
  * @opaque A | null
  * @hkt
  */
-export interface Option<A> {
+// The tag is for the users of this package, which is built without the transformer.
+export interface Option<A> /* @ts-no-typesugar macros */ {
   map<B>(f: (a: A) => B): Option<B>;
   flatMap<B>(f: (a: A) => Option<B>): Option<B>;
   fold<B>(onNone: () => B, onSome: (a: A) => B): B;

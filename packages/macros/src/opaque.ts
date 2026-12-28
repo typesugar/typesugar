@@ -275,6 +275,8 @@ export const opaqueAttribute: AttributeMacro = defineAttributeMacro({
   description: "Declare an opaque type with method-to-function rewriting",
   validTargets: ["interface"],
   form: "tag",
+  isUseWithoutImport: (target) =>
+    ts.isInterfaceDeclaration(target) && opaqueTagType(target) !== undefined,
 
   expand(
     ctx: MacroContext,

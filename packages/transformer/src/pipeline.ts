@@ -63,6 +63,7 @@ import {
   MacroTransformer,
   reportOnlyDeclaredIn,
   REQUIRED_GUARD_MODULE,
+  resolvableGuardModule,
   isCoveredByRequiredGuard,
   labelImportFixes,
   checkExpandedProgram,
@@ -142,7 +143,6 @@ import {
   isProjectSource,
   mapDiagnosticData,
   mapUnchangedSpan,
-  resolveModuleFileName,
   type DiagnosticData,
 } from "@typesugar/core";
 
@@ -357,9 +357,7 @@ function missingGuardWarning(sourceFile: ts.SourceFile, program: ts.Program): ts
   const start = at.getStart(sourceFile);
   const lineEnd = sourceFile.text.indexOf("\n", start);
   // A package `typesugar` depends on can only resolve the second.
-  const module = [REQUIRED_GUARD_MODULE, "@typesugar/core/required"].find((m) =>
-    resolveModuleFileName(program, m, sourceFile)
-  );
+  const module = resolvableGuardModule(program, sourceFile);
   const edit = module && importEdit(sourceFile, module, [], { first: true });
   const data = diagnosticDataFromDescriptor(TS9705, {
     help: `Add \`import "${REQUIRED_GUARD_MODULE}";\` as the file's first import.`,

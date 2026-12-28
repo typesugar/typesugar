@@ -735,6 +735,8 @@ export interface Option<A> {
 }
 ```
 
+The file that declares the type needs an import of typesugar, such as `import "typesugar/required"`. Without one the tag would do nothing, so that is an error, TS9237, and your editor offers the import as its fix.
+
 Within the defining module nothing is rewritten, so an implementation works on the underlying value. The type checker still sees the interface there, so convert first:
 
 ```typescript
