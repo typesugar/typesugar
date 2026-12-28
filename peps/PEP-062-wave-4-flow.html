@@ -279,7 +279,7 @@
           tag: "annotation, return, argument, member",
           wave: "New in pull request 3 (L)",
           today: "TypeScript takes the whole wanted type for <code>F</code>.",
-          prop: "typesugar reads the wanted type there: <code>F&lt;number></code> has to be that type. From pull request 4 on, arguments say it too, and first.",
+          prop: "typesugar reads the wanted type there: <code>F&lt;number></code> has to be that type. From pull request 4 on, arguments say it too, and first. An outer call is read before the calls in it.",
           inputs: "The call, and the function's declaration.",
           outputs: "<code>F&lt;number></code> is <code>Either&lt;string, number></code>.",
           decisions:
@@ -303,7 +303,7 @@
             "The instances that the file has: its own, its imports', the typeclass's package's.",
           outputs: "One instance, <code>eitherMonadError</code>, and <code>F</code>.",
           decisions:
-            "PEP-073's rule: best match, then nearest, else an error. Types are compared by declaration, unions member by member. If several fit, the one whose hole holds what the function returns is the best, and <code>A</code> alone is the last choice.",
+            "PEP-073's rule: best match, then nearest, else an error. Types are compared by declaration, unions member by member. If several fit, the one whose hole holds what the function returns, or takes as the argument that gave <code>F</code>, is the best, then the one that leaves nothing of the wanted type out. <code>A</code> alone is the last choice.",
           checks:
             "Another library's <code>Either</code> doesn't match. An alias of your own does. Two that fit equally well are an error.",
         },
@@ -407,11 +407,12 @@
           w: 210,
           h: 54,
           fill: "--w3",
-          title: "A warning, like TS9015",
+          title: "An error: write F",
           tag: "make().lift(4)",
           wave: "New in pull request 3",
-          today: "TS9015 for a call whose instance can't go into the text.",
-          prop: "The same for a call for which <code>F</code> can't be fixed. It says to write the type arguments.",
+          today:
+            "TS9001. Where the result only has an <code>unknown</code> in it, the warning TS9015, which stays.",
+          prop: "An error for a call for which <code>F</code> can't be fixed, as TypeScript would take any result for it. It says to write the type arguments.",
           inputs:
             "A function with overloads or a type predicate, one that isn't called by a plain name or is called with <code>?.</code>, or a constraint that the file can't name.",
           outputs: "The call works once its type arguments are written.",

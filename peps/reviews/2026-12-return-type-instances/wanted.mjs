@@ -1,12 +1,13 @@
-// node wanted.mjs: compares what TypeScript infers for `F` in each call of wanted/calls.ts with the comment on the call's line,
-// and counts the calls whose contextual type has lost a part of it. TypeScript 7.1 has another API, so this is for 5.9 and 6.0.
+// node wanted.mjs: reads the wanted type of each call of wanted/calls.ts as step 1 of the design does, and compares it with the
+// comment on the call's line; the innermost call comes first.
+// TypeScript 7.1 has another API, so this is for 5.9 and 6.0.
 import { createRequire } from "node:module";
 import { join } from "node:path";
 
 const here = import.meta.dirname;
 const store = join(process.env.REPO ?? join(here, "../../.."), "node_modules/.pnpm");
 const file = join(here, "wanted/calls.ts");
-const functions = new Set(["one", "half", "lift", "none", "twice"]);
+const functions = new Set(["one", "half", "lift", "none", "twice", "both", "trav"]);
 
 for (const version of ["5.9.3", "6.0.3"]) {
   const ts = createRequire(import.meta.url)(
@@ -23,28 +24,50 @@ for (const version of ["5.9.3", "6.0.3"]) {
   });
   const checker = program.getTypeChecker();
   const source = program.getSourceFile(file);
+  // Is it the operand of `await`, or what an `async` function returns?
+  const isAwaited = ({ parent }) => {
+    if (ts.isAwaitExpression(parent)) return true;
+    const f = ts.isArrowFunction(parent)
+      ? parent
+      : ts.isReturnStatement(parent) && ts.getContainingFunction(parent);
+    return !!f && !!(ts.getCombinedModifierFlags(f) & ts.ModifierFlags.Async);
+  };
   const print = (t) => checker.typeToString(t, undefined, ts.TypeFormatFlags.NoTruncation);
-  let calls = 0,
-    lost = 0;
-  (function visit(node) {
-    if (ts.isCallExpression(node) && functions.has(node.expression.getText())) {
-      calls++;
-      // The instance's parameter is a typeclass of `F`, so its type argument is the `F` of this call.
-      const parameter = checker.getResolvedSignature(node).parameters.at(-1);
-      const typeclass = checker.getNonNullableType(
-        checker.getTypeOfSymbolAtLocation(parameter, node)
-      );
-      const F = checker.getTypeArguments(typeclass)[0];
-      const line = source.text.slice(node.end, source.text.indexOf("\n", node.end));
-      const want = line.slice(line.lastIndexOf("// ") + 3);
-      if (print(F) !== want) {
-        process.exitCode = 1;
-        console.log(version, node.getText(), "gives", print(F), "and not", want);
-      }
-      const context = checker.getContextualType(node);
-      if (context && F.isUnion() && !checker.isTypeAssignableTo(F, context)) lost++;
+  /** The wanted type of a call; undefined if it can only be read once the call around it has its instance. */
+  const wantedOf = (call) => {
+    // The instance's parameter is a typeclass of `F`, so its type argument is the `F` of this call.
+    const parameter = checker.getResolvedSignature(call).parameters.at(-1);
+    const typeclass = checker.getNonNullableType(
+      checker.getTypeOfSymbolAtLocation(parameter, call)
+    );
+    const [inferred] = checker.getTypeArguments(typeclass);
+    const F = isAwaited(call) ? checker.getAwaitedType(inferred) : inferred;
+    const isOpen = (t) => print(t).includes("__kind__");
+    if (isOpen(F)) {
+      const context = checker.getContextualType(call);
+      return context && !isOpen(context) ? context : undefined;
     }
+    if (F.flags & (ts.TypeFlags.Unknown | ts.TypeFlags.Null) && ts.isCallExpression(call.parent)) {
+      const own = checker.getResolvedSignature(call.parent).getDeclaration().parameters;
+      return checker.getTypeAtLocation(own[call.parent.arguments.indexOf(call)]);
+    }
+    return F;
+  };
+  let calls = 0;
+  const lines = new Map();
+  (function visit(node) {
     ts.forEachChild(node, visit);
+    if (!ts.isCallExpression(node) || !functions.has(node.expression.getText())) return;
+    calls++;
+    const { line } = source.getLineAndCharacterOfPosition(node.end);
+    const wanted = wantedOf(node);
+    lines.set(line, [...(lines.get(line) ?? []), wanted ? print(wanted) : "later"]);
   })(source);
-  console.log(version, `${calls} calls, ${lost} whose contextual type has lost a part of it`);
+  for (const [line, got] of lines) {
+    const want = source.text.split("\n")[line].split("// ").at(-1);
+    if (got.join(", ") === want) continue;
+    process.exitCode = 1;
+    console.log(`${version} calls.ts:${line + 1} gives ${got.join(", ")} and not ${want}`);
+  }
+  console.log(version, `${calls} calls`);
 }

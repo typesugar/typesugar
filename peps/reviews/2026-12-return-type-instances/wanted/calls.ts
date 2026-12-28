@@ -1,4 +1,4 @@
-// Calls before typesugar has put an instance in. The comment is what TypeScript infers for the call's `F`.
+// Calls before typesugar has put an instance in. The comment is what `wanted.mjs` reads as the wanted type.
 import type { Kind } from "kind";
 import type { Either, Functor, Monad, MonadError, Opt } from "../types.js";
 declare function one<F>(M?: Monad<F>): Kind<F, number>;
@@ -6,7 +6,13 @@ declare function half<F>(n: number, M?: MonadError<F, string>): Kind<F, number>;
 declare function lift<F, A>(a: A, M?: Monad<F>): Kind<F, A>;
 declare function none<F, A>(M?: Monad<F>): Kind<F, A>;
 declare function twice<F, A>(fa: Kind<F, A>, f: (a: A) => A, M?: Functor<F>): Kind<F, A>;
+declare function both<F, A, B>(a: Kind<F, A>, b: Kind<F, B>, M?: Monad<F>): Kind<F, [A, B]>;
+declare function trav<F, A, B>(xs: A[], f: (a: A) => Kind<F, B>, M?: Monad<F>): Kind<F, B[]>;
+declare function travO<A, B>(xs: A[], f: (a: A) => Option<B>): Option<B[]>; // `trav` with its instance
 declare function id<T>(x: T): T;
+declare function fold<E, A>(x: Either<E, A>, f: (e: E) => number, g: (a: A) => number): number;
+declare function size(e: string): number;
+declare function mapO<A, B>(x: Option<A>, f: (a: A) => B): Option<B>;
 declare const e: Either<string, number>;
 declare const some: Opt<number>;
 declare const o: Option<number>;
@@ -25,8 +31,22 @@ export const b2: Option<number> = id(one()); // Option<number>
 export const b3: Result<number, string>[] = [1].map(() => half(4)); // Result<number, string>
 export const b4: Opt<number>[] = id([1].map(() => id(one()))); // Opt<number>
 export async function b5(): Promise<Option<number>> {
-  return one(); // Option<number> | PromiseLike<Option<number>>
+  return one(); // Option<number>
 }
+// What `await` and an `async` function want is what is inside the promise
+export const b6: Promise<Option<number>>[] = [1].map(async () => one()); // Option<number>
+export async function b7() {
+  const x: Option<number> = await one(); // Option<number>
+  return x;
+}
+export const b8: Promise<Option<number>[]> = Promise.all([1].map(async () => one())); // Option<number>
+// In a call whose own type parameters only this call decides
+export const b9 = fold(half(4), size, id); // Either<E, A>
+export const b10 = mapO(lift(3), (n) => n); // Option<A>
+// A call with others in it that lack their instance too: the outer one is read first, and the inner ones once it has its instance
+export const b11: Option<string[]> = trav([1], () => lift("a")); // later, Option<string[]>
+export const b12: Option<[number, string]> = both(one(), lift("a")); // later, later, Option<[number, string]>
+export const b13: Option<string[]> = travO([1], () => lift("a")); // Option<string>
 // In a function that is generic itself
 export function c1<G>(_: Monad<G>): Kind<G, number> {
   return one(); // G

@@ -112,3 +112,24 @@ declare function g1(x: string | null): void;
 // With F as the only type parameter, writing it is the same
 export const d1: Either<string, number> = half<EitherF<string>>(4, eitherError());
 export const d2: Either<string, string> = half<EitherF<string>>(4, eitherError()); // want: error
+
+// In another generic call, and what an `async` callback wants
+declare function fold<E, A>(x: Either<E, A>, f: (e: E) => number, g: (a: A) => number): number;
+export const h1: number = fold(
+  half<EitherF<string>>(4, eitherError()),
+  (e) => e.length,
+  (n) => n
+);
+export const h2: Promise<number | null>[] = [1].map(async () => one<NullF>(nullM));
+// The place of the call wants an `Option<Either<…>>`: leaving out its `null` for Either would be wrong
+export const h3: Either<string, number> | null = noneN(nullM);
+export const h4: Either<string, number> | null = liftN({ e: "", a: 1 }, nullM);
+// TypeScript has narrowed `narrowed` to a number, and still takes it for an `F<A>` of the declared type
+const narrowed: number | null = 4;
+export const h5: number | null = changeN(narrowed, (n) => n + 1, nullM);
+declare function one<F>(M?: Monad<F>): Kind<F, number>;
+declare const noneN: <A>(...a: Args<typeof none<NullF, A>>) => Result<typeof none<NullF, A>>;
+declare const liftN: <A>(...a: Args<typeof lift<NullF, A>>) => Result<typeof lift<NullF, A>>;
+declare const changeN: <A, B>(
+  ...a: Args<typeof change<NullF, A, B>>
+) => Result<typeof change<NullF, A, B>>;
