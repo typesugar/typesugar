@@ -246,8 +246,8 @@ describe("@opaque companion import subpath (docs C#1)", () => {
       name: "fakefp",
       version: "1.0.0",
       exports: {
-        ".": { types: "./dist/index.d.ts" },
-        "./*": { types: "./dist/*.d.ts" },
+        ".": { types: "./dist/index.d.ts", default: "./dist/index.js" },
+        "./*": { types: "./dist/*.d.ts", default: "./dist/*.js" },
       },
     }),
     "node_modules/fakefp/dist/index.d.ts": `export * from "./data/option.js";`,

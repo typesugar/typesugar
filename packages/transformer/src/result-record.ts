@@ -12,15 +12,13 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import * as ts from "typescript";
-import { answerNow, hashFileOnDisk, type Question, type RecordedAnswer } from "@typesugar/core";
-
-/** An import: the file it is in, its specifier, the file it leads to, if any, and its module format. */
-export type ResolvedImport = readonly [
-  file: string,
-  specifier: string,
-  leadsTo: string | null,
-  mode: ts.ResolutionMode,
-];
+import {
+  answerNow,
+  hashFileOnDisk,
+  type Question,
+  type RecordedAnswer,
+  type ResolvedImport,
+} from "@typesugar/core";
 
 /** The file an import leads to now, or null. */
 export type LeadsTo = (file: string, specifier: string, mode: ts.ResolutionMode) => string | null;
@@ -51,7 +49,7 @@ export interface ResultRecord {
   readonly key: string;
   /** The files it imports, directly or not, and those that macros read, with their hashes. */
   readonly dependencies: Readonly<Record<string, string>>;
-  /** The imports that led there. */
+  /** The imports that led there, and those that a macro asked about (`recordImport`). */
   readonly imports: readonly ResolvedImport[];
   /** {@link ProjectState.forAll} */
   readonly forAll: string;
