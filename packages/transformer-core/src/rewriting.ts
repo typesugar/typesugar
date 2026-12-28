@@ -2138,22 +2138,6 @@ function resolveReferencedSymbol(
   }
 }
 
-/**
- * Find the rewrite describing `type`, by the declaration its (alias) symbol
- * resolves to -- never by `typeToString` text. Two unrelated types that share
- * a name (the user's `class Option` and `@typesugar/fp`'s `Option`) resolve to
- * different entries, or none; an alias or renamed import of an opaque type
- * resolves to the opaque declaration.
- */
-function resolveTypeRewriteEntry(
-  ctx: MacroContextImpl,
-  type: ts.Type
-): { entry: TypeRewriteEntry; typeName: string } | undefined {
-  ensureTypeRewriteProviders();
-  const found = getTypeRewriteForType(ctx.program, type);
-  return found && { entry: found.entry, typeName: found.entry.typeName };
-}
-
 /** A constructor or constant of an opaque type, keyed by its declaration's symbol. */
 interface ConstructorMatch {
   readonly entry: TypeRewriteEntry;

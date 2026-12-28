@@ -79,7 +79,6 @@ function cli(
   expandedFiles: string[];
   suppressedRules: Set<string>;
   rulesRegistered: number;
-  generated: SetsDiagnostic[];
   dropped: Array<SetsDiagnostic & { reason: string }>;
   unaccounted: SetsDiagnostic[];
 } {
@@ -102,7 +101,6 @@ function cli(
       expandedFiles: [],
       suppressedRules: new Set(),
       rulesRegistered: 0,
-      generated: [],
       dropped: [],
       unaccounted: [],
     };
@@ -116,7 +114,6 @@ function cli(
     expandedFiles: sets.expandedFiles as string[],
     suppressedRules: new Set((sets.aSuppressed as Array<{ rule: string }>).map((d) => d.rule)),
     rulesRegistered: sets.rulesRegistered ?? 0,
-    generated: sets.expandedGenerated ?? [],
     dropped: sets.expandedDropped ?? [],
     unaccounted: sets.expandedUnaccounted ?? [],
   };

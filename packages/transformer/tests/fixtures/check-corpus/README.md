@@ -84,6 +84,7 @@ outside the CLI.
 | `test-calls.ts`          | none; the call forms `laws(…)` and `testCases(…)`          | new (PEP-070)                           |
 | `plain-errors.ts`        | none (ordinary errors)                                     | new                                     |
 | `placed-errors.ts`       | none; errors easy to lose or misplace in a rewritten file  | new                                     |
+| `specialised-copy.ts`    | none; an error only in a specialised copy, at its call     | new                                     |
 | `comptime.ts`            | none; host-dependent                                       | new                                     |
 
 Every rule but `DerivedDeclarationReference` hides something in today's check, and the runner checks
