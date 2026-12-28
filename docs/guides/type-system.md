@@ -197,8 +197,8 @@ type Result = Kind<ArrayF, number>; // number[]
 type AsyncResult = Kind<PromiseF, string>; // Promise<string>
 
 // Define your own
-interface ArrayF extends TypeFunction {
-  _: Array<this["__kind__"]>;
+interface BoxF extends TypeFunction {
+  _: Box<this["__kind__"]>;
 }
 ```
 

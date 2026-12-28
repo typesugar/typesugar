@@ -34,7 +34,7 @@
  *
  * ```typescript
  * // Either<E, A> - fix E, vary A
- * interface EitherF<E> { _: Either<E, this["__kind__"]> }
+ * interface EitherF<E> extends TypeFunction { _: Either<E, this["__kind__"]> }
  *
  * // Kind<EitherF<string>, number> → Either<string, number>
  * ```
@@ -100,8 +100,9 @@ export interface HigherKinded<F> {
  * `F` applied to `A`: `Kind<OptionF, number>` is `Option<number>`.
  *
  * It stays open while `F` is a type parameter. The brackets keep a union `F` in
- * one piece. An `F` that is no type function, such as an `Option<number>`, has
- * no application: the result is then `F` with a marker that no value has.
+ * one piece. An `F` that is no type function, such as an `Option<number>`, gives
+ * `F` with a marker, not `never`: with `never`, a plain editor would show errors
+ * that `typesugar check` doesn't have.
  *
  * @example
  * ```typescript

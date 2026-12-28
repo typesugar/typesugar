@@ -109,7 +109,7 @@ type Kind<F, A> = [F] extends [TypeFunction]
   : F & { readonly __kind__: A };
 ```
 
-While `F` is a type parameter the type stays open, so TypeScript does no work for it in generic code. Once `F` is known, it is the result: `Kind<ArrayF, number>` is `number[]`. This needs no module augmentation, no brand types and no `as unknown as` casts.
+While `F` is a type parameter the type stays open. Once `F` is known, it is the result: `Kind<ArrayF, number>` is `number[]`. This needs no module augmentation, no brand types and no `as unknown as` casts.
 
 The encoding is strictly superior to the URI-branding approach used by fp-ts and similar libraries. It eliminates:
 

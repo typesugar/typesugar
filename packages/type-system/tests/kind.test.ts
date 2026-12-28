@@ -74,6 +74,7 @@ describe("a mistake is an error", () => {
       `const e: Either<number, number> = half(4, eithers<string>());`,
       "'string'",
     ],
+    "something that is no type function": [`const x: Kind<string, number> = "a";`, "__kind__"],
     "an instance of another one": [`const m: Monad<ArrayF> = promises;`, "Monad<PromiseF>"],
     "an open F taken for a type": [
       `export function f<F>(M: Monad<F>): number[] { return M.pure(1); }`,

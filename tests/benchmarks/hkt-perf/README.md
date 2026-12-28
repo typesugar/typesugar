@@ -1,9 +1,9 @@
 # HKT encoding: type-checking benchmark
 
-What `tsc --noEmit` costs for one program of about 200 lines, written three ways:
+What TypeScript has to work out for one program of about 200 lines, written three ways:
 
 ```bash
-pnpm tsx tests/benchmarks/hkt-perf/measure.ts --iterations 10
+pnpm tsx tests/benchmarks/hkt-perf/measure.ts
 ```
 
 | Folder                | How it writes "`F` applied to `A`"                                                                                                                                       |
@@ -14,7 +14,7 @@ pnpm tsx tests/benchmarks/hkt-perf/measure.ts --iterations 10
 
 ## Results
 
-TypeScript 6.0.3, 28 December 2026. Types and instantiations are the program's own, from `--extendedDiagnostics`, and don't vary between runs.
+TypeScript 6.0.3, 28 December 2026. The numbers are from `--extendedDiagnostics` and don't vary between runs.
 
 | Folder                | Types | Instantiations |
 | --------------------- | ----- | -------------- |
@@ -22,4 +22,4 @@ TypeScript 6.0.3, 28 December 2026. Types and instantiations are the program's o
 | `typesugar-encoding/` | 1,636 | 4,317          |
 | `effect-encoding/`    | 1,599 | 6,079          |
 
-At this size the time says nothing: nearly all of it is `tsc` starting and reading its library. What the encoding costs in a larger program is measured on fp's and effect's sources, in [PEP-062, Wave 4](../../../peps/PEP-062-typeclass-dispatch-everywhere.md).
+At this size the time says nothing: nearly all of it is `tsc` starting and reading its library. Checking the sources of `@typesugar/fp` and `@typesugar/effect` took about 1% more CPU instructions with this `Kind` than with one that is only a marker, and 18 to 19% more instantiations.
