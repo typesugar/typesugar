@@ -81,6 +81,7 @@ import * as ts from "typescript";
 import type { MacroContext } from "@typesugar/core";
 import {
   declaringFiles,
+  hasDeriveMacro,
   isSyntheticNode,
   mappedTypeSource,
   typeclassModuleOf,
@@ -519,6 +520,12 @@ export function getGenericDerivation(
  */
 export function hasGenericDerivation(typeclass: TypeclassRef | TypeclassKey): boolean {
   return getGenericDerivation(typeclass) !== undefined;
+}
+
+/** Does `@derive` know `typeclass`: does it have a strategy, or a derive macro of its own? */
+export function canBeDerived(typeclass: TypeclassRef): boolean {
+  const key = typeclassKeyOf(typeclass);
+  return hasGenericDerivation(typeclass) || (!!key && hasDeriveMacro(key.module, key.name));
 }
 
 // ============================================================================

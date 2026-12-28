@@ -191,21 +191,23 @@ export {
 export {
   calledFunctionName,
   type FillableCall,
+  hasImplicitParams,
   implicitLeft,
+  takesInstance,
   valueParameters,
   writtenArguments,
 } from "./implicit-params.js";
 export { recordAddedInstances } from "./added-instances.js";
 export { mayDeclareImplicits } from "./implicit-files.js";
 export {
-  mayRunImplicit,
   programHasImplicits,
-  reportUnfilledDefaults,
+  reportHiddenInstance,
+  reportUndefinedInstances,
+  reportUnfillableDefaults,
 } from "./unfilled-implicits.js";
 export { isSameType, isTypeReference } from "./same-type.js";
 export {
   summonAllMacro,
-  hasImplicitParams,
   functionCallTarget,
   buildImplicitScopeFromDecl,
   transformImplicitsCall,
