@@ -27,7 +27,7 @@ import { plainProgram } from "./shared-pipeline.js";
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 /** The TypeScript errors in the expanded code, type-checked as a file of its own. */
-function expandedTypeErrors(code: string): string[] {
+function expandedTypeErrors(code: string, more: ts.CompilerOptions = {}): string[] {
   const fileName = path.resolve(here, "__match_expanded_check.ts");
   const options: ts.CompilerOptions = {
     target: ts.ScriptTarget.ES2022,
@@ -37,6 +37,7 @@ function expandedTypeErrors(code: string): string[] {
     skipLibCheck: true,
     noEmit: true,
     lib: ["lib.es2023.d.ts"],
+    ...more,
   };
   const program = plainProgram(new Map([[fileName, code]]), options);
   return ts
@@ -184,5 +185,132 @@ export const g = (v: unknown) =>
     expect(r.code).toContain('"id" in _v');
     const g = r.exports.g as (o: unknown) => unknown;
     expect(g({ kind: "user" })).toBe("other");
+  });
+});
+
+describe("an element of an array pattern, under noUncheckedIndexedAccess", () => {
+  const compilerOptions: ts.CompilerOptions = { noUncheckedIndexedAccess: true };
+  const HEAD = `import { match } from "@typesugar/std";
+type Row = { kind: "row"; cells: (string | null)[] } | { kind: "gap" };
+`;
+  it.each<[what: string, source: string, args: unknown[], result: unknown]>([
+    [
+      "the first",
+      "(xs: number[]): number => match(xs).case([x, ..._r]).then(x).else(-1)",
+      [[4]],
+      4,
+    ],
+    [
+      "an exact length",
+      "(xs: number[]): number => match(xs).case([_, y]).then(y).else(-1)",
+      [[1, 2]],
+      2,
+    ],
+    [
+      "the last",
+      "(xs: number[]): number => match(xs).case([..._i, z]).then(z).else(-1)",
+      [[1, 9]],
+      9,
+    ],
+    [
+      "one of a tuple",
+      "(xs: [number, string]): string => match(xs).case([_, s]).then(s)",
+      [[1, "a"]],
+      "a",
+    ],
+    [
+      "one of an open tuple",
+      "(xs: [number, ...string[]]): string => match(xs).case([_, s, ..._r]).then(s).else('')",
+      [[1, "a"]],
+      "a",
+    ],
+    [
+      "one that can be null",
+      "(xs: (string | null)[]): string | null => match(xs).case([x, ..._r]).then(x).else('none')",
+      [[null]],
+      null,
+    ],
+    [
+      "one that can be undefined",
+      "(xs: (string | undefined)[]): string => match(xs).case([x, ..._r]).then(x === undefined ? 'u' : x).else('none')",
+      [[undefined]],
+      "u",
+    ],
+    [
+      "one of any type",
+      "<T>(xs: T[], d: T): T => match(xs).case([x, ..._r]).then(x).else(d)",
+      [["a"], "b"],
+      "a",
+    ],
+    [
+      "in a field",
+      "(r: { cells: (string | null)[] }): string | null => match(r).case({ cells: [x, ..._r] }).then(x).else('none')",
+      [{ cells: ["c"] }],
+      "c",
+    ],
+    [
+      "in a field of one member of a union",
+      "(r: Row): string | null => match(r).case({ kind: 'row', cells: [x, ..._r] }).then(x).else('none')",
+      [{ kind: "row", cells: ["c"] }],
+      "c",
+    ],
+    [
+      "a field of an element",
+      "(xs: { n: number }[]): number => match(xs).case([{ n }, ..._r]).then(n).else(-1)",
+      [[{ n: 3 }]],
+      3,
+    ],
+    [
+      "in a field of an element",
+      "(xs: Row[]): string | null => match(xs).case([{ kind: 'row', cells: [x, ..._r] }, ..._s]).then(x).else('none')",
+      [[{ kind: "row", cells: [null] }]],
+      null,
+    ],
+    [
+      "an array in an array",
+      "(xs: (string | null)[][]): string | null => match(xs).case([[x, ..._r], ..._s]).then(x).else('none')",
+      [[["d"]]],
+      "d",
+    ],
+    [
+      "a literal beside a variable",
+      "(xs: number[]): number => match(xs).case([1, x]).then(x).else(-1)",
+      [[1, 7]],
+      7,
+    ],
+  ])("%s has the array's own element type", (_, source, args, result) => {
+    const r = transformAndRun(`${HEAD}export const f = ${source};\n`, { compilerOptions });
+    expect(r.errors).toEqual([]);
+    expect(expandedTypeErrors(r.code, compilerOptions), r.code).toEqual([]);
+    expect(r.runError).toBeUndefined();
+    expect((r.exports.f as (...a: unknown[]) => unknown)(...args)).toBe(result);
+  });
+
+  it.each<[pattern: string, bound: string, type: string, row: object, result: unknown]>([
+    ["{ ns: [..._i, z] }", "z", "number", { cells: [], ns: [1, 9] }, 9],
+    ["{ ns: [_, y, ...[]] }", "y", "number", { cells: [], ns: [1, 2] }, 2],
+    ["{ cells: [x, ...[]] }", "x", "string | null", { cells: [null], ns: [] }, null],
+    // Tests no length, so there may be no element.
+    ["{ cells: [x, ..._r] }", "x", "string | null | undefined", { cells: [], ns: [] }, undefined],
+  ])("match: switch, %s", (pattern, bound, type, row, result) => {
+    const r = transformAndRun(
+      `import "@typesugar/std/syntax/match";
+interface Row { cells: (string | null)[]; ns: number[] }
+export const f = (r: Row): ${type} | "none" => {
+  match: switch (r) { case ${pattern}: return ${bound}; default: return "none"; }
+};
+`,
+      { compilerOptions }
+    );
+    expect(r.errors).toEqual([]);
+    expect(expandedTypeErrors(r.code, compilerOptions), r.code).toEqual([]);
+    expect((r.exports.f as (row: object) => unknown)(row)).toBe(result);
+  });
+
+  it("reads the element as before without the option", () => {
+    const r = transformAndRun(
+      `${HEAD}export const f = (xs: number[]): number => match(xs).case([x, ..._r]).then(x).else(-1);\n`
+    );
+    expect(r.code).toMatch(/const x = \w+\[0\];/);
   });
 });
