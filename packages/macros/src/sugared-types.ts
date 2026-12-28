@@ -611,7 +611,7 @@ export function isMadeWithSugar(
 }
 
 /** What the function `fn` returns, as far as it is written in it. */
-function returnedBy(fn: ts.SignatureDeclaration): ts.Expression[] {
+export function returnedBy(fn: ts.SignatureDeclaration): ts.Expression[] {
   const { body } = fn as ts.FunctionLikeDeclaration;
   if (!body) return [];
   if (!ts.isBlock(body)) return [body];

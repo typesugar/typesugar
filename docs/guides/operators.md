@@ -233,7 +233,8 @@ The native comparison first is the instance's own answer when it holds (a lawful
 is reflexive), so the result is the same as calling the instance with two values.
 Operands with non-null types compile to the plain call. This follows the checker, so it
 needs `strictNullChecks` (part of `strict`): without it TypeScript sees no type as
-nullable, and every operand is passed to the instance as it is.
+nullable, and every operand is passed to the instance as it is. Only a right operand whose type
+isn't known, beside a name that a `seq:` or `par:` block binds, is tested anyway.
 
 ### Bitwise
 

@@ -18,11 +18,18 @@
 
 import * as ts from "typescript";
 import type { AskingContext } from "./instance-resolver.js";
-import { isSyntheticNode, sourceTextOf, type TypeclassRefSet } from "@typesugar/core";
+import {
+  getOrCreateWeak,
+  isSyntheticNode,
+  sourceTextOf,
+  type TypeclassRefSet,
+} from "@typesugar/core";
 import { getOperatorCandidates } from "./typeclass-index.js";
-import { getOperatorString } from "./operators.js";
+import { getOperatorString, PRIMITIVE_RESULT_OPERATORS } from "./operators.js";
 import { resolveOperatorInstance, type ResolvedInstance } from "./instance-resolver.js";
 import { derivedTypeclassesOf } from "./instance-scanner.js";
+import { BindingTypes } from "./binding-types.js";
+import { isUntypedUntilExpanded } from "./diagnostic-suppression-rules.js";
 import { sameTypeclassRef, type TypeclassRef } from "./typeclass-identity.js";
 
 /**
@@ -36,42 +43,81 @@ export interface OperatorChainHooks {
   warn(node: ts.Node, message: string): void;
 }
 
-/**
- * Binary operators whose result TypeScript types as number, bigint, string,
- * boolean or any whatever the operands (arithmetic, bitwise, comparison,
- * `in`, `instanceof`): never a type with an instance.
- */
-export const PRIMITIVE_RESULT_OPERATORS: ReadonlySet<ts.SyntaxKind> = new Set<ts.SyntaxKind>([
-  ts.SyntaxKind.PlusToken,
-  ts.SyntaxKind.MinusToken,
-  ts.SyntaxKind.AsteriskToken,
-  ts.SyntaxKind.SlashToken,
-  ts.SyntaxKind.PercentToken,
-  ts.SyntaxKind.AsteriskAsteriskToken,
-  ts.SyntaxKind.LessThanLessThanToken,
-  ts.SyntaxKind.GreaterThanGreaterThanToken,
-  ts.SyntaxKind.GreaterThanGreaterThanGreaterThanToken,
-  ts.SyntaxKind.AmpersandToken,
-  ts.SyntaxKind.BarToken,
-  ts.SyntaxKind.CaretToken,
-  ts.SyntaxKind.LessThanToken,
-  ts.SyntaxKind.LessThanEqualsToken,
-  ts.SyntaxKind.GreaterThanToken,
-  ts.SyntaxKind.GreaterThanEqualsToken,
-  ts.SyntaxKind.EqualsEqualsToken,
-  ts.SyntaxKind.EqualsEqualsEqualsToken,
-  ts.SyntaxKind.ExclamationEqualsToken,
-  ts.SyntaxKind.ExclamationEqualsEqualsToken,
-  ts.SyntaxKind.InKeyword,
-  ts.SyntaxKind.InstanceOfKeyword,
-]);
-
 /** `e` without parentheses, when it is an operator expression TypeScript types as a primitive. */
 export function chainBinary(e: ts.Expression): ts.BinaryExpression | undefined {
   while (ts.isParenthesizedExpression(e)) e = e.expression;
   return ts.isBinaryExpression(e) && PRIMITIVE_RESULT_OPERATORS.has(e.operatorToken.kind)
     ? e
     : undefined;
+}
+
+/** One for a program: what it has found out about a name is used for each operand made from that name. */
+const operandTypes = new WeakMap<ts.Program, BindingTypes>();
+
+const operandTypesIn = (program: ts.Program): BindingTypes =>
+  getOrCreateWeak(operandTypes, program, () => new BindingTypes(program, { withoutGuesses: true }));
+
+/**
+ * The type of `operand`, as it is written: what a comprehension binds, for a name that one around it
+ * binds (`a` in `seq: { a << f(); } yield: a === b`). The checker says `any` there, or the type of an
+ * outer variable of that name. `any` when nothing tells, or only a guess does: a wrong instance
+ * would be worse than none.
+ */
+export function operandTypeOf(
+  { typeChecker, program }: Pick<AskingContext, "typeChecker" | "program">,
+  operand: ts.Expression
+): ts.Type {
+  const types = operandTypesIn(program);
+  const type = types.typeHere(operand);
+  const isAny = !type || (type.flags & ts.TypeFlags.Any) !== 0;
+  return (isAny ? types.typeOf(operand) : type) ?? typeChecker.getAnyType();
+}
+
+/** The type of `operand` once the operators in it are rewritten; `any` when nothing tells. */
+export function rewrittenTypeOf(
+  ctx: AskingContext,
+  operand: ts.Expression,
+  activated: TypeclassRefSet,
+  hooks: OperatorChainHooks
+): ts.Type {
+  return rewrittenOperandType(ctx, operand, activated, hooks) ?? operandTypeOf(ctx, operand);
+}
+
+/**
+ * Does `operand` come from a macro, with a type that isn't known: what a comprehension gives, or a
+ * name that one binds? One that is just declared `any` doesn't count. `type` is what {@link operandTypeOf} says.
+ */
+export function isOperandUnknown(
+  ctx: Pick<AskingContext, "typeChecker" | "program">,
+  operand: ts.Expression,
+  type: ts.Type
+): boolean {
+  if (!(type.flags & ts.TypeFlags.Any)) return false;
+  return (
+    !isSyntheticNode(operand) &&
+    !isPrimitiveTypedBinary(operand) &&
+    (isUntypedUntilExpanded(operand, ctx.program) || operandTypesIn(ctx.program).isBound(operand))
+  );
+}
+
+/** Can the left operand of `node` be null or undefined, by its type? An operator's result can't. */
+function mayLeftBeNullish(ctx: AskingContext, { left }: ts.BinaryExpression): boolean {
+  return !isPrimitiveTypedBinary(left) && admitsNullish(operandTypeOf(ctx, left));
+}
+
+/**
+ * Can the right operand of `node`, of the type `type`, be null or undefined? Beside a name that a
+ * comprehension binds, one whose type isn't known can too.
+ */
+export function mayRightBeNullish(
+  ctx: Pick<AskingContext, "typeChecker" | "program">,
+  { left, right }: ts.BinaryExpression,
+  type: ts.Type = operandTypeOf(ctx, right)
+): boolean {
+  if (isPrimitiveTypedBinary(right)) return false;
+  const isUnknown = () =>
+    operandTypesIn(ctx.program).isBound(left) && isOperandUnknown(ctx, right, type);
+  return admitsNullish(type) || isUnknown();
 }
 
 /** `e` (parentheses aside) is a binary expression whose TypeScript type is primitive or any. */
@@ -213,6 +259,7 @@ function rewrittenConstInitializer(
     while (ts.isParenthesizedExpression(e)) e = e.expression;
     if (chainBinary(e)) return e;
     if (!ts.isIdentifier(e) || isSyntheticNode(e)) return undefined;
+    if (operandTypesIn(ctx.program).isBound(e)) return undefined; // Not the outer `const` of that name.
     // `{ total }` reads the variable: the name's own symbol is the property's.
     const sym = ts.isShorthandPropertyAssignment(e.parent)
       ? ctx.typeChecker.getShorthandAssignmentValueSymbol(e.parent)
@@ -263,7 +310,7 @@ function chainLeafType(
   try {
     const init = rewrittenConstInitializer(ctx, leaf);
     if (init) return rewrittenChainType(ctx, init, activated, hooks) ?? null;
-    const t = ctx.typeChecker.getTypeAtLocation(leaf);
+    const t = operandTypeOf(ctx, leaf);
     return isPrimitiveByFlags(t) || admitsNullish(t) ? null : t;
   } catch (error) {
     hooks.warn(
@@ -300,9 +347,7 @@ function rightOperandType(
   hooks: OperatorChainHooks
 ): ts.Type | undefined {
   if (isSyntheticNode(node.right)) return undefined;
-  const t =
-    rewrittenOperandType(ctx, node.right, activated, hooks) ??
-    ctx.typeChecker.getTypeAtLocation(node.right);
+  const t = rewrittenTypeOf(ctx, node.right, activated, hooks);
   return admitsNullish(t) ? ctx.typeChecker.getNonNullableType(t) : t;
 }
 
@@ -330,7 +375,7 @@ function declaredTypeOf(
   let e = operand;
   while (ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e)) e = e.expression;
   const named = ts.isIdentifier(e) ? e : ts.isPropertyAccessExpression(e) ? e.name : undefined;
-  if (!named || isSyntheticNode(named)) return undefined;
+  if (!named || isSyntheticNode(named) || operandTypesIn(ctx.program).isBound(e)) return undefined;
   const checker = ctx.typeChecker;
   try {
     let sym = checker.getSymbolAtLocation(named);
@@ -565,12 +610,7 @@ export function dictionaryOperatorDispatch(
     if (!step?.resolved.binding) return undefined;
     let nullable = false;
     try {
-      const checker = ctx.typeChecker;
-      nullable =
-        (!isPrimitiveTypedBinary(node.left) &&
-          admitsNullish(checker.getTypeAtLocation(node.left))) ||
-        (!isPrimitiveTypedBinary(node.right) &&
-          admitsNullish(checker.getTypeAtLocation(node.right)));
+      nullable = mayLeftBeNullish(ctx, node) || mayRightBeNullish(ctx, node);
     } catch (error) {
       hooks.warn(node, `typesugar could not resolve the operand types of an operator (${error}).`);
       nullable = true;
@@ -635,7 +675,7 @@ export function operandsOfTypeclass(
   try {
     const first = isBinary
       ? leftOperandType(ctx, node, activated, hooks)
-      : checker.getTypeAtLocation(node.operand);
+      : operandTypeOf(ctx, node.operand);
     if (!first || isPrimitiveByFlags(first)) return undefined;
     const second = isBinary ? rightOperandType(ctx, node, activated, hooks) : undefined;
     const types = [
@@ -686,7 +726,7 @@ function unaryOperatorStep(
   const candidates = getOperatorCandidates(ctx.program, activated, op, "unary");
   if (candidates.length === 0) return undefined;
   try {
-    const t = ctx.typeChecker.getTypeAtLocation(node.operand);
+    const t = operandTypeOf(ctx, node.operand);
     if ((t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) !== 0) return undefined;
     if (isPrimitiveByFlags(t)) return undefined;
     let found: Pick<OperatorRewriteStep, "method" | "resolved"> | undefined;
@@ -743,9 +783,9 @@ function leftOperandType(
   const checker = ctx.typeChecker;
   let left: ts.Type | undefined;
   try {
-    left =
-      rewrittenOperandType(ctx, node.left, activated, hooks) ??
-      (isPrimitiveTypedBinary(node.left) ? undefined : checker.getTypeAtLocation(node.left));
+    left = isPrimitiveTypedBinary(node.left)
+      ? rewrittenOperandType(ctx, node.left, activated, hooks)
+      : rewrittenTypeOf(ctx, node.left, activated, hooks);
     if (!left || (left.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) !== 0) {
       return undefined;
     }

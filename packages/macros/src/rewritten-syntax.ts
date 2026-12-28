@@ -36,7 +36,11 @@ import {
 import { unfilledImplicitCallee } from "./implicit-params.js";
 import type { InliningCheckerFailure } from "./instance-extraction.js";
 import { askingContext } from "./instance-resolver.js";
-import { operatorRewriteKind } from "./operator-chain-types.js";
+import {
+  operatorRewriteKind,
+  operatorRewriteResult,
+  type OperatorChainHooks,
+} from "./operator-chain-types.js";
 import { isMadeWithSugar } from "./sugared-types.js";
 import { activatedMethodTypeclasses, operatorActivation } from "./syntax-activation.js";
 import { getMethodCandidates } from "./typeclass-index.js";
@@ -171,16 +175,28 @@ export function operatorInstance(
   program: ts.Program,
   node: ts.BinaryExpression | ts.PrefixUnaryExpression
 ): "dictionary" | "instance" | undefined {
+  return operatorRewriteKind(...asRewritten(program, node));
+}
+
+/** The type of `node` once it is rewritten; true for a type that isn't the instance's. Throws when it can't tell. */
+export function operatorResult(
+  program: ts.Program,
+  node: ts.BinaryExpression
+): ts.Type | true | undefined {
+  return operatorRewriteResult(...asRewritten(program, node));
+}
+
+/** What the rewrite of an operator asks with, in the file that `node` is written in. */
+function asRewritten<N extends ts.Node>(program: ts.Program, node: N) {
   const sourceFile = node.getSourceFile();
   const { activated, tracker } = operatorActivation(program, sourceFile);
-  if (activated.size === 0) return undefined;
-  const ctx = askingContext(program, sourceFile);
-  return operatorRewriteKind(ctx, node, activated, {
+  const hooks: OperatorChainHooks = {
     optedOut: (at) =>
       isInOptedOutScope(sourceFile, at, tracker, "operators") ||
       isInOptedOutScope(sourceFile, at, tracker, "extensions"),
     warn: failed,
-  });
+  };
+  return [askingContext(program, sourceFile), node, activated, hooks] as const;
 }
 
 /** For a lookup that would warn and go on: it can't tell, so the body is called. */

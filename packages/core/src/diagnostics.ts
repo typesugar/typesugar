@@ -1858,6 +1858,34 @@ as a value. A macro package says which of its macros can't, with mustExpand.`,
   seeAlso: "https://typesugar.org/errors/TS9236",
 };
 
+export const TS9238: DiagnosticDescriptor = {
+  code: 9238,
+  severity: "warning",
+  category: DiagnosticCategory.MacroSyntax,
+  messageTemplate: "'{operator}' is JavaScript's own here: the type of {operands} isn't known",
+  explanation: `An operator uses a typeclass instance when its left operand's type has one. For what
+a seq: or par: block gives, what a match arm binds, and some of what is made from the
+names that a block binds, typesugar doesn't know the type before the macro is
+expanded. The other operand has a type with an instance, or an unknown type too, so
+an instance may be meant:
+
+  import "@typesugar/std/syntax/eq/ops";
+  const points = seq: { a << load(); } yield: { a };
+  points[0] === home;   // compares references
+
+For numbers, strings and other primitives JavaScript's operator is the right one,
+and stating the type only removes the warning.
+
+State the type of the left operand:
+
+  (points[0] as Point) === home;
+
+or of the constant:
+
+  const points: Point[] = seq: { a << load(); } yield: { a };`,
+  seeAlso: "https://typesugar.org/errors/TS9238",
+};
+
 // ============================================================================
 // Error Catalog: HKT Issues (9300-9399)
 // ============================================================================
@@ -2529,6 +2557,7 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9234, TS9234],
   [9235, TS9235],
   [9236, TS9236],
+  [9238, TS9238],
 
   // HKT Issues (9300-9399)
   [9301, TS9301],

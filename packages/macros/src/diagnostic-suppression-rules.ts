@@ -43,7 +43,7 @@ import {
   valueReportedAt,
 } from "@typesugar/core";
 import { getOperatorCandidates } from "./typeclass-index.js";
-import { getOperatorString } from "./operators.js";
+import { getOperatorString, PRIMITIVE_RESULT_OPERATORS } from "./operators.js";
 import { hiddenInstance } from "./hidden-instances.js";
 import { type FillableCall, decidingArguments } from "./implicit-params.js";
 import { askingContext, type AskingContext } from "./instance-resolver.js";
@@ -69,7 +69,6 @@ import {
 import {
   chainBinary,
   isPrimitiveByFlags,
-  PRIMITIVE_RESULT_OPERATORS,
   isDerivedFor,
   operandsOfTypeclass,
   type TypeclassOperator,
@@ -2904,6 +2903,9 @@ function comprehensionFileOf(
   return { sourceFile, act: comprehensionActivation(program, sourceFile) };
 }
 
+/** Not for code that a macro has taken out of its file, such as the guard of a `match:` arm. */
+const isInFile = (node: ts.Node): boolean => (node.getSourceFile() as unknown) !== undefined;
+
 function withoutParentheses(expr: ts.Expression): ts.Expression {
   while (ts.isParenthesizedExpression(expr)) expr = expr.expression;
   return expr;
@@ -2928,8 +2930,9 @@ export function boundByComprehension(
   id: ts.Identifier,
   program: ts.Program
 ): { step: ts.BinaryExpression; hides: boolean } | undefined {
+  if (!isValueReference(id) || !isInFile(id)) return undefined;
   // Asked first, because reading a name's declaration parses the file it is in.
-  if (!isValueReference(id) || !namesBoundAround(id, program).has(id.text)) return undefined;
+  if (!namesBoundAround(id, program).has(id.text)) return undefined;
   const decl = declarationNamedBy(id, program.getTypeChecker());
   const step = comprehensionStepFor(id, decl, program);
   return step && { step, hides: decl !== undefined };
@@ -3063,7 +3066,7 @@ function isMatchOfBoundNames(call: ts.CallExpression, program: ts.Program): bool
  * accesses, calls and `await`, and through a name to its unannotated
  * declaration.
  */
-function isUntypedUntilExpanded(
+export function isUntypedUntilExpanded(
   expr: ts.Expression,
   program: ts.Program,
   seen: Set<ts.Node> = new Set()
@@ -3084,7 +3087,7 @@ function isUntypedUntilExpanded(
   ) {
     return isUntypedUntilExpanded(expr.expression, program, seen);
   }
-  if (!ts.isIdentifier(expr)) return false;
+  if (!ts.isIdentifier(expr) || !isInFile(expr)) return false;
   const { sourceFile, act } = comprehensionFileOf(expr, program);
   if (isComprehensionValueTag(expr, sourceFile, act)) return true;
   let decl = declarationNamedBy(expr, program.getTypeChecker());

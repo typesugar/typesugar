@@ -53,20 +53,23 @@ const TRANSFORM_CODE_OPTIONS: ts.CompilerOptions = {
   skipDefaultLibCheck: true,
 };
 
-/** `transformCode` on the shared pipeline. `files`: other files by path, `rootFiles` among them. */
+/**
+ * `transformCode` on the shared pipeline. `files`: other files by path, `rootFiles` among them.
+ * `options`: compiler options that aren't as above.
+ */
 export function transformShared(
   code: string,
   opts: {
     fileName?: string;
     files?: Readonly<Record<string, string>>;
     extraRootFiles?: readonly string[];
+    options?: ts.CompilerOptions;
   } = {}
 ): TransformResult {
   const fileName = path.resolve(opts.fileName ?? "__shared_case.ts");
   const files = new Map([...Object.entries(opts.files ?? {}), [fileName, code] as const]);
-  return sharedPipeline(files, fileName, TRANSFORM_CODE_OPTIONS, opts.extraRootFiles).transform(
-    fileName
-  );
+  const options = { ...TRANSFORM_CODE_OPTIONS, ...opts.options };
+  return sharedPipeline(files, fileName, options, opts.extraRootFiles).transform(fileName);
 }
 
 /**
