@@ -11,6 +11,7 @@ import * as ts from "typescript";
 import {
   canonicalSymbol,
   cloneNodeDeep,
+  isJavaScript,
   isSyntheticNode,
   isTypeNodeNameableAt,
   leftmostIdentifier,
@@ -18,7 +19,7 @@ import {
   typeToPortableTypeNode,
   type MacroContext,
 } from "@typesugar/core";
-import { isJavaScript } from "./transformer-utils.js";
+import { BindingTypes, isGenericDeclaration } from "@typesugar/macros";
 
 export type CopiedFunction = ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration;
 
@@ -83,6 +84,11 @@ export function typesOfCopy(
 
   const signature = call && checker.getResolvedSignature(call);
   const isOwnSignature = signature?.declaration === fn;
+  const usesCall = named.size > 0 || guarded.size > 0 || !isOwnSignature;
+  const hiding = usesCall && call && new BindingTypes(ctx.program).hidingNameIn(call.arguments);
+  if (hiding) {
+    return `a comprehension binds '${hiding.text}', and the call's types are those of the outer one`;
+  }
   // The call's types are of one overload; the body was checked with the implementation's.
   if (signature && !isOwnSignature && ts.isFunctionDeclaration(fn)) {
     return "it has overloads, and a copy would have the types of only one";
@@ -245,12 +251,7 @@ function bareDefaultInstantiation(
   // `Array<T>` has none: that is known without its declaration, in a large file of the library.
   const [first] = (!t.aliasSymbol && (t as ts.TypeReference).target?.localTypeParameters) || [];
   if (first && !checker.getDefaultFromTypeParameter(first)) return undefined;
-  const decl = sym?.declarations?.find(
-    (d): d is ts.InterfaceDeclaration | ts.TypeAliasDeclaration | ts.ClassDeclaration =>
-      (ts.isInterfaceDeclaration(d) || ts.isTypeAliasDeclaration(d) || ts.isClassDeclaration(d)) &&
-      (d.typeParameters?.length ?? 0) > 0
-  );
-  const params = decl?.typeParameters;
+  const params = sym?.declarations?.find(isGenericDeclaration)?.typeParameters;
   if (!sym || !params || !params.every((tp) => tp.default)) return undefined;
   const args = t.aliasSymbol
     ? t.aliasTypeArguments

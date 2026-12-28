@@ -79,9 +79,9 @@ import {
   type MacroContext,
   defineLabeledBlockMacro,
   globalRegistry,
+  isJavaScript,
 } from "@typesugar/core";
 import {
-  comprehensionBindSource,
   resolveDoNotationInstance,
   STD_FLATMAP,
   STD_PAR_COMBINE,
@@ -96,9 +96,9 @@ import {
   type MapStep,
   type GuardStep,
   extractReturnExpr,
-  inferTypeConstructor,
   createArrowFn,
   createIIFE,
+  wrapInMapSteps,
   resolveStdDoFallback,
   reportNoInstance,
   buildApplicativeChain,
@@ -107,7 +107,7 @@ import {
   createSequentialBinds,
   createTupleBindingPattern,
   importSelfReceiver,
-  bindTypeOf,
+  kindOfBind,
 } from "./comprehension-utils.js";
 import { extractParSteps, validateIndependence } from "./par-yield.js";
 import { getStdParCombineBuilder } from "../typeclasses/par-combine.js";
@@ -158,7 +158,6 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     mainBlock: ts.LabeledStatement,
     continuation: ts.LabeledStatement | undefined
   ): ts.Expression | undefined {
-    const { typeChecker } = ctx;
     const label = mainBlock.label.text;
 
     // The main block must be a Block
@@ -202,29 +201,16 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
       );
       return undefined;
     }
-    // A bind of a stored comprehension is typed as that comprehension's own bind.
-    const { source: bindSource, problem } = comprehensionBindSource(firstBind.effect, ctx.program);
-    if (problem) {
-      ctx.reportError(firstBind.effect, problem);
-      return undefined;
-    }
-    let typeConstructorName = inferTypeConstructor(bindSource, typeChecker, ctx.sourceFile, ctx);
-
-    if (!typeConstructorName) {
-      ctx.reportError(
-        firstBind.effect,
-        "Could not infer type constructor from expression. " +
-          "Make sure the expression has a known type (Array, Promise, Option, etc.)"
-      );
-      return undefined;
-    }
+    const kind = kindOfBind(ctx, firstBind);
+    if (!kind) return undefined;
+    let typeConstructorName = kind.brand;
+    const bindType = kind.type;
 
     // PEP-052 Wave 3: instance resolution is scope-based — an instance
     // declared in this file or exported by any imported module (the std
     // builtins come in through the `@typesugar/std/syntax/do` marker every
     // do-notation file already imports). No global registry. The static
     // fallback serves the std builtins in hosts that cannot resolve modules.
-    const bindType = bindTypeOf(bindSource, typeChecker);
     const found = resolveDoNotationInstance(
       ctx,
       STD_FLATMAP,
@@ -636,9 +622,7 @@ function buildChain(
         const mapSteps = step.steps.filter((s): s is MapStep => s.kind === "map");
 
         if (bindSteps.length === 0) {
-          for (const mapStep of [...mapSteps].reverse()) {
-            inner = createIIFE(factory, mapStep.name, inner, mapStep.expression);
-          }
+          inner = wrapInMapSteps(factory, step.steps, inner);
           break;
         }
 
@@ -669,10 +653,7 @@ function buildChain(
           now: parScoped,
         });
         if (parScoped?.doMeta?.all && parScoped.doMeta.receiver) {
-          let bodyWithMaps = inner;
-          for (const mapStep of [...mapSteps].reverse()) {
-            bodyWithMaps = createIIFE(factory, mapStep.name, bodyWithMaps, mapStep.expression);
-          }
+          const bodyWithMaps = wrapInMapSteps(factory, step.steps, inner);
           const parMeta = importSelfReceiver(
             ctx,
             parScoped,
@@ -693,10 +674,7 @@ function buildChain(
         //    methods on the values): chain the group's independent binds
         //    straight into the surrounding chain (docs review r3 guides-a #1).
         if (!getStdParCombineBuilder(typeConstructor) && doMeta.style === "static") {
-          let bodyWithMaps = inner;
-          for (const mapStep of [...mapSteps].reverse()) {
-            bodyWithMaps = createIIFE(factory, mapStep.name, bodyWithMaps, mapStep.expression);
-          }
+          const bodyWithMaps = wrapInMapSteps(factory, step.steps, inner);
           inner = createSequentialBinds(factory, doMeta, bindSteps, bodyWithMaps, innerIsEffect);
           innerIsEffect = true;
           break;
@@ -710,16 +688,19 @@ function buildChain(
           ...bindSteps.map((s) => s.name).filter((n) => n !== "_"),
           ...mapSteps.map((s) => s.name),
         ];
-        const tuple = factory.createArrayLiteralExpression(
+        const items = factory.createArrayLiteralExpression(
           names.map((n) => factory.createIdentifier(n))
         );
-        const builder = getStdParCombineBuilder(typeConstructor);
-        let joined: ts.Expression;
-        if (builder) {
-          joined = builder(ctx, step.steps, tuple);
-        } else {
-          joined = buildApplicativeChain(factory, step.steps, tuple);
-        }
+        // `as const`: `[b, c]` alone is an array, whose items all have one type.
+        const tuple = isJavaScript(ctx.sourceFile)
+          ? ts.addSyntheticLeadingComment(
+              factory.createParenthesizedExpression(items),
+              ts.SyntaxKind.MultiLineCommentTrivia,
+              "* @type {const} "
+            )
+          : factory.createAsExpression(items, factory.createTypeReferenceNode("const"));
+        const build = getStdParCombineBuilder(typeConstructor) ?? buildApplicativeChain;
+        const joined = build(ctx, step.steps, tuple);
         const tupleParam = factory.createParameterDeclaration(
           undefined,
           undefined,

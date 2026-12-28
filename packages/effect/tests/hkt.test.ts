@@ -41,21 +41,16 @@ describe("HKT Encoding", () => {
   });
 
   describe("EffectOptionF", () => {
-    it("should encode Effect wrapping Option", () => {
-      type TestEffectOption = Kind<EffectOptionF<never, never>, number>;
-      const effectOption: TestEffectOption = Effect.succeed(Option.some(42));
-      const result = Effect.runSync(effectOption);
-      expect(Option.isSome(result)).toBe(true);
-      expect(Option.getOrElse(result, () => 0)).toBe(42);
+    it("should encode Effect's Option", () => {
+      const option: Kind<EffectOptionF, number> = Option.some(42);
+      expect(Option.getOrElse(option, () => 0)).toBe(42);
     });
   });
 
   describe("EffectEitherF", () => {
-    it("should encode Effect wrapping Either", () => {
-      type TestEffectEither = Kind<EffectEitherF<string, never, never>, number>;
-      const effectEither: TestEffectEither = Effect.succeed(Either.right(42));
-      const result = Effect.runSync(effectEither);
-      expect(Either.isRight(result)).toBe(true);
+    it("should encode Effect's Either", () => {
+      const either: Kind<EffectEitherF<string>, number> = Either.right(42);
+      expect(Either.isRight(either)).toBe(true);
     });
   });
 });

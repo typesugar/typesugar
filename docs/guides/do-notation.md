@@ -414,16 +414,16 @@ loadConfig().then((config) =>
 
 Built-in `FlatMap` instances:
 
-| Type            | Method Used                                                      |
-| --------------- | ---------------------------------------------------------------- |
-| `Array`         | `.flatMap()` / `.map()`                                          |
-| `Promise`       | `.then()`                                                        |
-| `Iterable`      | `flatMapIterable.flatMap(fa, f)` (static; imported for you)      |
-| `AsyncIterable` | `flatMapAsyncIterable.flatMap(fa, f)` (static; imported for you) |
+| Type                       | Method Used                                                      |
+| -------------------------- | ---------------------------------------------------------------- |
+| `Array`, `readonly` or not | `.flatMap()` / `.map()`                                          |
+| `Promise`                  | `.then()`                                                        |
+| `Iterable`                 | `flatMapIterable.flatMap(fa, f)` (static; imported for you)      |
+| `AsyncIterable`            | `flatMapAsyncIterable.flatMap(fa, f)` (static; imported for you) |
 
 From other packages: `Effect` (`Effect.flatMap(fa, f)`) and Effect's `Option`, `Either`, `Stream` and `STM` (static calls on `flatMapEffectOption`, `flatMapEffectEither`, `flatMapEffectStream` and `flatMapEffectSTM`, imported for you), all via `@typesugar/effect/syntax/do`, and the `@typesugar/fp` types `Option`, `Either`, `List` and `IO` (static calls on `flatMapOption`, `flatMapEitherInstance`, `flatMapList` and `flatMapIO`, imported for you).
 
-Plain iterables (`Set`, `Map`, generators) and async iterables have no `.flatMap` method, so the comprehension calls the std instance directly; the result is a lazy iterable.
+Iterables and async iterables have no `.flatMap` method, so the comprehension calls the std instance directly; the result is a lazy iterable. The bind has to be typed `Iterable` or `AsyncIterable`: declare a `Set`, a `Map` or a generator as one (`const tags: Iterable<string> = new Set(…)`).
 
 ### par: (ParCombine typeclass)
 
@@ -431,13 +431,20 @@ Plain iterables (`Set`, `Map`, generators) and async iterables have no `.flatMap
 | -------------------------------- | -------------------------------------------------------------------------------- |
 | `Promise`                        | `Promise.all([...]).then(([a,b,c]) => expr)`                                     |
 | `AsyncIterable`                  | Collect each via async iteration, then `Promise.all`                             |
-| `Array`                          | Cartesian product via `.reduce().map()`                                          |
+| `Array`, `readonly` or not       | Cartesian product: `as.flatMap(a => bs.map(b => expr))`                          |
 | `Iterable`                       | Collect to arrays, then cartesian product                                        |
 | `Effect`                         | `Effect.map(Effect.all([...]), ([a,b,c]) => expr)`                               |
 | fp `Option`/`Either`/`List`/`IO` | Chained through the FlatMap instance: `F.flatMap(fa, a => F.map(fb, b => expr))` |
 | Other                            | `.map().ap()` on the values' own methods                                         |
 
 The `.map().ap()` fallback only works for values that have those methods; a type without `map` is TS9225. A type with no `ParCombine` instance whose FlatMap instance is static style (the fp types, whose erased values have no methods) chains the independent binds through that instance instead. This runs the binds one after another, so it does not accumulate errors: an `Either` `par:` stops at the first `Left`.
+
+In a `.map().ap()` chain, every bind after the first needs a type that typesugar can tell and write in your file. A generic call with a name that an enclosing block binds, and a comprehension, have none before the expansion, so the output is TS7006 under `strict`. State the type of such a bind:
+
+```typescript
+c << (Box.of(x) as Box<number>); // x is bound by the enclosing seq:
+d << (<Box<number>>stored); // a name: TypeScript can't parse `<< (stored as Box<number>)`
+```
 
 ### AsyncIterable with par:
 

@@ -137,6 +137,14 @@ type Inside = ReadonlySet<ts.Symbol>;
 /** The type in a type parameter's place: undefined when it isn't known, null when nothing is there. */
 type Actual = ts.Type | null | undefined;
 
+/** Is told of each type parameter that {@link matchTypeParameters} comes to. */
+export type ReportParameter = (
+  parameter: ts.Type,
+  actual: Actual,
+  taken: boolean,
+  whole: Actual
+) => void;
+
 /**
  * Walk `declared` and `actual` in step (`{ v: A }` and `{ v: number }`), and
  * report each type parameter `declared` has with the type in its place in
@@ -149,7 +157,7 @@ export function matchTypeParameters(
   checker: ts.TypeChecker,
   declared: ts.Type,
   actual: Actual,
-  report: (parameter: ts.Type, actual: Actual, taken: boolean, whole: Actual) => void,
+  report: ReportParameter,
   taken = false,
   depth = 0,
   inside: Inside = new Set(),
@@ -167,13 +175,13 @@ export function matchTypeParameters(
   const within = symbol && isTypeReference(declared) ? new Set([...inside, symbol]) : inside;
   const any = actual && actual.flags & ts.TypeFlags.Any ? actual : undefined;
   let reported = false;
-  const say: typeof report = (...said) => {
+  const say: ReportParameter = (...said) => {
     reported = true;
     report(...said);
   };
   const walk = (d: ts.Type | undefined, a: Actual, inwards = taken, whole = a): void => {
     if (!d) return;
-    const own: typeof report = (parameter, type, into, itsWhole) =>
+    const own: ReportParameter = (parameter, type, into, itsWhole) =>
       say(parameter, type, into, parameter === d ? whole : itsWhole);
     matchTypeParameters(checker, d, any ?? a, own, inwards, depth + 1, within, notFollowed);
   };
@@ -395,6 +403,11 @@ export interface WantedArgument {
   readonly unchecked?: boolean;
   /** The call has an argument for it, with no value of the type in it: `f([])`, `f(none)`. */
   readonly empty?: boolean;
+  /**
+   * A name in the call that a comprehension binds, when `type` rests on the outer
+   * variable that it hides.
+   */
+  readonly hiding?: ts.Identifier;
   /**
    * The type is that of an empty value which an argument has there: `null`, `[]`, `{ xs: [] }`.
    * Not for a `null` that comes from a default (`B = null`), from where the result goes

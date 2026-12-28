@@ -574,7 +574,13 @@ export {
   type Insertions,
   type ValueAccessor,
 } from "./representation-probe.js";
-export { bindingOf, isDeclaredHere, isLocalVariable, type Binding } from "./bindings.js";
+export {
+  bindingOf,
+  isDeclaredHere,
+  isJavaScript,
+  isLocalVariable,
+  type Binding,
+} from "./bindings.js";
 export { keepFor, notedFor, registerKeep, type Keep, type Noted } from "./kept.js";
 
 // Optional chains: their links, and the type each reads from

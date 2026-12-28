@@ -9,6 +9,7 @@
  * comprehension failed with TS9225 "No FlatMap instance for 'Ok'".
  */
 import * as path from "node:path";
+import * as ts from "typescript";
 import { describe, it, expect } from "vitest";
 
 import "@typesugar/macros";
@@ -21,6 +22,7 @@ import "@typesugar/std/syntax/do";
 import type { FlatMap } from "@typesugar/std";
 
 declare class Ok<T, E> {
+  constructor(value: unknown);
   readonly value: T;
   andThen<U, F>(f: (t: T) => Result<U, F>): Result<U, E | F>;
   map<U>(f: (t: T) => U): Result<U, E>;
@@ -393,5 +395,199 @@ ${body}`
       errorFor(`namespace own { export class Task<A> { constructor(readonly own: A) {} } }
 const a = seq: { x << new own.Task(1); } yield: x;`)
     ).not.toContain("@my/lib");
+  });
+});
+
+describe("an instance that is called by name, exported under another name", () => {
+  const INSTANCE = `/**
+ * @impl import("@typesugar/std").FlatMap<Box>
+ * @do-methods style=static receiver=box
+ */`;
+  const BOX = `export class Box<A> { constructor(readonly value: A) {} }`;
+  const USE = `const r = seq: { a << new Box(1); } yield: a + 1;`;
+
+  it.each([
+    [
+      "renamed",
+      `${BOX}\n${INSTANCE}\nconst box: any = {};\nexport { box as boxFlatMap };`,
+      /import \{ boxFlatMap \} from "\.\/box"/,
+      "boxFlatMap.map(",
+    ],
+    [
+      "the default export",
+      `${BOX}\n${INSTANCE}\nconst box: any = {};\nexport default box;`,
+      /import \{ default as (\w+) \} from "\.\/box"/,
+      "$1.map(",
+    ],
+    [
+      "in a namespace",
+      `${BOX}\nexport namespace Boxes {\n${INSTANCE}\nexport const box: any = {};\n}`,
+      /import \{ Boxes \} from "\.\/box"/,
+      "Boxes.box.map(",
+    ],
+  ])("%s", (_, module, imports, call) => {
+    const { errors, code } = expandWith(
+      { "./box": module },
+      `import { Box } from "./box";\n${USE}`
+    );
+    expect(errors).toEqual([]);
+    const [, name = ""] = code.match(imports) ?? [];
+    expect(code).toMatch(imports);
+    expect(code).toContain(call.replace("$1", name));
+  });
+});
+
+describe("a bind that reads a name of an enclosing block", () => {
+  // Which of its two binds gave `box` its value isn't known before it runs.
+  const nested = (bind: string) => `import "@typesugar/std/syntax/do";
+declare const some: (number[] | Promise<number>)[] | undefined;
+declare const box: number[];
+declare function same<A>(a: A): A;
+const r = seq: { box << some ?? [[1]]; b << (seq: { c << ${bind}; } yield: c); } yield: b;`;
+
+  it.each([
+    ["a.ts", "<< (<SomeType>box)"],
+    ["a.tsx", "<< ((box as SomeType))"],
+  ])("%s: the error for the name alone suggests a form that parses", (file, form) => {
+    const { diagnostics } = transformShared(nested("box"), { fileName: file });
+    const [suggested] =
+      diagnostics
+        .map((d) => d.message)
+        .join()
+        .match(/(?<=`)<< .+(?=`)/) ?? [];
+    expect(suggested).toBe(form);
+    const block = `seq: { c ${suggested!.replace("SomeType", "Array<number>")}; }`;
+    const { parseDiagnostics } = ts.createSourceFile(file, block, ts.ScriptTarget.Latest) as any;
+    expect(parseDiagnostics).toEqual([]);
+  });
+
+  it("a warning says when its type is still that of the outer variable", () => {
+    const { diagnostics, code } = transformShared(nested("same(box)"), { fileName: "a.ts" });
+    expect(diagnostics.map((d) => [d.severity, d.message])).toEqual([
+      ["warning", expect.stringContaining("with the outer 'box'")],
+    ]);
+    expect(code).toContain("same(box).map(");
+  });
+
+  it("the error for a type without an instance names the type of the bound value", () => {
+    const { diagnostics } = transformShared(
+      `import "@typesugar/std/syntax/do";
+declare class Req<A> extends Promise<A> { cancel(): void }
+declare const t: { go: Promise<number> }, xs: { go: Req<number> }[];
+const r = seq: { t << xs; u << (seq: { v << t.go; } yield: v); } yield: u;`,
+      { fileName: "a.ts" }
+    );
+    expect(diagnostics[0].message).toContain("No FlatMap instance for 'Req' is in scope");
+  });
+
+  it.each([
+    ["for ReadonlyArray", "", "ReadonlyArray"],
+    ["for an alias of it", "export type Rows<T> = readonly T[];", "Rows"],
+    [
+      "for a type function",
+      'export interface RowsF { readonly __kind__: unknown; readonly _: ReadonlyArray<this["__kind__"]> }',
+      "RowsF",
+    ],
+  ])("an instance %s is used instead of std's for arrays", (_, type, name) => {
+    const { errors, code } = expandWith(
+      {
+        own: `import type { FlatMap } from "@typesugar/std";
+${type}
+/**
+ * @impl FlatMap<${name}>
+ * @do-methods style=static receiver=own
+ */
+export declare const own: any;`,
+      },
+      `import { own } from "./own.js";
+declare const xs: readonly number[], ys: number[];
+const r = seq: { a << xs; } yield: { a }, s = seq: { a << ys; } yield: { a };
+const p = par: { a << xs; b << xs; } yield: { a + b };`
+    );
+    expect(errors).toEqual([]);
+    expect(code).toContain("own.map(xs");
+    expect(code).toContain("ys.map(");
+    expect(code).toContain("own.flatMap(xs");
+  });
+
+  it("an instance of the file's own for Array serves readonly arrays too", () => {
+    const { errors, code } = expandWith(
+      {},
+      `/**
+ * @impl import("@typesugar/std").FlatMap<Array>
+ * @do-methods style=static receiver=own
+ */
+declare const own: any;
+declare const xs: readonly number[], ys: number[];
+const r = seq: { a << xs; } yield: { a }, s = seq: { a << ys; } yield: { a };`
+    );
+    expect(errors).toEqual([]);
+    expect(code).toContain("own.map(xs");
+    expect(code).toContain("own.map(ys");
+  });
+
+  it("an instance for a class that is called Array doesn't serve readonly arrays", () => {
+    const { errors, code } = expandWith(
+      {
+        own: `export declare class Array<T> { readonly value: T }
+/**
+ * @impl import("@typesugar/std").FlatMap<Array>
+ * @do-methods style=static receiver=own
+ */
+export declare const own: any;
+/**
+ * @impl import("@typesugar/std").ParCombine<Array>
+ * @do-methods all=all map=map style=static receiver=ownPar
+ */
+export declare const ownPar: any;`,
+      },
+      `import { own, ownPar } from "./own.js";
+declare const xs: readonly number[];
+const r = seq: { a << xs; } yield: { a }, s = par: { a << xs; } yield: { a };`
+    );
+    expect(errors).toEqual([]);
+    expect(code.match(/= xs\.map\(/g)).toHaveLength(2);
+  });
+
+  it("a class of the file's own that is called Array has its own methods", () => {
+    const { errors, code } = expandWith(
+      {},
+      `declare class Array<T> { map<B>(f: (a: T) => B): Array<B>; flatMap<B>(f: (a: T) => Array<B>): Array<B> }
+declare const xs: Array<number>;
+const r = seq: { a << xs; b << xs; } yield: { a + b };
+export {};`
+    );
+    expect(errors).toEqual([]);
+    expect(code).toContain("xs.flatMap(");
+  });
+
+  it("an array that holds it isn't taken for one of the outer variable", () => {
+    const { diagnostics, code } = transformShared(
+      `import "@typesugar/std/syntax/do";
+declare const t: Promise<number>, s: number[][], xs: number[][];
+const r = seq: { t << xs; s = [t]; u << (seq: { v << s.pop()!; } yield: v); } yield: u;`,
+      { fileName: "a.ts" }
+    );
+    expect(diagnostics.map((d) => d.severity)).toEqual(["warning"]);
+    expect(code).toContain("s.pop()!.map(");
+  });
+
+  // `ok(t)` is an `Ok`, whatever `t` is. What `pick` gives could be made of `t`.
+  it.each([
+    ["ok(t)", []],
+    ["new Ok<number, never>(t)", []],
+    ["pick(t, ok(1))", ["warning"]],
+    ["tagged(t, r)", ["warning"]],
+  ])("%s: the instance is still found by the type", (bind, severities) => {
+    const { diagnostics, code } = transformShared(
+      `${RESULT}declare const t: string;
+declare function pick<A>(a: unknown, b: A): A;
+declare function tagged<A>(a: unknown, b: A): A & { tag?: 1 };
+declare const r: Result<number, string>;
+const a = seq: { t << r; u << (seq: { v << ${bind}; } yield: v); } yield: u;`,
+      { fileName: "a.ts" }
+    );
+    expect(diagnostics.map((d) => d.severity)).toEqual(severities);
+    expect(code).toContain(`${bind}.map(`);
   });
 });

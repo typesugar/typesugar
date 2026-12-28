@@ -71,7 +71,7 @@ export function isDeclaredHere(name: ts.Node): boolean {
 }
 
 /** There a comment can declare a name. */
-const isJavaScript = (file: ts.SourceFile): boolean => /\.[cm]?jsx?$/.test(file.fileName);
+export const isJavaScript = (file: ts.SourceFile): boolean => /\.[cm]?jsx?$/.test(file.fileName);
 
 /**
  * Is `name` a variable or a parameter that only this file has? Then it is no macro: those are

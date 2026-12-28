@@ -90,23 +90,39 @@ export const flatMapPromise: FlatMap<_PromiseTag> = {
     (fa as Promise<A>).then(f as (a: A) => Promise<B>),
 };
 
+// `seq:` calls the next two by name, so TypeScript reads the types of the
+// bound names off their methods: `unknown`, if they were `FlatMap`'s own.
+// A guard's `[]`, and a bind of an array, are iterables but not async ones.
+
+interface IterableFlatMap extends FlatMap<_IterableTag> {
+  map<A, B>(fa: Iterable<A>, f: (a: A) => B): Iterable<B>;
+  flatMap<A, B>(fa: Iterable<A>, f: (a: A) => Iterable<B>): Iterable<B>;
+}
+
+type SyncOrAsync<A> = AsyncIterable<A> | Iterable<A>;
+
+interface AsyncIterableFlatMap extends FlatMap<_AsyncIterableTag> {
+  map<A, B>(fa: SyncOrAsync<A>, f: (a: A) => B): AsyncIterable<B>;
+  flatMap<A, B>(fa: SyncOrAsync<A>, f: (a: A) => SyncOrAsync<B>): AsyncIterable<B>;
+}
+
 /**
  * FlatMap instance for Iterable.
  *
  * Uses generator functions for lazy evaluation.
  * Elements are produced on demand, not eagerly.
  *
- * Plain iterables (Set, Map, generators) have no `.flatMap`/`.map` methods,
- * so do-notation calls this instance statically (it imports it itself).
+ * An iterable has no `.flatMap`/`.map` methods, so do-notation calls this
+ * instance statically (it imports it itself). It is for a bind typed
+ * `Iterable`: a `Set`, a `Map` or a generator has to be declared as one.
  *
- * @impl
+ * @impl FlatMap<_IterableTag>
  * @do-methods bind=flatMap map=map style=static receiver=flatMapIterable
  * @do-instance-module @typesugar/std/syntax/do
  */
-export const flatMapIterable: FlatMap<_IterableTag> = {
-  map: <A, B>(fa: unknown, f: (a: A) => B): unknown => iterableMap(fa as Iterable<A>, f),
-  flatMap: <A, B>(fa: unknown, f: (a: A) => unknown): unknown =>
-    iterableFlatMap(fa as Iterable<A>, f as (a: A) => Iterable<B>),
+export const flatMapIterable: IterableFlatMap = {
+  map: (fa, f) => iterableMap(fa, f),
+  flatMap: (fa, f) => iterableFlatMap(fa, f),
 };
 
 /**
@@ -118,14 +134,13 @@ export const flatMapIterable: FlatMap<_IterableTag> = {
  * AsyncIterables have no `.flatMap`/`.map` methods, so do-notation calls
  * this instance statically (it imports it itself).
  *
- * @impl
+ * @impl FlatMap<_AsyncIterableTag>
  * @do-methods bind=flatMap map=map style=static receiver=flatMapAsyncIterable
  * @do-instance-module @typesugar/std/syntax/do
  */
-export const flatMapAsyncIterable: FlatMap<_AsyncIterableTag> = {
-  map: <A, B>(fa: unknown, f: (a: A) => B): unknown => asyncIterableMap(fa as AsyncIterable<A>, f),
-  flatMap: <A, B>(fa: unknown, f: (a: A) => unknown): unknown =>
-    asyncIterableFlatMap(fa as AsyncIterable<A>, f as (a: A) => AsyncIterable<B>),
+export const flatMapAsyncIterable: AsyncIterableFlatMap = {
+  map: (fa, f) => asyncIterableMap(fa, f),
+  flatMap: (fa, f) => asyncIterableFlatMap(fa, f),
 };
 
 // ============================================================================
@@ -153,7 +168,7 @@ function* iterableFlatMap<A, B>(fa: Iterable<A>, f: (a: A) => Iterable<B>): Iter
 /**
  * Lazy map for AsyncIterable.
  */
-async function* asyncIterableMap<A, B>(fa: AsyncIterable<A>, f: (a: A) => B): AsyncIterable<B> {
+async function* asyncIterableMap<A, B>(fa: SyncOrAsync<A>, f: (a: A) => B): AsyncIterable<B> {
   for await (const a of fa) {
     yield f(a);
   }
@@ -163,8 +178,8 @@ async function* asyncIterableMap<A, B>(fa: AsyncIterable<A>, f: (a: A) => B): As
  * Lazy flatMap for AsyncIterable.
  */
 async function* asyncIterableFlatMap<A, B>(
-  fa: AsyncIterable<A>,
-  f: (a: A) => AsyncIterable<B>
+  fa: SyncOrAsync<A>,
+  f: (a: A) => SyncOrAsync<B>
 ): AsyncIterable<B> {
   for await (const a of fa) {
     yield* f(a);
