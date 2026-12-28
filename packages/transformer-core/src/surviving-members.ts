@@ -35,6 +35,7 @@ import {
   forEachTypeWithin,
   getTypeRewriteDeclarations,
   hasMember,
+  isMappedType,
   valueAccessorOf,
   isProjectSource,
   keepFor,
@@ -618,13 +619,6 @@ function typeDeclarationPlaces(file: ts.SourceFile): Places {
   };
   visit(file, "");
   return { at, placeOf };
-}
-
-function isMappedType(t: ts.Type): boolean {
-  return (
-    (t.flags & ts.TypeFlags.Object) !== 0 &&
-    ((t as ts.ObjectType).objectFlags & ts.ObjectFlags.Mapped) !== 0
-  );
 }
 
 /** `// @ts-nocheck` in the source as written. */

@@ -139,7 +139,7 @@ const mayBeInstance = (symbol: ts.Symbol): boolean =>
 
 /** Each `eqItem` that the text has as `eqItem: Eq<`, the declarations {@link annotationOf} takes without a tag. */
 const namesOfAppliedTypes = oncePerFile(({ text }): ReadonlySet<string> => {
-  const gap = String.raw`(?:\s|/\*(?:[^*]|\*(?!/))*\*/|//.*\n)*`;
+  const gap = String.raw`(?://.*[\r\n\u2028\u2029]|\s|/\*(?:[^*]|\*(?!/))*\*/)*`;
   // The name is looked up from the `:`: a search that starts with a name costs more than a parse.
   const applied = `:(?<=([\\p{ID_Continue}$]+)${gap}:)${gap}[A-Z][a-zA-Z0-9]*${gap}<`;
   return new Set(Array.from(text.matchAll(new RegExp(applied, "gu")), ([, name]) => name));

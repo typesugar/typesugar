@@ -40,6 +40,25 @@ export function isImplicitParameter(
   );
 }
 
+/**
+ * Has `call` to pass `param` itself? An `undefined` in its place would hide that it forgets it.
+ * `symbol` is the parameter in the call's signature, where its type can be the `void` that makes
+ * TypeScript let it be left out.
+ */
+export function isRequiredArgument(
+  checker: ts.TypeChecker,
+  call: ts.Node,
+  param: ts.ParameterDeclaration,
+  symbol: ts.Symbol | undefined
+): boolean {
+  if (isImplicitParameter(param, checker) || checker.isOptionalParameter(param)) return false;
+  const type = symbol
+    ? checker.getTypeOfSymbolAtLocation(symbol, call)
+    : checker.getTypeAtLocation(param);
+  const types = type.isUnion() ? type.types : [type];
+  return !types.some((t) => t.flags & ts.TypeFlags.Void);
+}
+
 /** A type by its name. A declaration has `import("./show").Show<A>` where its file doesn't import `Show`. */
 export type NamedTypeNode =
   | ts.TypeReferenceNode

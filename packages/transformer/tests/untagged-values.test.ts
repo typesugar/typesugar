@@ -119,6 +119,29 @@ describe("one for a container whose elements have no instance is named", () => {
   });
 });
 
+describe("one in a declaration file is named, however it is written", () => {
+  it.each([
+    "eqItem: Eq<Item>",
+    "eqItem // note\n  : Eq<Item>",
+    "eqItem: // note\r\n  Eq<Item>",
+    "eqItem /* a: b */ : /* c */ Eq /* d\n */ <Item>",
+    "other: number, eqItem: Eq<Item>",
+    "$éq: Eq<Item>",
+  ])("%j", (written) => {
+    const files = {
+      "item.d.ts": `import type { Eq } from "@typesugar/std";
+export interface Item { name: string; run: () => void }
+export declare const ${written};\n`,
+      "main.ts": `import { summon } from "typesugar";
+import type { Eq } from "@typesugar/std";
+import type { Item } from "./item";
+${SUMMON}`,
+    };
+    const [message] = saidIn(files, ["main.ts"]);
+    expect(message).toMatch(/note: (eqItem|\$éq) \(.*\) is an Eq<Item>, but has no @impl tag/);
+  });
+});
+
 describe("two or more", () => {
   it("names them all, and leaves the choice", () => {
     expect(said(`${byName}const byLength: Eq<Item> = ${EQ};\n${SUMMON}`)).toMatchInlineSnapshot(`
