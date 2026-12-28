@@ -218,7 +218,7 @@ const cases: Record<string, Case> = {
         /** @derive(Eq) */
         interface B { x: number }`,
     },
-    result: true,
+    error: ["No instance found for `Eq<B>`", "Move the declaration of B above this use"],
   },
   "a barrel that exports only the type": {
     files: {
@@ -227,7 +227,7 @@ const cases: Record<string, Case> = {
       "main.ts": `${EQ}import { mk } from "./index";
         export const result = mk(1).equals(mk(1));`,
     },
-    error: ["'Point'", "point.ts', which this file does not import"],
+    result: true,
   },
   "an interface that is the default export": {
     files: {
@@ -250,7 +250,7 @@ const cases: Record<string, Case> = {
       "main.ts": `${EQ}import { mk } from "./lib";
         export const result = mk(1).equals(mk(1));`,
     },
-    error: ["'Point'", "point.ts', which this file does not import"],
+    result: true,
   },
   "a value read by a static call": {
     files: {

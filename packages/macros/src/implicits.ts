@@ -2,8 +2,9 @@
  * Implicit Parameters — `= implicit()` default parameter pattern
  *
  * Provides automatic typeclass instance resolution at call sites.
- * Functions declare implicit parameters using `= implicit()` as a default value.
- * The transformer detects these at call sites by inspecting the callee's
+ * Functions declare implicit parameters using `= implicit()` as a default value, or
+ * with the type `Implicit<…>` where there are no defaults (an overload, a `.d.ts`).
+ * The transformer detects these at calls and at `new` by inspecting the callee's
  * declaration through TypeScript's type checker, then fills in the missing
  * arguments with resolved instances.
  *
@@ -49,62 +50,80 @@
 
 import * as ts from "typescript";
 import {
+  declaringFileOf,
   defineExpressionMacro,
   globalRegistry,
   hasSourceText,
   isSyntheticNode,
+  TS9001,
 } from "@typesugar/core";
-import { MacroContext } from "@typesugar/core";
-import { TS9001 } from "@typesugar/core";
-import { declaringFileOf } from "@typesugar/core";
-import { getSuggestionsForTypeclass } from "@typesugar/core";
+import type { DiagnosticFix, MacroContext } from "@typesugar/core";
 import { reportAmbiguousField, reportFieldUses } from "./field-warnings.js";
 import {
-  resolveInstance,
-  resolveFromTypeclassHome,
+  findDeciding,
+  findForArguments,
+  findInstance,
+  foundText,
+  isFound,
+  nameOf,
+  type NotFound,
+  othersOf,
+} from "./instance-lookup.js";
+import { reportNoInstance, untaggedText } from "./instance-messages.js";
+import {
   typeclassRefFromTypeName,
   sameTypeclassRef,
   type TypeclassRef,
-  buildInstanceReferenceAt,
   findInstanceForArguments,
-  restArgumentsFit,
-  findNearInstances,
+  type AskingContext,
 } from "./instance-resolver.js";
 import {
-  isTypeReference,
   matchTypeParameters,
   mentions,
   mentionsTypeParameter,
-  namesType,
+  namesOne,
   isEmptyValue,
-  holdsUnknown,
-  sameTypeArgument,
+  holds,
   servesFor,
   typeclassArguments,
   typeParameterUses,
+  typesWanted,
   type WantedArgument,
 } from "./type-arguments.js";
+import { isSameType, isTypeReference } from "./same-type.js";
 import { summonInstanceExpression } from "./typeclass.js";
 import { BindingTypes } from "./binding-types.js";
-import { hasImplicitDefaults, reportUnfilledDefaults } from "./unfilled-implicits.js";
-import type { ScannedInstance } from "./instance-scanner.js";
-import { tryDeriveForFix, tryDeriveViaGeneric } from "./auto-derive.js";
-import { declareInstanceFix, instanceTypeNodeAt, missingInstancesFix } from "./instance-fixes.js";
+import { programHasImplicits, reportUndefinedInstances } from "./unfilled-implicits.js";
+import { canBeDerived, derivationForFix, tryDeriveViaGeneric } from "./auto-derive.js";
+import type { InstanceType } from "./generic-instance.js";
+import { useInstance } from "./instance-use.js";
+import type { AskedIn } from "./instances-elsewhere.js";
+import { isRefusedCall, reportRefusedCall, reportUnknownResult } from "./deciding-messages.js";
+import { declareInstanceFix, instanceTypeNodeAt } from "./instance-fixes.js";
 import {
-  calledName,
-  filledArguments,
-  implicitCallTarget,
+  insideImplicitType,
   isImplicitDefault,
+  isImplicitParameter,
+  isRequiredArgument,
+  type NamedTypeNode,
+  typeclassNodeOf,
+  typeNameOf,
+} from "./implicit-names.js";
+import { mayDeclareImplicits } from "./implicit-files.js";
+import {
+  decidingArguments,
+  type FillableCall,
+  filledArguments,
+  hasImplicitParams,
+  implicitCallTarget,
+  isFillableCall,
+  writtenParts,
   spreadWrittenOut,
   valueParameters,
+  writtenArguments,
 } from "./implicit-params.js";
-import { warnDerivedInPlace, notOwnedTypeHelp, primitiveInstanceHelp } from "./derived-in-place.js";
-import {
-  formatResolutionTrace,
-  generateHelpFromTrace,
-  type ResolutionAttempt,
-  type ResolutionTrace,
-} from "@typesugar/core";
+import { warnDerivedInPlace } from "./derived-in-place.js";
+import { type ResolutionAttempt } from "@typesugar/core";
 
 export { isImplicitDefault, valueParameters };
 
@@ -154,41 +173,6 @@ export function implicitFillInTarget(node: ts.Node): ts.Symbol | undefined {
 }
 
 // ============================================================================
-// Detection Helpers
-// ============================================================================
-
-/**
- * Check if a function-like declaration has any `= implicit()` parameters.
- * Without a checker, whether it may have: any default that is a call counts,
- * since `implicit` can have another name (`export { implicit as auto }`).
- */
-export function hasImplicitParams(
-  decl: ts.SignatureDeclaration,
-  checker?: ts.TypeChecker
-): boolean {
-  return decl.parameters.some(({ initializer }) =>
-    checker
-      ? isImplicitDefault(initializer, checker)
-      : initializer !== undefined && calledName(initializer) !== undefined
-  );
-}
-
-/**
- * Return the argument positions of parameters with `= implicit()` defaults
- * (a `this` parameter takes no position).
- */
-export function getImplicitParamIndices(decl: ts.SignatureDeclaration): number[] {
-  const indices: number[] = [];
-  const params = valueParameters(decl);
-  for (let i = 0; i < params.length; i++) {
-    if (isImplicitDefault(params[i].initializer)) {
-      indices.push(i);
-    }
-  }
-  return indices;
-}
-
-// ============================================================================
 // Scope Building
 // ============================================================================
 
@@ -208,14 +192,14 @@ export function buildImplicitScopeFromDecl(
   const entries: ImplicitScopeEntry[] = [];
 
   for (const param of decl.parameters) {
-    if (!isImplicitDefault(param.initializer, checker)) continue;
-    if (!param.type || !ts.isTypeReferenceNode(param.type)) continue;
-    if (!ts.isIdentifier(param.name)) continue;
+    if (!isImplicitParameter(param, checker)) continue;
+    const node = typeclassNodeOf(param, checker);
+    if (!node || !ts.isIdentifier(param.name)) continue;
 
     // A parameter another macro rebuilt is asked about as it was written.
-    const written = ts.getParseTreeNode(param.type, ts.isTypeReferenceNode);
+    const written = ts.getParseTreeNode(node) as NamedTypeNode | undefined;
     if (checker && written) {
-      const typeclass = typeclassRefFromTypeName(checker, written.typeName);
+      const typeclass = typeclassRefFromTypeName(checker, typeNameOf(written));
       const types = typeclassArguments(checker, checker.getTypeFromTypeNode(written), typeclass);
       const [type, ...rest] = declaredArguments(checker, written, types);
       if (!type) continue;
@@ -230,9 +214,9 @@ export function buildImplicitScopeFromDecl(
       continue;
     }
 
-    const arg = param.type.typeArguments?.[0];
+    const arg = node.typeArguments?.[0];
     if (!arg) continue;
-    const { typeName } = param.type;
+    const typeName = typeNameOf(node);
     entries.push({
       typeclass: { name: ts.isIdentifier(typeName) ? typeName.text : typeName.right.text },
       typeText: hasSourceText(arg) ? arg.getText() : "",
@@ -265,15 +249,17 @@ function typeOfArgument(checker: ts.TypeChecker, node: ts.TypeNode): ts.Type {
  */
 function declaredArguments(
   checker: ts.TypeChecker,
-  node: ts.TypeReferenceNode,
+  node: NamedTypeNode,
   types: readonly ts.Type[]
 ): ts.Type[] {
   const written = node.typeArguments ?? [];
   return Array.from({ length: Math.max(types.length, written.length) }, (_, i) => {
     const type = types[i];
-    return written[i] && (!type || type.flags & ts.TypeFlags.Any)
-      ? typeOfArgument(checker, written[i])
-      : type;
+    if (!written[i] || (type && !(type.flags & ts.TypeFlags.Any))) return type;
+    const named = typeOfArgument(checker, written[i]);
+    // `type Loose<A> = Eq<any>`: the `any` is the alias's own, not for a `Box` without its arguments.
+    const isBare = !type || !!(checker.getTypeFromTypeNode(written[i]).flags & ts.TypeFlags.Any);
+    return isBare ? named : type;
   });
 }
 
@@ -287,7 +273,7 @@ function declaredArguments(
  * Text is compared only when the checker gave no type for the parameter; the
  * two are then written in one function.
  */
-function findInImplicitScope(
+export function findInImplicitScope(
   checker: ts.TypeChecker,
   scope: ImplicitScope,
   { typeclass, wanted, target, passed, given }: ImplicitRequest
@@ -297,7 +283,7 @@ function findInImplicitScope(
     .reverse()
     .filter((entry) => sameTypeclassRef(entry.typeclass, typeclass));
   const same = (own: ts.Type, wanted: ts.Type | undefined) =>
-    wanted !== undefined && sameTypeArgument(checker, own, wanted);
+    wanted !== undefined && isSameType(checker, own, wanted);
   const exact = entries.find(
     (entry) =>
       (entry.type ? same(entry.type, type) : entry.typeText === checker.typeToString(type)) &&
@@ -387,9 +373,6 @@ function isMadeFrom(checker: ts.TypeChecker, own: ts.Type, wanted: WantedArgumen
       (by === "any" && checker.isTypeAssignableTo(own, type))
     );
   }
-  if (by === "nothing" && isEmptyValue(checker, type)) {
-    return checker.isTypeAssignableTo(checker.getNonNullableType(type), own);
-  }
   if (!mentionsTypeParameter(checker, type)) return false;
   const awaited = checker.getAwaitedType(own);
   return (
@@ -403,10 +386,12 @@ function isMadeFrom(checker: ts.TypeChecker, own: ts.Type, wanted: WantedArgumen
 // ============================================================================
 
 /** What an `= implicit()` parameter asks for at a call: an instance of `typeclass`. */
-interface ImplicitRequest {
+export interface ImplicitRequest {
   readonly typeclass: TypeclassRef;
   /** The typeclass's arguments: `number` and `string` in `Conv<number, string>`. */
   readonly wanted: readonly [WantedArgument & { readonly type: ts.Type }, ...WantedArgument[]];
+  /** Those of the declaration: `A` and `B` in `C: Conv<A, B>`. */
+  readonly declared: readonly ts.Type[];
   /** The parameter's type at the call. */
   readonly target?: ts.Type;
   /**
@@ -431,6 +416,8 @@ interface Evidence {
   readonly by: WantedArgument["by"];
   /** An argument has a place for a value of the type, and none has a value there. */
   readonly empty: boolean;
+  /** The types of the empty values that arguments have there: `null`, and `never` for `[]`. */
+  readonly empties: readonly ts.Type[];
   /** The arguments for the parameters that name it, with the types these declare. */
   readonly from: readonly { readonly declared: ts.Type; readonly arg: ts.Expression }[];
   /** False when a spread or generated argument may give it too, which `from` doesn't have. */
@@ -447,9 +434,9 @@ interface Evidence {
  * host can't resolve, the type parameters are bound from the explicit type
  * arguments, and from the parameters' and arguments' types.
  */
-function implicitRequests(
-  ctx: MacroContext,
-  callExpr: ts.CallExpression,
+export function implicitRequests(
+  ctx: AskingContext,
+  callExpr: FillableCall,
   decl: ts.SignatureDeclaration,
   args: readonly ts.Expression[],
   signature: ts.Signature | undefined
@@ -457,9 +444,13 @@ function implicitRequests(
   const checker = ctx.typeChecker;
   const params = valueParameters(decl);
   const typeAt = (symbol: ts.Symbol) => checker.getTypeOfSymbolAtLocation(symbol, callExpr);
-  const own = (decl.typeParameters ?? []).map((p) => checker.getTypeAtLocation(p));
+  const owner = ts.isConstructorDeclaration(decl) ? decl.parent : decl;
+  const own = (owner.typeParameters ?? []).map((p) => checker.getTypeAtLocation(p));
+  // `new Sub<string>(…)` with the constructor of a base class: they are `Sub`'s type arguments.
+  const isInherited =
+    owner !== decl && signature?.getReturnType().symbol !== checker.getTypeAtLocation(owner).symbol;
   const explicit = (parameter: ts.Type): ts.Type | undefined => {
-    const arg = signature && callExpr.typeArguments?.[own.indexOf(parameter)];
+    const arg = signature && !isInherited && callExpr.typeArguments?.[own.indexOf(parameter)];
     return arg && !isSyntheticNode(arg) ? typeOfArgument(checker, arg) : undefined;
   };
   /** The type parameters' types, read from the call's parameters. */
@@ -467,7 +458,7 @@ function implicitRequests(
     const types = new Map<ts.Type, ts.Type>();
     const resolved = signature?.getParameters();
     params.forEach((param, i) => {
-      if (!param.type || isImplicitDefault(param.initializer, checker)) return;
+      if (!param.type || isImplicitParameter(param, checker)) return;
       const actual = resolved
         ? resolved[i] && typeAt(resolved[i])
         : args[i] && checker.getBaseTypeOfLiteralType(checker.getTypeAtLocation(args[i]));
@@ -491,15 +482,16 @@ function implicitRequests(
     if (before) return before;
     const found = new Set<WantedArgument["by"]>();
     const from: Evidence["from"][number][] = [];
+    const empties: ts.Type[] = [];
     let complete = true;
     let place = false;
     params.forEach((param, i) => {
-      if (!param.type || isImplicitDefault(param.initializer, checker)) return;
+      if (!param.type || isImplicitParameter(param, checker)) return;
       const spread = args.slice(0, i + 1).some(ts.isSpreadElement);
       const passed = param.dotDotDotToken ? args.slice(i) : args.slice(i, i + 1);
       const written = ts.getParseTreeNode(param.type);
       if (!spread && passed.length === 0) return;
-      if (!written || !namesType(checker, written, parameter)) return;
+      if (!written || !namesOne(checker, written, [parameter.symbol])) return;
       const whole = checker.getTypeFromTypeNode(param.type);
       const declared = (param.dotDotDotToken && whole.getNumberIndexType()) || whole;
       if (spread || passed.some(isSyntheticNode)) {
@@ -509,12 +501,15 @@ function implicitRequests(
       for (const arg of passed) {
         const actual = checker.getTypeAtLocation(arg);
         const says = new Set<WantedArgument["by"]>();
-        matchTypeParameters(checker, declared, actual, (p, t, taken) => {
+        const isOpen = takesTypesFromCall(arg);
+        matchTypeParameters(checker, declared, actual, (p, t, taken, whole) => {
           if (p !== parameter) return;
           // `null` for `a: A` itself is a value, which the instance gets.
           const isNull = t && t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined);
-          says.add(declared === p && isNull ? "call" : saysOfType(checker, t, taken));
+          if (taken && isOpen) says.add("nothing");
+          else says.add(declared === p && isNull ? "call" : saysOfType(checker, t, taken));
           place ||= !taken;
+          if (whole && !taken && isEmptyValue(checker, whole)) empties.push(whole);
         });
         if (says.size === 0) says.add(actual.flags & ts.TypeFlags.Any ? "any" : "call");
         from.push({ declared, arg });
@@ -522,19 +517,35 @@ function implicitRequests(
       }
     });
     const by = found.has("call") ? "call" : found.has("any") ? "any" : "nothing";
-    const evidence: Evidence = { by, empty: by === "nothing" && place, from, complete };
+    const evidence: Evidence = { by, empty: by === "nothing" && place, empties, from, complete };
     known.set(parameter, evidence);
     return evidence;
   };
+  /**
+   * Is the empty type that `actual` has in it, in the place of a type parameter
+   * of `declared`, the type of what an argument has there
+   * ({@link WantedArgument.fromEmpty})? `opt(a)` for `B = null` has no such argument.
+   */
+  const isFromEmpty = (declared: ts.Type, actual: ts.Type): boolean => {
+    const says = new Set<boolean>();
+    matchTypeParameters(checker, declared, actual, (parameter, type) => {
+      if (!type || !own.includes(parameter) || !isEmptyValue(checker, type)) return;
+      const { empties, complete } = evidence(parameter);
+      const isOne = (t: ts.Type) => empties.some((e) => checker.isTypeAssignableTo(t, e));
+      says.add(!complete || (type.isUnion() ? type.types.every(isOne) : isOne(type)));
+    });
+    return says.has(true) && !says.has(false);
+  };
   /** {@link evidence} for a type built from type parameters: `A[]`. */
   const evidenceFor = (type: ts.Type): Pick<WantedArgument, "by" | "empty"> => {
-    if (callExpr.typeArguments) return { by: "call" };
+    if (callExpr.typeArguments) return { by: "written" };
     const found: Evidence[] = [];
     matchTypeParameters(checker, type, undefined, (p) => {
       if (own.includes(p)) found.push(evidence(p));
     });
+    if (found.length === 0) return { by: "written" };
     if (found.some(({ by }) => by === "any")) return { by: "any" };
-    return found.length > 0 && found.every(({ by }) => by === "nothing")
+    return found.every(({ by }) => by === "nothing")
       ? { by: "nothing", empty: found.every(({ empty }) => empty) }
       : { by: "call" };
   };
@@ -548,7 +559,7 @@ function implicitRequests(
     if (!own.includes(parameter)) return false;
     const { by, from, complete } = evidence(parameter);
     if (by !== "call" || !complete) return false;
-    const holds = ({ declared, arg }: Evidence["from"][number]): boolean => {
+    const hasUnknown = ({ declared, arg }: Evidence["from"][number]): boolean => {
       if (isEmptyNew(arg)) return false;
       const type = checker.getTypeAtLocation(arg);
       const there = new Set<ts.Type | null | undefined>();
@@ -556,32 +567,67 @@ function implicitRequests(
         if (p === parameter && !taken) there.add(t);
       });
       if ([...there].some((t) => t && t.flags & Unknown)) return true;
-      return (there.size === 0 || there.has(undefined)) && holdsUnknown(checker, type);
+      return (there.size === 0 || there.has(undefined)) && holds(checker, type, Unknown);
     };
-    return !!(actual.flags & Never) || !from.some(holds);
+    return !!(actual.flags & Never) || !from.some(hasUnknown);
+  };
+  /**
+   * The type that the arguments themselves have for `parameter`, where `actual` is another one because
+   * of an instance in the call (deciding-instances.ts): one of the same shape (an instance for `Feet`
+   * makes TypeScript call a `Metres` that), or a wider one (an instance for every `Shape` makes one of a
+   * `Round`). That matters for the first type, which finds the instance. It is for whoever asks
+   * while the instance is in the call: the transformer, and the last check of the calls.
+   */
+  const ownType = (parameter: ts.Type, actual: ts.Type, isFirst: boolean): ts.Type | undefined => {
+    if (decidingArguments(callExpr).length === 0 || !own.includes(parameter)) return undefined;
+    if (callExpr.typeArguments) return undefined;
+    const types = typesFor(parameter);
+    if (types.includes(actual)) return undefined;
+    return (
+      sameShape(checker, types, actual) ?? (isFirst ? narrower(checker, types, actual) : undefined)
+    );
+  };
+  /** What the arguments have in the places of `parameter`. */
+  const typesFor = (parameter: ts.Type): ts.Type[] => {
+    const types: ts.Type[] = [];
+    for (const { declared, arg } of evidence(parameter).from) {
+      matchTypeParameters(checker, declared, checker.getTypeAtLocation(arg), (p, type, taken) => {
+        if (p === parameter && type && !taken) types.push(type);
+      });
+    }
+    return types;
   };
   const bindings = once(() => new BindingTypes(checker));
   return (index) => {
-    const node = params[index].type;
-    if (!node || !ts.isTypeReferenceNode(node)) return undefined;
+    const node = typeclassNodeOf(params[index], checker);
+    if (!node) return undefined;
     // The typeclass by identity, not by its local spelling: a renamed import
     // (`Eq as Equal`) or a re-exported alias (`typesugar`'s `Eq`, which is
     // `@typesugar/std`'s) is the same typeclass (CLAUDE.md "by identity").
-    const typeclass = typeclassRefFromTypeName(checker, node.typeName);
+    const typeclass = typeclassRefFromTypeName(checker, typeNameOf(node));
     const inSignature = signature?.getParameters()[index];
-    const target = inSignature && typeAt(inSignature);
+    const target = inSignature && insideImplicitType(checker, typeAt(inSignature));
     const atCall = target ? typeclassArguments(checker, target, typeclass) : [];
     const annotated = typeclassArguments(checker, checker.getTypeFromTypeNode(node), typeclass);
     const declared = declaredArguments(checker, node, annotated);
     const [first, ...rest] = declared.map((parameter, n): WantedArgument => {
       const actual = atCall[n];
-      const said: Pick<WantedArgument, "by" | "empty"> =
+      const said: Omit<WantedArgument, "type"> =
         actual && isUninferred(actual, parameter)
-          ? { by: "nothing", empty: true }
+          ? { by: "nothing", empty: true, fromEmpty: true }
           : evidenceFor(parameter);
-      if (actual && !(actual.flags & ts.TypeFlags.Any)) return { type: actual, ...said };
+      const wants = (type: ts.Type): WantedArgument => {
+        const { Any, Unknown, Never } = ts.TypeFlags;
+        const fromEmpty = said.fromEmpty || (said.by !== "written" && isFromEmpty(parameter, type));
+        // With no value there, `B = null` or where the result goes can still give the type.
+        const empty = said.empty && (fromEmpty || mentions(checker, type, Any | Unknown | Never));
+        return { type, ...said, empty, fromEmpty };
+      };
+      if (actual && !(actual.flags & ts.TypeFlags.Any)) {
+        return wants(ownType(parameter, actual, n === 0) ?? actual);
+      }
       const given = explicit(parameter) ?? bound().get(parameter);
-      if (given) return { type: given, ...said };
+      if (given) return wants(given);
       // The `any` that the checker has for `Box` in `Mapper<Box>` says nothing.
       const depends = annotated[n] && mentionsTypeParameter(checker, annotated[n]);
       if (actual && depends && said.by !== "nothing") return { type: actual, ...said };
@@ -620,13 +666,52 @@ function implicitRequests(
       });
       return says.has(false) ? false : says.has(undefined) || says.size === 0 ? undefined : true;
     };
-    return type && { typeclass, wanted: [{ ...first, type }, ...rest], target, passed, given };
+    if (!type) return undefined;
+    const wanted: ImplicitRequest["wanted"] = [{ ...first, type }, ...rest];
+    return { typeclass, wanted, declared, target, passed, given };
   };
+}
+
+/** The one of `types` that is as good as `actual`: each can be passed for the other. */
+function sameShape(
+  checker: ts.TypeChecker,
+  types: readonly ts.Type[],
+  actual: ts.Type
+): ts.Type | undefined {
+  return types.find(
+    (type) => checker.isTypeAssignableTo(type, actual) && checker.isTypeAssignableTo(actual, type)
+  );
+}
+
+/** What `types`, those of a call's arguments, are together, if `actual` is more than that. */
+function narrower(
+  checker: ts.TypeChecker,
+  types: readonly ts.Type[],
+  actual: ts.Type
+): ts.Type | undefined {
+  const { Any, Unknown, Never } = ts.TypeFlags;
+  // An empty `[]` gets its type from the rest of the call.
+  if (types.some((type) => mentions(checker, type, Any | Unknown | Never))) return undefined;
+  const goes = (from: ts.Type, to: ts.Type): boolean => checker.isTypeAssignableTo(from, to);
+  const bases = types.map((type) => checker.getBaseTypeOfLiteralType(type));
+  const widest = bases.find((type) => bases.every((other) => goes(other, type)));
+  return widest && goes(widest, actual) && !goes(actual, widest) ? widest : undefined;
 }
 
 /** Is `arg` a new collection (`new Set()`), whose `unknown` is for want of a value? */
 function isEmptyNew(arg: ts.Expression): boolean {
   return ts.isNewExpression(arg) && !arg.typeArguments && !arg.arguments?.length;
+}
+
+/**
+ * Does `arg` have a parameter that gets its type from the call it is in, as `(e) => e.hours` and
+ * `{ by(e) {…} }` do? In an argument of another call, it gets it from that.
+ */
+function takesTypesFromCall(arg: ts.Node): boolean {
+  if (ts.isFunctionExpression(arg) || ts.isArrowFunction(arg) || ts.isMethodDeclaration(arg)) {
+    return arg.parameters.some((p) => !p.type);
+  }
+  return !!writtenParts(arg)?.some(takesTypesFromCall);
 }
 
 /** What an argument that has `type` in a type parameter's place says of it. */
@@ -653,8 +738,8 @@ function saysOfType(
 
 /** {@link implicitCallTarget}, or undefined with a warning when the checker fails. */
 export function functionCallTarget(
-  ctx: MacroContext,
-  callExpr: ts.CallExpression
+  ctx: AskingContext,
+  callExpr: FillableCall
 ): ts.SignatureDeclaration | undefined {
   try {
     return implicitCallTarget(ctx, callExpr);
@@ -673,8 +758,8 @@ export function functionCallTarget(
  * call (by symbol); `"shadowed"` when the name means another binding there;
  * undefined when the checker cannot say (a synthetic call or parameter).
  */
-function implicitParamSymbol(
-  ctx: MacroContext,
+export function implicitParamSymbol(
+  ctx: AskingContext,
   entry: ImplicitScopeEntry,
   at: ts.Node
 ): ts.Symbol | "shadowed" | undefined {
@@ -699,14 +784,15 @@ function instanceNameInScope(
   ctx: MacroContext,
   typeclass: TypeclassRef,
   wanted: readonly WantedArgument[],
-  at: ts.CallExpression
+  at: FillableCall
 ): string | undefined {
   const [{ type }] = wanted;
-  const own = type && wanted.length === 1 ? resolveInstance(ctx, typeclass, type) : undefined;
-  if (own?.kind === "resolved") return own.localName ?? own.exportName;
-  const [candidate] = own?.candidates ?? [];
-  if (candidate) return candidate.localName ?? candidate.exportName;
-  return findInstanceForArguments(ctx, typeclass, wanted, at).found?.name;
+  const own =
+    type && wanted.length === 1 ? findInstance(ctx, { typeclass, type }, { at }) : undefined;
+  if (own && isFound(own)) return foundText(own);
+  if (own?.why === "ambiguous") return nameOf(own.candidates[0]);
+  const found = findInstanceForArguments(ctx, typeclass, wanted);
+  return found.kind === "whole" ? found.resolved.exportName : undefined;
 }
 
 /** A parameter's name for a message (a pattern as written). */
@@ -726,357 +812,401 @@ function declaredTypeSymbol(checker: ts.TypeChecker, type: ts.Type): ts.Symbol |
   return type.symbol && type.symbol.flags & named ? type.symbol : undefined;
 }
 
+/** `new HashSet<…>()`, for a call that has to say its type arguments. */
+function withTypeArguments(call: FillableCall, param: ts.ParameterDeclaration): string {
+  const { parent: decl } = param;
+  const owner = ts.isConstructorDeclaration(decl) ? decl.parent : decl;
+  const types = (owner.typeParameters ?? []).map(() => "…").join(", ");
+  const args = call.arguments?.length ? "…" : "";
+  return `${ts.isNewExpression(call) ? "new " : ""}${call.expression.getText()}<${types}>(${args})`;
+}
+
 /**
- * Transform a call expression by filling in missing `= implicit()` arguments.
+ * The instance for `param` at this call. Undefined when there is none, or an argument doesn't go
+ * with it, which is reported.
  *
  * Resolution order for each implicit parameter:
  *   1. Enclosing scope (propagation from caller's own implicit params)
  *   2. Scope-based instance resolution (local, imported, or imported-module `@impl`)
  *   3. Generic auto-derivation
+ */
+function instanceFor(
+  ctx: MacroContext,
+  callExpr: FillableCall,
+  param: ts.ParameterDeclaration,
+  requestOf: () => ImplicitRequest | undefined,
+  enclosingScope: ImplicitScope | undefined,
+  askedIn: AskedIn | undefined
+): ts.Expression | undefined {
+  let request: ImplicitRequest | undefined;
+  try {
+    request = requestOf();
+  } catch (e) {
+    ctx.reportError(
+      callExpr,
+      `implicit(): the type checker failed on what '${parameterName(param)}' needs here ` +
+        `(${e instanceof Error ? e.message : String(e)}). Pass the instance explicitly.`
+    );
+    return undefined;
+  }
+  if (!request) {
+    ctx.reportError(
+      callExpr,
+      `implicit(): the parameter '${parameterName(param)}' can't be filled: its type must be ` +
+        `a typeclass applied to a type, such as Show<A>. Pass the argument explicitly.`
+    );
+    return undefined;
+  }
+  const { typeclass, wanted, target } = request;
+  const [{ type: concreteTsType }, ...rest] = wanted;
+  const typeclassName = typeclass.name;
+  const concreteType = ctx.typeChecker.typeToString(concreteTsType);
+  // All the arguments, for a message: `string, string[]` in `Conv<string, string[]>`.
+  const askedType = [
+    concreteType,
+    ...rest.map((t) => (t.type ? ctx.typeChecker.typeToString(t.type) : "unknown")),
+  ].join(", ");
+  const asked = `${typeclassName}<${askedType}>`;
+
+  // 1. Check enclosing scope (propagation): the enclosing function's own
+  //    implicit parameter for this typeclass and type, named where the
+  //    call is. A local that shadows the parameter's name there would
+  //    capture the bare name, so then it is resolved as if not in scope.
+  const { entries, assumed } = enclosingScope
+    ? findInImplicitScope(ctx.typeChecker, enclosingScope, request)
+    : { entries: [], assumed: false };
+  const [provided] = entries;
+  // An `any` inside a value (`{ v: x }`) is taken for the enclosing
+  // function's type, which nothing checks.
+  const other =
+    entries[1]?.name ??
+    (provided && assumed ? instanceNameInScope(ctx, typeclass, wanted, callExpr) : undefined);
+  if (other) {
+    ctx.reportError(
+      callExpr,
+      `implicit(): '${provided.name}' and '${other}' could both be the ${typeclassName} ` +
+        `that '${parameterName(param)}' needs, because the type here is '${askedType}'. ` +
+        `Pass the instance explicitly.`
+    );
+    return undefined;
+  }
+  if (provided && assumed) {
+    ctx.reportWarning(
+      callExpr,
+      `implicit(): TypeScript has no type for a value here ('${askedType}'), so ` +
+        `'${provided.name}' (${typeclassName}<${provided.typeText}>) is passed for ` +
+        `'${parameterName(param)}' without knowing that it is the right one. Give the value a ` +
+        `type, or pass the instance explicitly.`
+    );
+  }
+  if (provided) {
+    const paramSymbol = implicitParamSymbol(ctx, provided, callExpr);
+    if (paramSymbol === "shadowed") {
+      ctx.reportWarning(
+        callExpr,
+        `implicit(): the enclosing implicit parameter '${provided.name}' ` +
+          `(${asked}) is shadowed here, so it is not passed on; ` +
+          `the instance is resolved from scope instead. Rename the shadowing binding to pass it.`
+      );
+    } else {
+      const ref = ctx.factory.createIdentifier(provided.name);
+      if (paramSymbol) fillInTargets.set(ref, paramSymbol);
+      return ref;
+    }
+  }
+
+  // 2. Resolve the instance from scope (PEP-052): an imported/local `@impl`
+  //    value for this typeclass + concrete type. Recursive and
+  //    registry-free — the file brings the instance into scope by importing it.
+  //    Registry shape (CLAUDE.md): findForArguments reads the live same-pass
+  //    `getSynthesized` table alongside the pass-start scan.
+  const forParameter = `implicit parameter: ${parameterName(param)}`;
+  const nearAdvice = "Pass it explicitly if it is meant";
+  const derive = derivationForFix(ctx);
+  const isOpen = wanted[0].by === "nothing" && !!(concreteTsType.flags & ts.TypeFlags.Unknown);
+  let sought: InstanceType = { typeclass, type: concreteTsType };
+  let unread: NotFound["unread"] = [];
+  try {
+    const types = typesWanted(ctx.typeChecker, wanted[0]);
+    // Has TypeScript compared the other types with the instance, which is in the call, and refused it?
+    const isInCall = decidingArguments(callExpr).length > 0;
+    const isRefused = isInCall && isRefusedCall(ctx.typeChecker, callExpr);
+    const find = isInCall && !isRefused ? findDeciding : findForArguments;
+    const again = () => find(ctx, typeclass, wanted, types, callExpr, { target });
+    const result = again();
+    const found = result.kind === "found" ? result.found : undefined;
+    if (isRefused && reportRefusedCall(ctx, callExpr, param, request, types, !!found)) {
+      return undefined;
+    }
+    if (found && rest.length > 0) {
+      reportUnknownResult(ctx, { call: callExpr, param, request, found });
+    }
+    const used = useInstance(ctx, callExpr, {
+      typeclass,
+      wanted,
+      again,
+      result,
+      // One for a type that nothing says is an error of its own, below.
+      keepsMissing: isOpen || canBeDerived(typeclass),
+      derive,
+      askedIn,
+      notes: [forParameter],
+      nearAdvice,
+      // remove-in 0.7.0: this, with TS9054
+      before: { target, isWidened: true },
+    });
+    if (!used) return undefined;
+    if ("expression" in used) {
+      return used.expression;
+    }
+    unread = used.unread;
+    ({ sought } = used.failure);
+  } catch (e) {
+    ctx.reportWarning(
+      callExpr,
+      `implicit(): looking up ${typeclassName}<${concreteType}> failed ` +
+        `(${e instanceof Error ? e.message : String(e)}); trying to derive it.`
+    );
+  }
+  if (isOpen) {
+    ctx
+      .diagnostic(TS9001)
+      .at(callExpr)
+      .withArgs({ typeclass: typeclassName, type: askedType })
+      .note(forParameter)
+      .note(`Nothing here says what \`${request.declared[0].symbol.name}\` is`)
+      .help(`Write it: ${withTypeArguments(callExpr, param)}`)
+      .emit();
+    return undefined;
+  }
+
+  // 3. Try auto-derivation via Generic (Scala 3-style)
+  // Deprecated (TS9009): implicit() will find instances only.
+  const derivationResult = tryDeriveViaGeneric(
+    ctx,
+    typeclass,
+    concreteType,
+    undefined,
+    undefined,
+    declaredTypeSymbol(ctx.typeChecker, concreteTsType),
+    callExpr
+  );
+  if (reportAmbiguousField(ctx, callExpr, derivationResult)) return undefined;
+  if (derivationResult.expression) {
+    reportFieldUses(ctx, callExpr, typeclass, concreteTsType, derivationResult);
+    const derived = derivationResult.expression;
+    const fix = (): DiagnosticFix | undefined => {
+      const instance = instanceTypeNodeAt(ctx, callExpr, typeclass, concreteTsType);
+      return (
+        instance &&
+        declareInstanceFix(
+          ctx,
+          callExpr,
+          instance,
+          typeclass,
+          concreteTsType,
+          concreteType,
+          derived
+        )
+      );
+    };
+    warnDerivedInPlace(ctx, callExpr, {
+      typeclass: typeclassName,
+      type: concreteType,
+      isInitializer: false,
+      fix,
+      untagged: () => untaggedText(ctx, sought),
+    });
+    return derived;
+  }
+
+  // 4. No instance found — compile error with resolution trace
+  const attempts: ResolutionAttempt[] = [
+    {
+      step: "enclosing-scope",
+      target: asked,
+      result: "not-found",
+      reason: "not available in current implicit scope",
+    },
+    {
+      step: "explicit-instance",
+      target: asked,
+      result: "not-found",
+      reason: "no @impl value for this type in scope",
+    },
+    {
+      step: "auto-derive via Generic",
+      target: `${typeclassName}<${concreteType}>`,
+      result: "rejected",
+      reason: "see child attempts",
+      children: derivationResult.trace,
+    },
+  ];
+  reportNoInstance(ctx, callExpr, {
+    typeclass,
+    type: concreteTsType,
+    typeName: concreteType,
+    allTypes: askedType,
+    sought,
+    askedIn,
+    derivation: derivationResult,
+    attempts,
+    derive,
+    forParameter,
+    unread,
+    nearAdvice,
+  });
+  return undefined;
+}
+
+/** `args[1] === undefined ? showNumber : args[1]`: a default doesn't stand in for `null`. */
+function unlessUndefined(
+  factory: ts.NodeFactory,
+  given: ts.Expression,
+  instance: ts.Expression
+): ts.Expression {
+  return factory.createConditionalExpression(
+    factory.createStrictEquality(given, factory.createVoidZero()),
+    undefined,
+    instance,
+    undefined,
+    given
+  );
+}
+
+/** The function that a call calls, and what it passes for its parameters. */
+interface Called {
+  readonly decl: ts.SignatureDeclaration;
+  readonly args: readonly ts.Expression[];
+  /** Undefined through `f.call(thisArg, ...args)`: the call's signature is then `call`'s. */
+  readonly signature?: ts.Signature;
+}
+
+/** Undefined if `callExpr` calls none that has a parameter for calls to fill in. */
+function calledFunction(ctx: AskingContext, callExpr: FillableCall): Called | undefined {
+  const { program, typeChecker: checker } = ctx;
+  const args = writtenArguments(callExpr);
+  try {
+    if (!programHasImplicits(ctx)) return undefined;
+    const signature = checker.getResolvedSignature(callExpr);
+    if (!signature) return undefined;
+    const target = functionCallTarget(ctx, callExpr);
+    if (target) {
+      return hasImplicitParams(target, checker) ? { decl: target, args: args.slice(1) } : undefined;
+    }
+    const file = declaringFileOf(signature);
+    if (file && !mayDeclareImplicits(program, file)) return undefined;
+    const decl = signature.getDeclaration() as ts.SignatureDeclaration | undefined;
+    return decl?.parameters && hasImplicitParams(decl, checker)
+      ? { decl, args, signature }
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** What parameter `index` of the function that `callExpr` calls asks for there. */
+function askedAt(
+  ctx: AskingContext,
+  callExpr: FillableCall,
+  index: number
+): InstanceType | undefined {
+  const called = calledFunction(ctx, callExpr);
+  const { decl, args, signature } = called ?? {};
+  const request = decl && implicitRequests(ctx, callExpr, decl, args!, signature)(index);
+  if (!request) return undefined;
+  const { typeclass, wanted, target } = request;
+  const [{ type, by }] = wanted;
+  return {
+    typeclass,
+    type: by === "written" ? type : ctx.typeChecker.getBaseTypeOfLiteralType(type),
+    others: othersOf(ctx, typeclass, wanted, target),
+  };
+}
+
+/**
+ * Transform a call expression by filling in missing `= implicit()` arguments.
  *
  * Returns the rewritten call expression, or `undefined` if no transformation
  * is needed (callee has no implicit params, or all args already provided).
  */
 export function transformImplicitsCall(
   ctx: MacroContext,
-  callExpr: ts.CallExpression,
+  callExpr: FillableCall,
   enclosingScope?: ImplicitScope
 ): ts.Expression | undefined {
-  let decl: ts.SignatureDeclaration | undefined;
-  let resolvedSig: ts.Signature | undefined;
-  let target: ReturnType<typeof functionCallTarget>;
-  try {
-    if (!hasImplicitDefaults(ctx)) return undefined;
-    resolvedSig = ctx.typeChecker.getResolvedSignature(callExpr);
-    if (!resolvedSig) return undefined;
-    target = functionCallTarget(ctx, callExpr);
-    // A declaration file has no defaults.
-    if (!target && declaringFileOf(resolvedSig)?.isDeclarationFile) return undefined;
-    decl = resolvedSig.getDeclaration() as ts.SignatureDeclaration | undefined;
-  } catch {
+  const called = calledFunction(ctx, callExpr);
+  if (!called) return undefined;
+  const { decl, signature, args } = called;
+  reportUndefinedInstances(ctx, callExpr, decl, args);
+
+  const factory = ctx.factory;
+  // Not those that were written for TypeScript to know the types by (deciding-instances.ts).
+  const own = writtenArguments(callExpr);
+  let newArgs: ts.Expression[] = [...own];
+  // `f.call()`: `f`'s `this` comes before the instance.
+  if (!signature && own.length === 0) newArgs.push(factory.createIdentifier("undefined"));
+  const params = valueParameters(decl);
+  const { expression, typeArguments } = callExpr;
+  const callWith = (all: readonly ts.Expression[]): ts.Expression =>
+    ts.isNewExpression(callExpr)
+      ? factory.updateNewExpression(callExpr, expression, typeArguments, all)
+      : factory.updateCallExpression(callExpr, expression, typeArguments, all);
+
+  const filled = filledArguments(ctx.typeChecker, args);
+  const providedArgs = filled.count;
+
+  const isFilledIn = params.map((p) => isImplicitParameter(p, ctx.typeChecker));
+  const lastFilledIn = isFilledIn.lastIndexOf(true);
+  if (lastFilledIn < providedArgs) return undefined;
+  // `args[0], args[1]` for `f(...args)`. Those from `providedArgs` on may be undefined.
+  const written = filled.exact ? undefined : spreadWrittenOut(ctx, args);
+  if (written) {
+    newArgs = written.slice(0, providedArgs);
+  } else if (!filled.exact && params.length - providedArgs > 1) {
+    // With one parameter left, `f(...args, S)` is right: a longer `args` passes it itself, and
+    // the instance after it is ignored.
+    const missing = params[isFilledIn.indexOf(true, providedArgs)];
+    ctx.reportError(
+      callExpr,
+      `implicit(): how many parameters the spread argument fills isn't known here, so the ` +
+        `implicit parameter '${parameterName(missing)}' can't be filled. Pass the arguments one ` +
+        `by one, or pass the instance explicitly.`
+    );
     return undefined;
   }
 
-  if (!decl || !decl.parameters) return undefined;
-
-  const factory = ctx.factory;
-  let newArgs: ts.Expression[] = [...callExpr.arguments];
-  // The arguments that line up with `params`: all of them, except through
-  // `f.call(thisArg, ...args)`, where `thisArg` is `f`'s `this`.
-  let args: readonly ts.Expression[] = callExpr.arguments;
-  if (!hasImplicitParams(decl, ctx.typeChecker)) {
-    const through = target ? callExpr.arguments.slice(1) : args;
-    reportUnfilledDefaults(ctx, callExpr, target ?? decl, through);
-    if (!target || !hasImplicitParams(target, ctx.typeChecker)) return undefined;
-    decl = target;
-    // The resolved signature is `Function.prototype.call`'s: it says nothing
-    // about `f`'s parameters, so type arguments are inferred from the
-    // arguments themselves ({@link implicitRequests}).
-    resolvedSig = undefined;
-    args = through;
-    if (callExpr.arguments.length === 0) newArgs.push(factory.createIdentifier("undefined"));
-  } else {
-    reportUnfilledDefaults(ctx, callExpr, decl, args);
-  }
-  const params = valueParameters(decl);
-
-  const filled = filledArguments(ctx.typeChecker, args);
-  let providedArgs = filled.count;
-
-  // Quick check: any unprovided params with = implicit()?
-  const missing = params
-    .slice(providedArgs)
-    .find((p) => isImplicitDefault(p.initializer, ctx.typeChecker));
-  if (!missing) return undefined;
-  // `f(...args, S)`: when `args` turns out longer, it passes the last
-  // parameter itself and the added argument is one too many, which is ignored.
-  if (!filled.exact && params.length - providedArgs > 1) {
-    const written = spreadWrittenOut(ctx, args);
-    if (!written || params.indexOf(missing) < written.length) {
-      ctx.reportError(
-        callExpr,
-        `implicit(): how many parameters the spread argument fills isn't known here, so the ` +
-          `implicit parameter '${parameterName(missing)}' can't be filled. Pass the arguments one ` +
-          `by one, or pass the instance explicitly.`
-      );
-      return undefined;
-    }
-    newArgs = written;
-    providedArgs = written.length;
-  }
-
-  const requestFor = implicitRequests(ctx, callExpr, decl, args, resolvedSig);
+  const original = ts.getOriginalNode(callExpr);
+  const inSource = isFillableCall(original) && !isSyntheticNode(original) ? original : undefined;
+  const requestFor = implicitRequests(ctx, callExpr, decl, args, signature);
 
   // Fill in missing implicit parameters
-  for (let i = providedArgs; i < params.length; i++) {
-    const param = params[i];
-    if (!isImplicitDefault(param.initializer, ctx.typeChecker)) {
-      // Non-implicit default — leave it alone but keep scanning; implicit
-      // params may appear later (e.g. `f(a, n = 0, eq = implicit())`).
-      newArgs.push(factory.createIdentifier("undefined"));
-      continue;
-    }
-
-    let request: ImplicitRequest | undefined;
-    try {
-      request = requestFor(i);
-    } catch (e) {
-      ctx.reportError(
-        callExpr,
-        `implicit(): the type checker failed on what '${parameterName(param)}' needs here ` +
-          `(${e instanceof Error ? e.message : String(e)}). Pass the instance explicitly.`
-      );
-      return undefined;
-    }
-    if (!request) {
-      ctx.reportError(
-        callExpr,
-        `implicit(): the parameter '${parameterName(param)}' can't be filled: its type must be ` +
-          `a typeclass applied to a type, such as Show<A>. Pass the argument explicitly.`
-      );
-      return undefined;
-    }
-    const { typeclass, wanted, target } = request;
-    const [{ type: concreteTsType }, ...rest] = wanted;
-    const typeclassSymbol = typeclass.symbol;
-    const typeclassName = typeclass.name;
-    const concreteType = ctx.typeChecker.typeToString(concreteTsType);
-    // All the arguments, for a message: `string, string[]` in `Conv<string, string[]>`.
-    const askedType = [
-      concreteType,
-      ...rest.map((t) => (t.type ? ctx.typeChecker.typeToString(t.type) : "unknown")),
-    ].join(", ");
-    const asked = `${typeclassName}<${askedType}>`;
-
-    // 1. Check enclosing scope (propagation): the enclosing function's own
-    //    implicit parameter for this typeclass and type, named where the
-    //    call is. A local that shadows the parameter's name there would
-    //    capture the bare name, so then it is resolved as if not in scope.
-    const { entries, assumed } = enclosingScope
-      ? findInImplicitScope(ctx.typeChecker, enclosingScope, request)
-      : { entries: [], assumed: false };
-    const [provided] = entries;
-    // An `any` inside a value (`{ v: x }`) is taken for the enclosing
-    // function's type, which nothing checks.
-    const other =
-      entries[1]?.name ??
-      (provided && assumed ? instanceNameInScope(ctx, typeclass, wanted, callExpr) : undefined);
-    if (other) {
-      ctx.reportError(
-        callExpr,
-        `implicit(): '${provided.name}' and '${other}' could both be the ${typeclassName} ` +
-          `that '${parameterName(param)}' needs, because the type here is '${askedType}'. ` +
-          `Pass the instance explicitly.`
-      );
-      return undefined;
-    }
-    if (provided && assumed) {
-      ctx.reportWarning(
-        callExpr,
-        `implicit(): TypeScript has no type for a value here ('${askedType}'), so ` +
-          `'${provided.name}' (${typeclassName}<${provided.typeText}>) is passed for ` +
-          `'${parameterName(param)}' without knowing that it is the right one. Give the value a ` +
-          `type, or pass the instance explicitly.`
-      );
-    }
-    if (provided) {
-      const paramSymbol = implicitParamSymbol(ctx, provided, callExpr);
-      if (paramSymbol === "shadowed") {
-        ctx.reportWarning(
-          callExpr,
-          `implicit(): the enclosing implicit parameter '${provided.name}' ` +
-            `(${asked}) is shadowed here, so it is not passed on; ` +
-            `the instance is resolved from scope instead. Rename the shadowing binding to pass it.`
-        );
-      } else {
-        const ref = factory.createIdentifier(provided.name);
-        if (paramSymbol) fillInTargets.set(ref, paramSymbol);
-        newArgs.push(ref);
-        continue;
-      }
-    }
-
-    // 2. Resolve the instance from scope (PEP-052): an imported/local `@impl`
-    //    value for this typeclass + concrete type. Recursive and
-    //    registry-free — the file brings the instance into scope by importing it.
-    //    Registry shape (CLAUDE.md): resolveInstance reads the live same-pass
-    //    `getSynthesized` table alongside the pass-start scan.
-    let instanceExpr: ts.Expression | undefined;
-    let unread: readonly ScannedInstance[] = [];
-    try {
-      const lookUp = (t: ts.Type) => {
-        let found = resolveInstance(ctx, typeclass, t, undefined, undefined, callExpr);
-        // Then the typeclass's own package (see resolveFromTypeclassHome).
-        if (!found && typeclassSymbol) {
-          found = resolveFromTypeclassHome(ctx, typeclassSymbol, typeclass, t).result;
-        }
-        if (rest.length === 0 || !found) return found;
-        // It compared the first type argument only.
-        return found.kind === "resolved" && restArgumentsFit(ctx, typeclass, found, rest, target)
-          ? found
-          : undefined;
-      };
-      const findForArguments = (): boolean => {
-        const result = findInstanceForArguments(ctx, typeclass, wanted, callExpr, target);
-        if (result.ambiguous) return false;
-        instanceExpr = result.found?.reference();
-        unread = result.unread;
-        return true;
-      };
-      // The whole of `Conv<number, string>` comes before a match by its first type.
-      if (rest.length > 0 && !findForArguments()) return undefined;
-      let r = instanceExpr ? undefined : lookUp(concreteTsType);
-      // Literal arguments infer a literal type (`max(3, 7)`: `A` is `3 | 7`),
-      // which no instance is declared for: retry with its base type
-      // (`number`), widened by the checker (by the type's flags, not its
-      // text), as method syntax widens a literal receiver.
-      if (!r && !instanceExpr) {
-        const widened = ctx.typeChecker.getBaseTypeOfLiteralType(concreteTsType);
-        if (widened !== concreteTsType) r = lookUp(widened);
-      }
-      // Hygienic at the call: a parameter or local named like the instance
-      // must not capture the fill-in (PR #119 review).
-      if (r && r.kind === "resolved") instanceExpr = buildInstanceReferenceAt(ctx, r, callExpr);
-      if (r && r.kind === "ambiguous") {
-        ctx.reportError(
-          callExpr,
-          `Ambiguous ${typeclassName} instance for '${concreteType}' (implicit parameter ` +
-            `${parameterName(param)}): ` +
-            `${r.candidates.map((c) => c.localName ?? c.exportName).join(", ")}. ` +
-            `Keep exactly one in scope, or pass the instance explicitly.`
-        );
+  for (let i = providedArgs; i <= lastFilledIn; i++) {
+    const given = written?.[i];
+    if (!isFilledIn[i]) {
+      const symbol = signature?.getParameters()[i];
+      if (!written && isRequiredArgument(ctx.typeChecker, callExpr, params[i], symbol)) {
         return undefined;
       }
-      if (!instanceExpr && rest.length === 0 && !findForArguments()) return undefined;
-    } catch (e) {
-      ctx.reportWarning(
-        callExpr,
-        `implicit(): looking up ${typeclassName}<${concreteType}> failed ` +
-          `(${e instanceof Error ? e.message : String(e)}); trying to derive it.`
-      );
-    }
-    if (instanceExpr) {
-      newArgs.push(instanceExpr);
+      // `n` of `f(a, n = 0, eq = implicit())` keeps its default.
+      newArgs.push(given ?? factory.createIdentifier("undefined"));
       continue;
     }
-
-    // 3. Try auto-derivation via Generic (Scala 3-style)
-    // Deprecated (TS9009): implicit() will find instances only.
-    const derivationResult = tryDeriveViaGeneric(
+    const instance = instanceFor(
       ctx,
-      typeclass,
-      concreteType,
-      undefined,
-      undefined,
-      declaredTypeSymbol(ctx.typeChecker, concreteTsType)
+      callExpr,
+      params[i],
+      () => requestFor(i),
+      enclosingScope,
+      inSource && ((there) => askedAt(there, inSource, i))
     );
-    if (derivationResult.ambiguous) {
-      reportAmbiguousField(ctx, callExpr, typeclass, derivationResult.ambiguous);
-      return undefined;
-    }
-    if (derivationResult.expression) {
-      const { fieldUses = [] } = derivationResult;
-      reportFieldUses(ctx, callExpr, typeclass, concreteTsType, fieldUses);
-      const derived = derivationResult.expression;
-      warnDerivedInPlace(ctx, callExpr, typeclassName, concreteType, false, () => {
-        const instance = instanceTypeNodeAt(ctx, callExpr, typeclass, concreteTsType);
-        return (
-          instance &&
-          declareInstanceFix(
-            ctx,
-            callExpr,
-            instance,
-            typeclass,
-            concreteTsType,
-            concreteType,
-            derived
-          )
-        );
-      });
-      newArgs.push(derived);
-      continue;
-    }
-
-    // 4. No instance found — compile error with resolution trace
-    {
-      const attempts: ResolutionAttempt[] = [
-        {
-          step: "enclosing-scope",
-          target: asked,
-          result: "not-found",
-          reason: "not available in current implicit scope",
-        },
-        {
-          step: "explicit-instance",
-          target: asked,
-          result: "not-found",
-          reason: "no @impl value for this type in scope",
-        },
-        {
-          step: "auto-derive via Generic",
-          target: `${typeclassName}<${concreteType}>`,
-          result: "rejected",
-          reason: "see child attempts",
-          children: derivationResult.trace,
-        },
-      ];
-
-      const trace: ResolutionTrace = {
-        sought: asked,
-        attempts,
-        finalResult: "failed",
-      };
-
-      const traceNotes = formatResolutionTrace(trace);
-      const missing = derivationResult.failedFieldTypes ?? [];
-      const remedy = missingInstancesFix(ctx, typeclass, missing, tryDeriveForFix(ctx, typeclass));
-      const helpMessage = remedy.help ?? generateHelpFromTrace(trace, typeclassName, concreteType);
-
-      const builder = ctx
-        .diagnostic(TS9001)
-        .at(callExpr)
-        .withArgs({ typeclass: typeclassName, type: askedType });
-
-      for (const traceNote of traceNotes) {
-        builder.note(traceNote);
-      }
-      builder.note(`implicit parameter: ${parameterName(param)}`);
-      for (const { exportName, forTypeString } of unread) {
-        const type = `${typeclassName}<${forTypeString}>`;
-        builder.note(
-          `'${exportName}' (@impl ${type}) could not be compared with this type: a tag's type ` +
-            `arguments are read only when they are names or literals. Annotate it: ` +
-            `const ${exportName}: ${type}`
-        );
-      }
-
-      for (const why of findNearInstances(ctx, typeclass, concreteTsType, callExpr, true)) {
-        builder.note(`${why}. Pass it explicitly if it is meant`);
-      }
-
-      const tcSuggestions = getSuggestionsForTypeclass(typeclassName);
-      const notOwned = notOwnedTypeHelp(ctx, concreteTsType, typeclassName, concreteType);
-      const help =
-        primitiveInstanceHelp(concreteTsType, typeclassName, concreteType, ctx.program) ??
-        (notOwned ? `${helpMessage}\n    ${notOwned}` : helpMessage);
-      if (tcSuggestions.length > 0 && !typeclassSymbol) {
-        // Only when the typeclass itself isn't in scope (the instance is what's missing).
-        builder.help(`${help}\n    Add: ${tcSuggestions[0].importStatement}`);
-      } else {
-        builder.help(help);
-      }
-
-      builder.fix(remedy.fix).emit();
-      return undefined;
-    }
+    // Without the instance that typesugar wrote, TypeScript has no error of its own to add.
+    if (!instance) return decidingArguments(callExpr).length > 0 ? callWith(own) : undefined;
+    newArgs.push(given ? unlessUndefined(factory, given, instance) : instance);
   }
 
-  return factory.updateCallExpression(
-    callExpr,
-    callExpr.expression,
-    callExpr.typeArguments,
-    newArgs
-  );
+  newArgs.push(...(written?.slice(lastFilledIn + 1) ?? []));
+  return callWith(newArgs);
 }
 
 // ============================================================================

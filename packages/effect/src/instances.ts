@@ -263,6 +263,8 @@ export const effectOptionMonad: Monad<EffectOptionF> = {
 
 /**
  * MonadError instance for Effect's Option (using undefined as the error type).
+ *
+ * @impl
  */
 export const effectOptionMonadError: MonadError<EffectOptionF, undefined> = {
   map: (fa, f) => Option.map(fa, f),

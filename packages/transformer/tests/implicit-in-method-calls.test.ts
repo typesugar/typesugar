@@ -20,7 +20,7 @@ import { CLI_TIMEOUT, cliProjects, found, hasBuild } from "./cli-project.js";
 import { run, transformAll, transformErrors, typecheck } from "./external-types-harness.js";
 
 const OPS = `import "typesugar/required";
-import { type Eq, type Ord, type Show, implicit } from "typesugar";
+import { type Eq, type Implicit, type Ord, type Show, implicit } from "typesugar";
 export const same = <A,>(self: A, other: A, E: Eq<A> = implicit()): boolean => E.equals(self, other);
 export function uniq<A>(self: readonly A[], E: Eq<A> = implicit()): A[] {
   return self.filter((x, i) => self.findIndex((y) => E.equals(x, y)) === i);
@@ -54,8 +54,8 @@ export function over<A>(self: A, by: number): A;
 export function over<A>(self: A, by: string, S?: Show<A>): A[];
 export function over(self: unknown, by: unknown): unknown { return typeof by === "number" ? self : [self]; }
 export function plus(self: number, by: number): number;
-export function plus<A>(self: A, by: A, S?: Show<A>): string;
-export function plus(self: unknown, by: unknown, S: Show<any> = implicit()): unknown { return typeof self === "number" ? self + Number(by) : S.show(self); }
+export function plus<A>(self: A, by: A, S?: Implicit<Show<A>>): string;
+export function plus(self: unknown, by: unknown, S?: Show<any>): unknown { return typeof self === "number" ? self + Number(by) : S!.show(self); }
 export const three = 3;
 export const ops = { eq<A>(self: A, other: A, E: Eq<A> = implicit()): boolean { return E.equals(self, other); } };
 export function between<A>(self: A, low: A, high: A, O: Ord<A> = implicit()): boolean {
@@ -94,6 +94,65 @@ function xOf(a: P): number;
 function xOf(a: P | string): string;
 function xOf(a: P | string): unknown { return typeof a === "string" ? a : a.name; }
 `;
+
+/** Instances that only the rules of scope and of the best match tell apart. */
+const PICKED_OPS = `import "typesugar/required";
+import { type Eq, implicit } from "typesugar";
+/** @typeclass */ export interface Handler<In, Out> { run(a: In): Out }
+export interface Dog { bark: string }
+export class Tag { constructor(readonly id: number) {} }
+/** @impl */ export const bark: Handler<Dog, string> = { run: (a) => a.bark };
+/** @impl */ export function eqSet<A>(E: Eq<A>): Eq<Set<A>> {
+  return { equals: (a, b) => a.size === b.size && [...a].every((x) => [...b].some((y) => E.equals(x, y))), notEquals: () => false };
+}
+export function same<A>(self: A, other: A, E: Eq<A> = implicit()): boolean { return E.equals(self, other); }
+export function get<A, B>(self: A, H: Handler<A, B> = implicit()): B { return H.run(self); }
+export function getOr<A, B = null>(self: A, H: Handler<A, B> = implicit()): B { return H.run(self); }
+export function call<A, B>(self: A, b: B, H: Handler<A, B> = implicit()): B { return H.run(self); }
+export function list<A, B = null>(self: A, bs: B[], H: Handler<A, B> = implicit()): B { return H.run(self); }
+export function done<A, B>(self: A, f: (b: B) => void, H: Handler<A, B> = implicit()): B { return H.run(self); }
+`;
+const PICKED_LOOSE = `import type { Eq } from "typesugar";
+import { Tag } from "./ops.js";
+export const tags: Eq<Tag> = { equals: (a, b) => a.id === b.id, notEquals: (a, b) => a.id !== b.id };
+export const upper: Eq<string> = { equals: (a, b) => a.toUpperCase() === b.toUpperCase(), notEquals: () => false };
+`;
+const PICKED_HEAD = `import { type Eq, implicit } from "typesugar";
+import { call, Dog, done, eqSet, get, getOr, list, same, Tag } from "./ops.js";
+import { tags, upper } from "./loose.js";
+void [eqSet, tags, upper];
+const dog: Dog = { bark: "woof" };
+/** @impl */ const setOfNumbers: Eq<Set<number>> = { equals: (a, b) => a.size > 9 || a === b, notEquals: () => false };
+`;
+const PICKED: readonly (readonly [method: string, call: string])[] = [
+  // A generic instance, one for just this type, and one that is nearer.
+  [`new Set(["a"]).same(new Set(["a"]))`, `same(new Set(["a"]), new Set(["a"]))`],
+  ["new Set([true]).same(new Set([true]))", "same(new Set([true]), new Set([true]))"],
+  [
+    "new Set([new Set([true])]).same(new Set([new Set([true])]))",
+    "same(new Set([new Set([true])]), new Set([new Set([true])]))",
+  ],
+  ["new Set([1]).same(new Set([1]))", "same(new Set([1]), new Set([1]))"],
+  [
+    "((E: Eq<Set<boolean>> = implicit()) => { void E; return new Set([true]).same(new Set([true])); })()",
+    "((E: Eq<Set<boolean>> = implicit()) => { void E; return same(new Set([true]), new Set([true])); })()",
+  ],
+  // One without a tag, for a type that has none and for one that has.
+  ["new Tag(1).same(new Tag(1))", "same(new Tag(1), new Tag(1))"],
+  [`"a".same("A")`, `same("a", "A")`],
+  // Where a `null` comes from.
+  ["dog.get()", "get(dog)"],
+  ["dog.getOr()", "getOr(dog)"],
+  ["dog.call(null)", "call(dog, null)"],
+  ["dog.call([])", "call(dog, [])"],
+  ["dog.list([])", "list(dog, [])"],
+  ["dog.done((b: null) => {})", "done(dog, (b: null) => {})"],
+  ["((x: null) => x)(dog.get())", "((x: null) => x)(get(dog))"],
+  [
+    "(() => { const one: null = dog.get(); return one; })()",
+    "(() => { const one: null = get(dog); return one; })()",
+  ],
+];
 
 /** A call as a method, and the call of the function that it is. */
 const CALLS: readonly (readonly [method: string, call: string])[] = [
@@ -175,6 +234,105 @@ const CALLS: readonly (readonly [method: string, call: string])[] = [
   [`(comptime(() => "a")).shown()`, `shown((comptime(() => "a")))`],
 ];
 
+describe("the instance of a call that is written as a method", () => {
+  const rows = PICKED.flatMap(([m, c], i) => [
+    `export const m${i} = () => ${m};`,
+    `export const c${i} = () => ${c};`,
+  ]);
+  const firstRow = PICKED_HEAD.split("\n").length;
+  const { code, located } = transformAll({
+    "ops.ts": PICKED_OPS,
+    "loose.ts": PICKED_LOOSE,
+    "main.ts": PICKED_HEAD + rows.join("\n"),
+  });
+  const printed = code["main.ts"].split(/^export const (?=[mc]\d+ = )/m);
+  const bodyOf = (name: string): string =>
+    printed.find((text) => text.startsWith(`${name} = `))!.slice(name.length + 3);
+  // TS9009 is said once per type in a file, so only the first of the two has it.
+  const saidOf = (row: number): string[] =>
+    located["main.ts"]
+      .filter((d) => d.line === firstRow + row && !d.message.includes("TS9009"))
+      .map((d) => d.message);
+
+  const wrongIn = (row: number): string[] =>
+    located["main.ts"]
+      .filter((d) => d.line === firstRow + row && d.severity !== "info")
+      .map((d) => d.message.match(/TS\d+/)![0]);
+
+  it.each(PICKED.map(([method, call], i) => [method, call, i] as const))("%s", (_m, _c, i) => {
+    expect(bodyOf(`m${i}`)).toBe(bodyOf(`c${i}`));
+    expect(saidOf(2 * i)).toEqual(saidOf(2 * i + 1));
+  });
+
+  it("is the best match, then the nearest, else an error", () => {
+    const table = PICKED.map(([method], i) => [
+      method,
+      wrongIn(2 * i).join() || bodyOf(`m${i}`).replace(/;?\s*$/, ""),
+    ]);
+    expect(Object.fromEntries(table)).toMatchInlineSnapshot(`
+      {
+        ""a".same("A")": "TS9054",
+        "(() => { const one: null = dog.get(); return one; })()": "() => (() => { const one: null = get(dog, bark); return one; })()",
+        "((E: Eq<Set<boolean>> = implicit()) => { void E; return new Set([true]).same(new Set([true])); })()": "() => ((E: Eq<Set<boolean>> = implicit()) => { void E; return same(new Set([true]), new Set([true]), E); })((eqSet_eqBoolean ??= eqSet(eqBoolean)))",
+        "((x: null) => x)(dog.get())": "() => ((x: null) => x)(get(dog, bark))",
+        "dog.call([])": "() => call(dog, [], bark)",
+        "dog.call(null)": "() => call(dog, null, bark)",
+        "dog.done((b: null) => {})": "TS9014",
+        "dog.get()": "() => get(dog, bark)",
+        "dog.getOr()": "() => getOr(dog, bark)",
+        "dog.list([])": "() => list(dog, [], bark)",
+        "new Set(["a"]).same(new Set(["a"]))": "() => same(new Set(["a"]), new Set(["a"]), (eqSet_eqString ??= eqSet(eqString)))",
+        "new Set([1]).same(new Set([1]))": "() => same(new Set([1]), new Set([1]), setOfNumbers)",
+        "new Set([new Set([true])]).same(new Set([new Set([true])]))": "() => same(new Set([new Set([true])]), new Set([new Set([true])]), (eqSet_eqSet_eqBoolean ??= eqSet(eqSet(eqBoolean))))",
+        "new Set([true]).same(new Set([true]))": "() => same(new Set([true]), new Set([true]), (eqSet_eqBoolean ??= eqSet(eqBoolean)))",
+        "new Tag(1).same(new Tag(1))": "TS9009",
+      }
+    `);
+  });
+
+  it.each([
+    "(() => { const one: null = dog.get(); return one; })()",
+    "((x: null) => x)(dog.get())",
+  ])("says its types to TypeScript, which reports %s", (method) => {
+    const { code } = transformAll({
+      "ops.ts": PICKED_OPS,
+      "loose.ts": PICKED_LOOSE,
+      "main.ts": `${PICKED_HEAD}export const m = () => ${method};`,
+    });
+    expect(typecheck(code).filter((e) => e.includes("type 'null'"))).toHaveLength(1);
+  });
+
+  // What follows is called on what the method returns, so the walk before the expansion and the
+  // `extend` macro have to mean the same instance.
+  it.each([
+    ["with a tag, the instance's method", "/** @impl */ ", "loud(labelPoint.label(point))"],
+    ["without one, the function of that name", "", "pad(label(point))"],
+  ])("after `extend()` too: %s", (_, tag, expected) => {
+    const [last] = expected.split("(");
+    const { code, diagnostics } = transformAll({
+      "ops.ts": `/** @typeclass */ export interface Label<A> { label(a: A): string }
+export interface Point { x: number }
+export const point: Point = { x: 1 };
+${tag}export const labelPoint: Label<Point> = { label: (p) => "p" + p.x };
+export function label(self: Point): number { return self.x; }
+export function pad(self: number): string { return "0" + self; }
+export function loud(self: string): string { return self + "?"; }
+`,
+      "main.ts": `import { extend } from "typesugar";
+import { label, labelPoint, loud, pad, point } from "./ops.js";
+const above = () => extend(point).label().${last}();
+export const r = extend(point).label().${last}();
+void [above, label, labelPoint, loud, pad];
+`,
+    });
+    const said = diagnostics["main.ts"].filter((d) => d.startsWith("error"));
+    expect(said).toEqual([]);
+    expect(code["main.ts"]).toContain(`above = () => ${expected}`);
+    expect(code["main.ts"]).toContain(`r = ${expected}`);
+    expect(diagnostics["main.ts"].some((d) => d.includes("TS9054"))).toBe(tag === "");
+  });
+});
+
 describe("= implicit() in a call that is written as a method", () => {
   const asRow = (written: string, name: string) => `export const ${name} = () => ${written};\n`;
   const lineOfRow = HEAD.split("\n").length;
@@ -208,7 +366,6 @@ describe("= implicit() in a call that is written as a method", () => {
     const rows = CALLS.map(([method], i) => ({ method, errors: errorsAt(lineOfRow + 2 * i), i }));
     const wrong = rows.filter(({ errors }) => errors.length > 0);
     expect(wrong.map(({ method, errors }) => [method, errors[0].split(" ")[0]])).toEqual([
-      ["(1).plus(2)", "implicit():"],
       ["p.constant([p, r])", "[TS9001]"],
       ["({ at: 1 }).shown()", "[TS9001]"],
       ["p.same(JSON.parse(''))", "[TS9001]"],
@@ -226,23 +383,16 @@ describe("= implicit() in a call that is written as a method", () => {
   });
 
   it.each([
-    ["p.same(q, undefined)", "same(p, q, undefined)", "undefined is passed for 'E'"],
-    ["p.same(q, maybe)", "same(p, q, maybe)", "what is passed for 'E' may be undefined"],
-    ["p.given()", "given(p)", "'S' is not filled in here, so its default throws"],
-    ["p.pre()", "pre(p)", "Its default does more than call typesugar's implicit()"],
-    ["p.over2()", "over2(p)", "The overload that is called doesn't have '= implicit()'"],
+    ["p.same(q, undefined)", "same(p, q, undefined)", "`undefined` is passed for `E`"],
+    ["p.same(q, maybe)", "same(p, q, maybe)", "What may be `undefined` is passed for `E`"],
   ])("%s says what the function call says, alone in its file", (method, call, message) => {
-    const ops = `import { type Eq, type Show, implicit } from "typesugar";
+    const ops = `import { type Eq, implicit } from "typesugar";
 export const same = <A,>(self: A, other: A, E: Eq<A> = implicit()): boolean => E.equals(self, other);
-export const given = <A,>(self: A, { S = implicit() }: { S?: Show<A> } = {}): string => S.show(self);
-export const pre = <A,>(self: A, S: Show<A> = (globalThis as { S?: Show<A> }).S ?? implicit()): string => S.show(self);
-export function over2<A>(self: A): string;
-export function over2<A>(self: A, S: Show<A> = implicit()): string { return S.show(self); }
 `;
     const saidOf = (written: string): string[] => {
       const main = `import type { Eq } from "typesugar";
 import { type P, p, q } from "./point.js";
-import { same, given, pre, over2 } from "./ops.js";
+import { same } from "./ops.js";
 const maybe = undefined as Eq<P> | undefined;
 export const result = ${written};
 `;
@@ -1008,7 +1158,7 @@ export const result = one.clone().same(one);
 ${IMPORTS}export const result = extend(p).same(q, undefined);
 `;
     expect(errorOf(main)).toMatch(
-      /^\[extend\(p\)\.same\(q, undefined\)\].*undefined is passed for 'E'/
+      /^\[extend\(p\)\.same\(q, undefined\)\].*`undefined` is passed for `E`/
     );
   });
 
@@ -1069,20 +1219,58 @@ ${IMPORTS}export const result = comptime(() => p.same(q));
   expect(located["main.ts"][0].message).toContain("Source: comptime(() => p.same(q))");
 });
 
+const pipelineOf = (disk: ReturnType<typeof onDisk>, options: object = {}) =>
+  new TransformationPipeline(OPTIONS, disk.names, {
+    readFile: disk.readFile,
+    fileExists: disk.fileExists,
+    ...options,
+  });
+const main = path.join(ROOT, "main.ts");
+
+/** What tsserver has with the plugin for the files of `disk`. */
+function editorOf(disk: ReturnType<typeof onDisk>) {
+  const versions = new Map<string, number>();
+  const host: ts.LanguageServiceHost = {
+    getCompilationSettings: () => OPTIONS,
+    getScriptFileNames: () => disk.names,
+    getScriptVersion: (name) => String(versions.get(name) ?? 1),
+    getScriptSnapshot: (name) => {
+      const text = disk.readFile(name);
+      return text === undefined ? undefined : ts.ScriptSnapshot.fromString(text);
+    },
+    getCurrentDirectory: () => ROOT,
+    getDefaultLibFileName: ts.getDefaultLibFilePath,
+    fileExists: disk.fileExists,
+    readFile: disk.readFile,
+  };
+  const service = init({ typescript: ts }).create({
+    languageService: ts.createLanguageService(host),
+    languageServiceHost: host,
+    project: {
+      getProjectName: () => "/method-calls/tsconfig.json",
+      getCompilerOptions: () => OPTIONS,
+      getFileNames: () => disk.names,
+      getCurrentDirectory: () => ROOT,
+      projectService: { logger: { info() {}, msg() {} } },
+      markAsDirty() {},
+    },
+    serverHost: {},
+    config: {},
+  } as unknown as ts.server.PluginCreateInfo);
+  const edit = (name: string, text: string): void => {
+    const at = path.join(ROOT, name);
+    disk.write(name, text);
+    versions.set(at, (versions.get(at) ?? 1) + 1);
+  };
+  return { service, edit };
+}
+
 describe("the pipeline", () => {
   const MAIN = `import { p, q } from "./point.js";
 import { ops } from "./ops.js";
 import { same } from "./ops.js";
 export const result = p.same(q);
 `;
-  const pipelineOf = (disk: ReturnType<typeof onDisk>, options: object = {}) =>
-    new TransformationPipeline(OPTIONS, disk.names, {
-      readFile: disk.readFile,
-      fileExists: disk.fileExists,
-      ...options,
-    });
-  const main = path.join(ROOT, "main.ts");
-
   it("says where things are in the source", () => {
     const text = `${MAIN}export const wrong = p.same("no"), other = [p].map((one) => one.same(q));\n`;
     const disk = onDisk({ "ops.ts": OPS, "point.ts": POINT, "main.ts": text });
@@ -1173,44 +1361,6 @@ export const wrong: string = p.same(q);
 });
 
 describe("the editor", () => {
-  /** What tsserver has with the plugin for the files of `disk`. */
-  function editorOf(disk: ReturnType<typeof onDisk>) {
-    const versions = new Map<string, number>();
-    const host: ts.LanguageServiceHost = {
-      getCompilationSettings: () => OPTIONS,
-      getScriptFileNames: () => disk.names,
-      getScriptVersion: (name) => String(versions.get(name) ?? 1),
-      getScriptSnapshot: (name) => {
-        const text = disk.readFile(name);
-        return text === undefined ? undefined : ts.ScriptSnapshot.fromString(text);
-      },
-      getCurrentDirectory: () => ROOT,
-      getDefaultLibFileName: ts.getDefaultLibFilePath,
-      fileExists: disk.fileExists,
-      readFile: disk.readFile,
-    };
-    const service = init({ typescript: ts }).create({
-      languageService: ts.createLanguageService(host),
-      languageServiceHost: host,
-      project: {
-        getProjectName: () => "/method-calls/tsconfig.json",
-        getCompilerOptions: () => OPTIONS,
-        getFileNames: () => disk.names,
-        getCurrentDirectory: () => ROOT,
-        projectService: { logger: { info() {}, msg() {} } },
-        markAsDirty() {},
-      },
-      serverHost: {},
-      config: {},
-    } as unknown as ts.server.PluginCreateInfo);
-    const edit = (name: string, text: string): void => {
-      const at = path.join(ROOT, name);
-      disk.write(name, text);
-      versions.set(at, (versions.get(at) ?? 1) + 1);
-    };
-    return { service, edit };
-  }
-
   it("has the call's type, its errors and its places", () => {
     const text = `${IMPORTS}const m = p as P | undefined;
 export const result = p.same(q);
@@ -1241,6 +1391,75 @@ export const wrong = [p].uniq().map((one) => one.same("no"));
 });
 
 const project = cliProjects();
+
+describe("an instance that decides what a call gives, while its file is edited", () => {
+  const GRAPH = `import "typesugar/required";
+import { implicit } from "typesugar";
+/** @typeclass */ export interface GraphLike<G, N> { nodes(g: G): readonly N[] }
+export class Links { constructor(readonly to: readonly number[]) {} }
+/** @impl */ export const linksGraph: GraphLike<Links, number> = { nodes: (g) => g.to };
+export function nodeList<G, N>(g: G, GL: GraphLike<G, N> = implicit()): readonly N[] { return GL.nodes(g); }
+`;
+  const NAMED = GRAPH.replace("GraphLike<Links, number>", "GraphLike<Links, string>").replace(
+    "=> g.to",
+    "=> g.to.map(String)"
+  );
+  const USE = `import { Links, nodeList } from "./graph.js";
+export const all = nodeList(new Links([1, 2]));
+export const next: number = all[0];
+`;
+  const TEXTS = { "graph.ts": GRAPH, "main.ts": USE };
+
+  it("in the pipeline that the bundler plugins use", () => {
+    const disk = onDisk(TEXTS);
+    const pipeline = pipelineOf(disk, { strict: true });
+    const wrong = () =>
+      pipeline.strictTypecheck().map((d) => USE.slice(d.start, d.start + d.length));
+    expect(pipeline.transform(main).code).toContain("nodeList(new Links([1, 2]), linksGraph)");
+    expect(wrong()).toEqual([]);
+    disk.write("graph.ts", NAMED);
+    pipeline.invalidate(path.join(ROOT, "graph.ts"));
+    expect(pipeline.transform(main).code).toContain("nodeList(new Links([1, 2]), linksGraph)");
+    expect(wrong()).toEqual(["next"]);
+  });
+
+  it("but not in a file that opted out", () => {
+    const text = `"use no typesugar";\n${USE}`;
+    const pipeline = pipelineOf(onDisk({ ...TEXTS, "main.ts": text }));
+    expect(pipeline.transform(main).code).toBe(text);
+  });
+
+  it("in the editor", () => {
+    const { service, edit } = editorOf(onDisk(TEXTS));
+    const hover = () =>
+      ts.displayPartsToString(
+        service.getQuickInfoAtPosition(main, USE.indexOf("all"))?.displayParts
+      );
+    const wrong = () =>
+      service.getSemanticDiagnostics(main).map((d) => USE.slice(d.start!, d.start! + d.length!));
+    expect([hover(), wrong()]).toEqual(["const all: readonly number[]", []]);
+    edit("graph.ts", NAMED);
+    expect([hover(), wrong()]).toEqual(["const all: readonly string[]", ["next"]]);
+  });
+
+  it.runIf(hasBuild)(
+    "under watch",
+    async () => {
+      const { watch, write } = project("deciding", TEXTS);
+      const { finds, stop } = watch();
+      try {
+        await finds([]);
+        write("graph.ts", NAMED);
+        await finds(["main.ts(3,14) TS2322"]);
+        write("graph.ts", GRAPH);
+        await finds([]);
+      } finally {
+        stop();
+      }
+    },
+    CLI_TIMEOUT
+  );
+});
 
 describe.runIf(hasBuild).concurrent("a project with such calls", { timeout: CLI_TIMEOUT }, () => {
   const PLACE = `import "typesugar/required";

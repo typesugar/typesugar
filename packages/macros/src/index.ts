@@ -45,6 +45,14 @@ import "./adt.js"; // @adt macro for algebraic data types (PEP-014)
 // Re-export for programmatic use
 export { builtinUnder } from "./derived-in-place.js";
 export { reportFieldUses } from "./field-warnings.js";
+// remove-in 0.7.0: this, with TS9054
+export {
+  reportOtherInDo,
+  reportOtherNamed,
+  reportOtherUse,
+  type MethodNow,
+} from "./previous-answers.js";
+export { untaggedDoText } from "./instance-messages.js";
 export {
   comptimeMacro,
   jsToComptimeValue,
@@ -100,7 +108,6 @@ export {
   summonMacro,
   derivedMacro,
   extendMacro,
-  instanceExtended,
   isExtendFallbackCall,
   resolveFieldInstance,
   tryExpandGenericDerive,
@@ -170,18 +177,39 @@ export {
 } from "./instance-extraction.js";
 export { canChange } from "./can-change.js";
 export { rewrittenSyntax, type RewriteCheckHost } from "./rewritten-syntax.js";
-export { activatedOperatorTypeclasses, operatorActivation } from "./syntax-activation.js";
-// --- Implicit parameter resolution (= implicit() default pattern) ---
-export { implicitLeft, isImplicitDefault, valueParameters } from "./implicit-params.js";
 export {
-  hasImplicitDefaults,
-  mayRunImplicit,
-  reportUnfilledDefaults,
+  activatedCandidates,
+  activatedMethodTypeclasses,
+  activatedOperatorTypeclasses,
+  operatorActivation,
+} from "./syntax-activation.js";
+// --- Implicit parameter resolution (= implicit() default pattern) ---
+export {
+  implicitPackage,
+  isImplicitDefault,
+  isImplicitParameter,
+  lacksImplicitType,
+} from "./implicit-names.js";
+export {
+  calledFunctionName,
+  type FillableCall,
+  hasImplicitParams,
+  implicitLeft,
+  takesInstance,
+  valueParameters,
+  writtenArguments,
+} from "./implicit-params.js";
+export { recordAddedInstances } from "./added-instances.js";
+export { mayDeclareImplicits } from "./implicit-files.js";
+export {
+  programHasImplicits,
+  reportHiddenInstance,
+  reportUndefinedInstances,
+  reportUnfillableDefaults,
 } from "./unfilled-implicits.js";
+export { isSameType, isTypeReference } from "./same-type.js";
 export {
   summonAllMacro,
-  hasImplicitParams,
-  getImplicitParamIndices,
   functionCallTarget,
   buildImplicitScopeFromDecl,
   transformImplicitsCall,
@@ -189,6 +217,14 @@ export {
   type ImplicitScope,
   type ImplicitScopeEntry,
 } from "./implicits.js";
+export {
+  argumentTexts,
+  type Deciding,
+  decidingInstances,
+  madeTypes,
+  takesDecidingInstance,
+  unknownPlaces,
+} from "./deciding-instances.js";
 
 // --- Generic programming (Product/Sum) ---
 export {
@@ -270,8 +306,11 @@ export {
   InstanceScanner,
   instanceScanner,
   derivedTypeclassesOf,
+  implTagOf,
+  implTextOf,
   parseDoMethodsTag,
   DEFAULT_DO_METHODS,
+  isExportedAsType,
   type ScannedInstance,
   type DoNotationMeta,
   type ScannerCheckerFailure,
@@ -312,6 +351,29 @@ export {
   type TypeclassArg,
 } from "./typeclass-identity.js";
 export { getDoInstanceModule } from "./do-instance-index.js";
+export {
+  constantOf,
+  constantForMethod,
+  firstForMethod,
+  hasMethodInstance,
+  instanceForMethod,
+  instancesForMethod,
+  isBuiltinMethodReceiver,
+  methodInstanceReference,
+  receiverTypes,
+  reportAmbiguousMethod,
+  reportExtensionCall,
+  reportMethodChange,
+  reportOnlyForWhole,
+  typeclassesOfMethodFor,
+  writtenInstance,
+  type MethodInstance,
+  type MethodUse,
+  type Receiver,
+} from "./method-instance.js";
+export { EXACT, typesToTry } from "./type-matching.js";
+export type { Match, Place } from "./instance-lookup.js";
+export { askingContext, type AskingContext } from "./instance-resolver.js";
 // --- Import-scoped extension providers (shared by the rewrite and the ExtensionMethodCall rule) ---
 export {
   findImportedExtensionMatches,
@@ -330,6 +392,9 @@ export {
   type ExtensionCallSite,
   hasExtensionNamed,
   hasOwnMethod,
+  entriesNamed,
+  mayHaveMethod,
+  mayHoldMethod,
   isBuiltInMethod,
   extensionImportUses,
   chooseExtensionMatch,
@@ -518,6 +583,7 @@ export {
   // Extension registration stubs (deprecated, use @extension instead)
   // Implicit parameter resolution stub
   implicit,
+  type Implicit,
   // Comptime stub
   comptime,
   // Derive stub

@@ -60,6 +60,7 @@ export type {
   DeriveFieldInfo,
   DeriveVariantInfo,
   StandaloneExtensionInfo,
+  OfferedMethod,
 } from "./types.js";
 
 // Standalone extension call builder (which extension a call uses is decided
@@ -81,6 +82,7 @@ export * from "./retired-form.js";
 export * from "./retired-decorator.js";
 export * from "./import-fixes.js";
 export * from "./project-source.js";
+export { fileImportsOf, type FileImports } from "./file-imports.js";
 
 // Resolution Scope Tracking
 export {
@@ -142,6 +144,9 @@ export {
   typeclassModuleOf,
   isDeclaredOnlyInDefaultLib,
   packageNameOfSourceFile,
+  packageEntriesOf,
+  packageFolderOf,
+  packageVersionOfSourceFile,
   registerProgramHost,
   resolveModuleFileName,
   resolveModuleInProgram,
@@ -245,6 +250,7 @@ export {
   collectedFrom,
   fileImported,
   fileNameImported,
+  isAlsoGlobal,
   modulesDeclaredIn,
 } from "./program-internals.js";
 export { importModeOf, isNode10Resolution } from "./import-mode.js";
@@ -278,6 +284,7 @@ export {
   cloneWithoutComments,
   cloneNodeDeep,
   forEachDescendant,
+  pathsTo,
   jsValueToExpression,
   numberToExpression,
   bigintToExpression,
@@ -299,6 +306,7 @@ export {
   tagsOfEarlierComments,
   deriveTagNames,
   parseDeriveList,
+  argumentType,
   type JsValueContext,
 } from "./ast-utils.js";
 export { createCodePrinter, typeScriptParentheses, withParentheses } from "./code-printer.js";
@@ -306,6 +314,7 @@ export {
   isWrittenChain,
   recordSourceOfText,
   sourceRangeOf,
+  writtenImportsOf,
   sourceTextOf,
   type SourceOfText,
 } from "./source-text.js";
@@ -320,6 +329,7 @@ export {
   isDeriveName,
   typesugarDecoratorName,
   deriveMacroAt,
+  hasDeriveMacro,
   type DecoratorMacro,
 } from "./decorator-macro.js";
 export { isImportUsedByJSDocTag, jsDocTagSpelledNames } from "./jsdoc-tag-imports.js";
@@ -394,6 +404,7 @@ export {
   canUseCrossFileFacts,
   startCrossFileReads,
   recordCrossFileRead,
+  packageModule,
   recordExpanded,
   crossFileReadsOf,
   type CrossFileReads,
@@ -408,9 +419,13 @@ export {
   rewrittenArgumentCount,
   type TypeArguments,
 } from "./extension-receiver.js";
+export { filesOfImport } from "./import-steps.js";
 export {
   packageNameOfFile,
+  packageFolderOfFile,
   packageOfSpecifier,
+  isFileOfPackage,
+  isInNodeModules,
   clearPackageIdentityCache,
   declaredExportOf,
 } from "./package-identity.js";
@@ -497,6 +512,8 @@ export {
 // A type as a type node a given file can contain (declaration annotations,
 // match()'s scrutinee assertion)
 export {
+  aliased,
+  importOf,
   typeToPortableTypeNode,
   portableTypeNode,
   PORTABLE_NODE_BUILDER_FLAGS,

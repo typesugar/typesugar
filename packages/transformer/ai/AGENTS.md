@@ -44,24 +44,29 @@ something misbehaves at run time, look at its expansion first. Anything else:
 ```ts
 import "typesugar/required";
 import type { Eq } from "typesugar"; // what you derive must be imported
-import { eqSet, eqString } from "@typesugar/std";
 
-/** @impl */ export const eqTags: Eq<Set<string>> = eqSet(eqString);
+/** @impl */
+export const eqTag: Eq<string> = {
+  equals: (a, b) => a.toLowerCase() === b.toLowerCase(),
+  notEquals: (a, b) => a.toLowerCase() !== b.toLowerCase(),
+};
 
 /** @derive(Eq) */
 export interface Post {
   id: number;
-  tags: Set<string>;
+  tags: Set<string>; // compared with eqTag
 }
 
 Post.Eq.equals(a, b); // the derived instance is on the type's name
 a === b; // the same, in a file with `import "@typesugar/std/syntax/eq/ops";`
 ```
 
-- An instance is found when it is declared in the file or imported into it. There is no
-  global registry.
-- `Eq` needs an instance for a `Set`, `Map` or `Record` field, as above (`eqSet`, `eqMap`,
-  `eqRecord`), and `import { eqDate } from "@typesugar/std"` for a `Date`. Arrays need none.
+- Nothing uses a value by itself without `/** @impl */`, whatever its type says. The best
+  match for the type wins, then the nearest: the file, its imports, the typeclass's package.
+  There is no global registry.
+- A field that is an array, `Set`, `Map`, `Record` or `Date` needs no instance for `Eq` or
+  `Clone`. For a generic type of your own, write one as a function with the tag:
+  `/** @impl */ export function eqBox<A>(E: Eq<A>): Eq<Box<A>> { … }`.
 - `Ord`, `Show` and `Hash` derive only from fields such as `string`, `number` and `boolean`.
   For a type with an object or a union of literals in it, write the instance by hand.
 - A tag such as `@derive` goes at the start of a comment line and takes only literals.

@@ -128,7 +128,11 @@ function argumentPairs(
 }
 
 /** Two tuples that differ at most in labels, `[n: number]` and `[number]`: the checker makes a generic for each. */
-function isSameTupleShape(checker: ts.TypeChecker, a: ts.TypeReference, b: ts.TypeReference) {
+export function isSameTupleShape(
+  checker: ts.TypeChecker,
+  a: ts.TypeReference,
+  b: ts.TypeReference
+) {
   if (!checker.isTupleType(a) || !checker.isTupleType(b)) return false;
   const [x, y] = [a.target as ts.TupleType, b.target as ts.TupleType];
   return (
@@ -384,7 +388,7 @@ function isClassMember(p: ts.Symbol): boolean {
   return p.declarations?.some(isIn) ?? false;
 }
 
-function isOptional(field: ts.Symbol): boolean {
+export function isOptional(field: ts.Symbol): boolean {
   return (field.flags & ts.SymbolFlags.Optional) !== 0;
 }
 

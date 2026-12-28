@@ -298,7 +298,7 @@ const readThroughProgramHost = new WeakSet<ts.SourceFile>();
  */
 export function registerProgramHost(program: ts.Program, host: PackageJsonHost): void {
   programHosts.set(program, host);
-  const dirs = new Map<string, string | null>();
+  const dirs = new Map<string, PackageJson | undefined>();
   for (const sf of program.getSourceFiles()) {
     if (readThroughProgramHost.has(sf)) continue;
     sourceFilePackageNames.set(sf, readPackageName(sf, host, dirs) ?? null);
@@ -400,11 +400,15 @@ export function packageNameOfSourceFile(sf: ts.SourceFile): string | undefined {
 function readPackageName(
   sf: ts.SourceFile,
   host: PackageJsonHost | undefined,
-  dirs?: Map<string, string | null>
+  dirs?: Map<string, PackageJson | undefined>
 ): string | undefined {
-  const fileName = sf.fileName.replace(/\\/g, "/");
-  const dir = fileName.slice(0, fileName.lastIndexOf("/"));
-  return (host && packageNameAt(dir, host, dirs)) ?? nodeModulesPackageOf(fileName);
+  const name = host && packageJsonAt(directoryOf(sf), host, dirs)?.name;
+  return name ?? nodeModulesPackageOf(sf.fileName.replace(/\\/g, "/"));
+}
+
+function directoryOf({ fileName }: ts.SourceFile): string {
+  const file = fileName.replace(/\\/g, "/");
+  return file.slice(0, file.lastIndexOf("/"));
 }
 
 /** `@scope/pkg` or `pkg` from the path segment after the last `node_modules`. */
@@ -413,44 +417,100 @@ function nodeModulesPackageOf(fileName: string): string | undefined {
   return m?.[1];
 }
 
+interface PackageJson {
+  readonly name?: string;
+  readonly version?: string;
+}
+
 /**
- * The `name` of the nearest package.json at or above `dir`, read through
- * `host`; `cache` remembers directories for one registration. Undefined when
- * there is none.
+ * The nearest package.json at or above `dir`, read through `host`; `cache` remembers directories
+ * for one registration. Undefined when there is none. One that can't be read has no name.
  */
-function packageNameAt(
+function packageJsonAt(
   dir: string,
   host: PackageJsonHost,
-  cache?: Map<string, string | null>
-): string | undefined {
-  const seen: string[] = [];
-  let d = dir;
-  for (;;) {
-    const cached = cache?.get(d);
-    if (cached !== undefined) {
-      for (const s of seen) cache?.set(s, cached);
-      return cached ?? undefined;
-    }
-    seen.push(d);
-    const pj = `${d}/package.json`;
-    if (host.fileExists(pj)) {
-      let name: string | null = null;
-      try {
-        const parsed = JSON.parse(host.readFile(pj) ?? "{}") as { name?: unknown };
-        if (typeof parsed.name === "string") name = parsed.name;
-      } catch {
-        name = null; // an unreadable package.json names no package
-      }
-      for (const s of seen) cache?.set(s, name);
-      return name ?? undefined;
-    }
-    const parent = d.replace(/\/[^/]*$/, "");
-    if (!parent || parent === d) {
-      for (const s of seen) cache?.set(s, null);
-      return undefined;
-    }
-    d = parent;
+  cache?: Map<string, PackageJson | undefined>
+): PackageJson | undefined {
+  if (cache?.has(dir)) return cache.get(dir);
+  const file = `${dir}/package.json`;
+  const parent = dir.replace(/\/[^/]*$/, "");
+  const found = host.fileExists(file)
+    ? readPackageJson(host.readFile(file) ?? "{}")
+    : parent && parent !== dir
+      ? packageJsonAt(parent, host, cache)
+      : undefined;
+  cache?.set(dir, found);
+  return found;
+}
+
+function readPackageJson(text: string): PackageJson {
+  const stringOf = (value: unknown) => (typeof value === "string" ? value : undefined);
+  try {
+    const { name, version } = JSON.parse(text) as Record<string, unknown>;
+    return { name: stringOf(name), version: stringOf(version) };
+  } catch {
+    return {};
   }
+}
+
+function packageHostOf(program: ts.Program): PackageJsonHost | undefined {
+  const sys = ts.sys as ts.System | undefined;
+  return hostOfProgram(program) ?? (typeof sys?.fileExists === "function" ? sys : undefined);
+}
+
+interface PackageAt {
+  readonly folder: string;
+  readonly json: { readonly name: string; readonly version?: unknown; readonly exports?: unknown };
+}
+
+/**
+ * The package that `sf` is in. A `package.json` without a name isn't one of a package:
+ * `{ "type": "module" }` in `dist/esm` only says what kind of files are there.
+ */
+function packageAt(program: ts.Program, sf: ts.SourceFile): PackageAt | undefined {
+  const host = packageHostOf(program);
+  let folder = sf.fileName.replace(/\\/g, "/");
+  while (host && folder) {
+    folder = folder.slice(0, Math.max(folder.lastIndexOf("/"), 0));
+    const file = `${folder}/package.json`;
+    if (!host.fileExists(file)) continue;
+    try {
+      const json = JSON.parse(host.readFile(file) ?? "{}") as Partial<PackageAt["json"]>;
+      if (typeof json.name === "string") return { folder, json: { ...json, name: json.name } };
+    } catch {
+      // An unreadable one names no package.
+    }
+  }
+  return undefined;
+}
+
+/** The folder of the package that `sf` is in: two installed copies of a package have two. */
+export function packageFolderOf(program: ts.Program, sf: ts.SourceFile): string | undefined {
+  return packageAt(program, sf)?.folder;
+}
+
+/** The version of the package that `sf` is in. */
+export function packageVersionOfSourceFile(
+  program: ts.Program,
+  sf: ts.SourceFile
+): string | undefined {
+  const version = packageAt(program, sf)?.json.version;
+  return typeof version === "string" ? version : undefined;
+}
+
+/**
+ * What the package that `sf` is in can be imported by, as its `exports` say: `graph` and
+ * `graph/links`. Not what a pattern in them stands for (`./*`).
+ */
+export function packageEntriesOf(program: ts.Program, sf: ts.SourceFile): readonly string[] {
+  const { name, exports } = packageAt(program, sf)?.json ?? {};
+  if (!name || !exports) return [];
+  const paths = typeof exports === "object" ? Object.keys(exports) : [];
+  // `"exports": "./index.js"`, or only conditions: `{ "import": … }`.
+  if (!paths.some((path) => path.startsWith("."))) return [name];
+  return paths
+    .filter((path) => /^\.(\/[^*]+)?$/.test(path) && path !== "./package.json")
+    .map((path) => name + path.slice(1));
 }
 
 /**

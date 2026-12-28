@@ -23,6 +23,7 @@ import {
   packageOfSpecifier,
   cloneNodeDeep,
   declaringFiles,
+  filesOfImport,
   isProjectSource,
   eraseStatement,
 } from "@typesugar/core";
@@ -32,6 +33,7 @@ import {
   inactiveExtensionImportTags,
   type ExtensionImportEnv,
 } from "@typesugar/macros";
+import { safeGetNodeText } from "./transformer-utils.js";
 
 // ---------------------------------------------------------------------------
 // Import tracking
@@ -125,7 +127,7 @@ export function recordMacroImport(
  * Is `node` the name `parent` declares or selects (`const x`, `a.x`), not a
  * reference? The name of `{ x }` and `export { x }` refers to `x` as well.
  */
-function isNameOf(node: ts.Identifier, parent: ts.Node | undefined): boolean {
+export function isNameOf(node: ts.Identifier, parent: ts.Node | undefined): boolean {
   if (!parent || (parent as { name?: ts.Node }).name !== node) return false;
   if (ts.isShorthandPropertyAssignment(parent)) return false;
   return !(ts.isExportSpecifier(parent) && !parent.propertyName);
@@ -410,6 +412,9 @@ export function runsReexportingFile(
  * type-only one is left, since no JavaScript emit keeps it; so is one from the
  * user's own module, whose import may be there for its side effects.
  *
+ * `added` are the declarations that the transform adds to the file, and that aren't among
+ * `statements` yet. They use an import as a type: where nothing else does, `Eq` becomes `type Eq`.
+ *
  * When `stillRuns` says that the file of a trimmed import still runs, `import
  * "./file"` stays, also beside an import of types, which TypeScript drops.
  *
@@ -426,7 +431,8 @@ export function cleanupMacroImports(
   verbose: boolean,
   appliedTagNames: ReadonlySet<string> = new Set(),
   stillRuns: (decl: ts.ImportDeclaration, macros: MacroImportBindings) => boolean = () => false,
-  keepsCalls = false
+  keepsCalls = false,
+  added: readonly ts.Statement[] = []
 ): ts.Statement[] {
   const leave = (written: ts.ImportDeclaration, left: ts.Statement): ts.Statement =>
     keepsCalls && left !== written ? eraseStatement(written, left) : left;
@@ -449,6 +455,9 @@ export function cleanupMacroImports(
     return before.has(name) && unusedAfter(name);
   };
   const consumedByTag = (name: string): boolean => appliedTagNames.has(name) && unusedAfter(name);
+  let usedByAdded: Set<string> | undefined;
+  const isNowType = (name: string): boolean =>
+    added.length > 0 && (usedByAdded ??= collectAllReferences(added)).has(name);
   const noMacroSpecifiers: ReadonlySet<ts.ImportSpecifier | "namespace" | "default"> = new Set();
   const result: ts.Statement[] = [];
 
@@ -494,14 +503,22 @@ export function cleanupMacroImports(
           newNamedBindings = namedBindings;
         }
       } else if (ts.isNamedImports(namedBindings)) {
-        const remainingSpecifiers = namedBindings.elements.filter((spec) =>
+        const isKept = (spec: ts.ImportSpecifier): boolean =>
           tracked.has(spec)
             ? stillReferenced.has(spec.name.text)
             : !(macroSpecifiers && consumedByExpansion(stmt, spec.name.text)) &&
-              !(mayHoldTagNames && !spec.isTypeOnly && consumedByTag(spec.name.text))
+              !(mayHoldTagNames && !spec.isTypeOnly && consumedByTag(spec.name.text));
+        const remainingSpecifiers = namedBindings.elements.flatMap((spec) =>
+          isKept(spec)
+            ? spec
+            : isNowType(spec.name.text)
+              ? factory.updateImportSpecifier(spec, true, spec.propertyName, spec.name)
+              : []
         );
 
-        const trimmed = remainingSpecifiers.length < namedBindings.elements.length;
+        const trimmed =
+          remainingSpecifiers.some((spec, i) => spec !== namedBindings.elements[i]) ||
+          remainingSpecifiers.length < namedBindings.elements.length;
         // `import { type A }` still runs the module under `verbatimModuleSyntax`,
         // which only the removed names asked for. `import type { A }` does not.
         onlyTypesLeft =
@@ -702,6 +719,9 @@ export function moduleMatchesMacro(importedModule: string, macroModule: string):
 // that starts from a name picks among `candidatesFor(name, kind)` using the
 // file's imports, never registration order.
 //
+// Where two versions of a macro's package are installed, a name gives the one that the loader
+// finds from the file (`filesFoundFor`), and a symbol the one that its import leads to.
+//
 // The registry and the imports these read are populated before the visitor
 // pass (macro packages register at load time; a file's import declarations
 // are never synthesized mid-pass), so there is no same-pass-visibility concern
@@ -742,6 +762,74 @@ function bareNameLookup(name: string, kind: MacroDefinition["kind"]): MacroDefin
       // A label is never looked up by name: each file's imports decide what
       // it means (PEP-066 §6, `globalResolutionScope.getLabelBinding`).
       return undefined;
+  }
+}
+
+/**
+ * The version of `macro` that `sourceFile` sees, by what the loader finds for its imports: for a name
+ * that no import binds.
+ */
+function copySeenBy(
+  sourceFile: ts.SourceFile | undefined,
+  macro: MacroDefinition | undefined
+): MacroDefinition | undefined {
+  return macro && globalRegistry.copyFor(macro, sourceFile ? filesFoundForImports(sourceFile) : []);
+}
+
+/**
+ * What {@link filesFoundForImports} gave, as every tag asks for it. It holds for one transform of the
+ * file ({@link forgetFoundFor}), and until another macro is loaded.
+ */
+const foundForImports = new WeakMap<
+  ts.SourceFile,
+  { readonly version: number | undefined; readonly files: readonly string[] }
+>();
+
+/** Another package may be installed since the last transform of `sourceFile`. */
+export function forgetFoundFor(sourceFile: ts.SourceFile): void {
+  foundForImports.delete(sourceFile);
+}
+
+function filesFoundForImports(sourceFile: ts.SourceFile): readonly string[] {
+  const { version } = globalRegistry as { version?: number };
+  const known = foundForImports.get(sourceFile);
+  if (known && known.version === version) return known.files;
+  const files = sourceFile.statements.flatMap((stmt) => {
+    if (!ts.isImportDeclaration(stmt) && !ts.isExportDeclaration(stmt)) return [];
+    const { moduleSpecifier } = stmt;
+    if (!moduleSpecifier || !ts.isStringLiteral(moduleSpecifier)) return [];
+    return globalRegistry.filesFoundFor(moduleSpecifier.text, sourceFile.fileName);
+  });
+  foundForImports.set(sourceFile, { version, files });
+  return files;
+}
+
+/**
+ * The files that say which version of a macro `symbol` is. `on` is what it is written on, as in
+ * `ns.which`: the imports are those of `ns`.
+ */
+function filesSaying(
+  typeChecker: ts.TypeChecker,
+  sourceFile: ts.SourceFile,
+  symbol: ts.Symbol,
+  on?: ts.Expression
+): Iterable<string> {
+  return filesOfImport(typeChecker, sourceFile, symbol, namespacesIn(typeChecker, symbol, on));
+}
+
+/** What `symbol` is read from in `on`, the nearest first, each with the name that is read from it. */
+function* namespacesIn(
+  typeChecker: ts.TypeChecker,
+  symbol: ts.Symbol,
+  on: ts.Expression | undefined
+): Generator<{ symbol: ts.Symbol; member: string }> {
+  let member = symbol.name;
+  for (let at = on; at; ) {
+    const namespace = typeChecker.getSymbolAtLocation(at);
+    if (namespace) yield { symbol: namespace, member };
+    if (!ts.isPropertyAccessExpression(at)) return;
+    member = at.name.text;
+    at = at.expression;
   }
 }
 
@@ -797,16 +885,11 @@ export function fallbackNameLookupWithImports(
     ...candidatesFor(importedName, kind),
     ...(importedName === "default" ? candidatesFor(name, kind) : []),
   ];
-  return (
-    macroImportedFrom(
-      sourceFile,
-      name,
-      kind,
-      { module: imp.module, name: importedName },
-      candidates,
-      declaringModules
-    ) ?? undefined
-  );
+  const from = { module: imp.module, name: importedName };
+  const macro = macroImportedFrom(sourceFile, name, kind, from, candidates, declaringModules);
+  if (!macro) return undefined;
+  const files = globalRegistry.filesFoundFor(imp.module, sourceFile.fileName);
+  return globalRegistry.copyFor(macro, files);
 }
 
 /**
@@ -939,6 +1022,7 @@ function isModuleExport(decl: ts.Declaration): boolean {
  */
 function macroOfExportedObject(
   typeChecker: ts.TypeChecker,
+  sourceFile: ts.SourceFile,
   access: ts.PropertyAccessExpression,
   member: ts.Symbol,
   kind: MacroDefinition["kind"]
@@ -949,8 +1033,12 @@ function macroOfExportedObject(
     globalRegistry.getByModuleExport(module, `${name}.${text}`, kind);
   const named = typeChecker.getSymbolAtLocation(access.expression);
   for (const object of [named, objectWritingMember(typeChecker, member)]) {
-    const [found] = object ? exportsOf(typeChecker, object, (from) => !!macroOf(from)) : [];
-    if (found) return macroOf(found);
+    if (!object) continue;
+    const [found] = exportsOf(typeChecker, object, (from) => !!macroOf(from));
+    if (found) {
+      const files = filesSaying(typeChecker, sourceFile, object, access.expression);
+      return globalRegistry.copyFor(macroOf(found)!, files);
+    }
   }
   return undefined;
 }
@@ -1002,12 +1090,12 @@ export function lookupMacroByName(
   kind: MacroDefinition["kind"]
 ): MacroDefinition | undefined {
   const candidates = candidatesFor(name, kind);
-  if (candidates.length <= 1) return candidates[0];
+  if (candidates.length <= 1) return copySeenBy(sourceFile, candidates[0]);
   const scoped = candidates.filter((m) => m.module !== undefined);
   if (sourceFile) {
     for (const wildcard of [false, true]) {
       const imported = scoped.filter((m) => fileImports(sourceFile, m.module!, wildcard));
-      if (imported.length === 1) return imported[0];
+      if (imported.length === 1) return copySeenBy(sourceFile, imported[0]);
       if (imported.length > 1) {
         warnAmbiguous(sourceFile, name, kind, imported, "this file imports more than one of them");
         return undefined;
@@ -1096,9 +1184,23 @@ export function isMacroModuleImport(decl: ts.ImportDeclaration): boolean {
 
 /**
  * Core symbol resolution: follow aliases to find the original declaration,
- * then check if it comes from a known macro module.
+ * then check if it comes from a known macro module, and which version of it.
+ * `on` is what the name is written on, as in `ns.which`.
  */
 export function resolveSymbolToMacro(
+  typeChecker: ts.TypeChecker,
+  sourceFile: ts.SourceFile,
+  symbol: ts.Symbol,
+  macroName: string,
+  kind: MacroDefinition["kind"],
+  on?: ts.Expression
+): MacroDefinition | undefined {
+  const macro = macroOfSymbol(typeChecker, sourceFile, symbol, macroName, kind);
+  return macro && globalRegistry.copyFor(macro, filesSaying(typeChecker, sourceFile, symbol, on));
+}
+
+/** {@link resolveSymbolToMacro}, whichever version of the macro. */
+function macroOfSymbol(
   typeChecker: ts.TypeChecker,
   sourceFile: ts.SourceFile,
   symbol: ts.Symbol,
@@ -1363,7 +1465,7 @@ export function resolveMacroFromSymbol(
   }
 
   if (ts.isPropertyAccessExpression(node)) {
-    const macro = macroOfExportedObject(typeChecker, node, symbol, kind);
+    const macro = macroOfExportedObject(typeChecker, sourceFile, node, symbol, kind);
     if (macro) {
       if (onMacroImport) recordNamespaceQualifier(typeChecker, node, onMacroImport);
       return macro;
@@ -1379,14 +1481,21 @@ export function resolveMacroFromSymbol(
   // shares the checker's single `unknownSymbol` — so `Nullable<string>` and
   // `Readonly<{a:1}>` used to share one cache slot, and the second was
   // expanded by the first's macro (docs review W#23).
-  const cacheKey = `${symbolCacheId(symbol)}:${kind}:${macroName}`;
+  //
+  // And by what the name is written on, if a module exports it: two namespaces may lead to two
+  // versions of one macro.
+  const { Property, Method, Accessor } = ts.SymbolFlags;
+  const isMember = (symbol.flags & (Property | Method | Accessor)) !== 0;
+  const on = ts.isPropertyAccessExpression(node) && !isMember ? node.expression : undefined;
+  const written = on ? safeGetNodeText(on, sourceFile) : "";
+  const cacheKey = `${symbolCacheId(symbol)}:${kind}:${macroName}:${written}`;
   if (symbolMacroCache.has(cacheKey)) {
     const cached = symbolMacroCache.get(cacheKey) ?? undefined;
     if (cached && onMacroImport) recordNamespaceQualifier(typeChecker, node, onMacroImport);
     return cached;
   }
 
-  const result = resolveSymbolToMacro(typeChecker, sourceFile, symbol, macroName, kind);
+  const result = resolveSymbolToMacro(typeChecker, sourceFile, symbol, macroName, kind, on);
 
   symbolMacroCache.set(cacheKey, result ?? null);
 
