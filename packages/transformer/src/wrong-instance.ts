@@ -20,6 +20,7 @@ import {
   getOperatorString,
   hasTypeclassTag,
   operatorTypeclassesIn,
+  refusedArgument,
 } from "@typesugar/macros";
 import {
   type CheckWithDerivedCodeResult,
@@ -126,8 +127,8 @@ function withDerivedCode<N extends ts.Expression>(node: N, placeOf: PlaceOf) {
 
 /**
  * Is `d` of the expansion, at its place in the source, about an instance that typesugar wrote into
- * the call there too? The source check has that one with all its types, and says what is wrong with
- * it, at another place.
+ * the call there too, and that TypeScript refuses there? Then the source check says it, at another
+ * place. In JavaScript it can take one that the expansion refuses: a type it can't infer is `any`.
  */
 export function isAboutWrittenInstance(d: ts.Diagnostic, placeOf: PlaceOf): boolean {
   const { file, start } = d;
@@ -138,10 +139,9 @@ export function isAboutWrittenInstance(d: ts.Diagnostic, placeOf: PlaceOf): bool
     const written = n.arguments?.[index];
     if (!written || !decidingArguments(n).includes(written)) continue;
     const { node: call, checker } = withDerivedCode(n, placeOf);
-    const { flags } = checker.getTypeAtLocation(call.arguments![index]);
-    // In the place of an instance that wasn't found yet.
-    if (flags & ts.TypeFlags.Undefined) continue;
-    if (functionCalled(checker, call) === called) return true;
+    if (functionCalled(checker, call) === called && refusedArgument(checker, call, index)) {
+      return true;
+    }
   }
   return false;
 }
