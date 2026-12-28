@@ -264,8 +264,7 @@
           inputs:
             "A function with a parameter <code>ME: MonadError&lt;F, string> = implicit()</code>.",
           outputs: "The call, and the type that its place wants.",
-          decisions:
-            "Open: does the function name its instance (B, recommended), do <code>ok</code> and <code>err</code> find it with nothing in the signature (A), or are they library functions beside B's signature (C)? The steps below are the same.",
+          decisions: "The function names its instance, as in Scala (Dean, 28 December 2026).",
           checks:
             "The programs in the PEP: <code>half</code> for Either and a type of the user's own, <code>one</code> for Option and Promise.",
         },

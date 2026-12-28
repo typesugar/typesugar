@@ -254,9 +254,11 @@ Waves 4–7 are smaller and can follow.
 
 ## Wave 4: the return type picks the instance
 
-**Diagram:** [flow](PEP-062-wave-4-flow.html) (open in a browser; click a step). **Status:** design, 28 December 2026. Nothing on `main` yet. **Open, for Dean:** [does the function name its instance?](#open-does-the-function-name-its-instance) Later, before pull request 6: [a typeclass that can only fail](#open-later-a-typeclass-that-can-only-fail).
+**Diagram:** [flow](PEP-062-wave-4-flow.html) (open in a browser; click a step). **Status:** design, 28 December 2026. Nothing on `main` yet. **Open, before pull request 6:** [a typeclass that can only fail](#open-a-typeclass-that-can-only-fail).
 
 A function can be generic in the type constructor it returns. The call says which one is wanted, that gives the instance, and specialization writes the instance's code in. A missing instance is a compile error. This is how Scala does it (Dean, 28 December 2026).
+
+The function names its instance, as an `= implicit()` parameter ([decision](#decisions)):
 
 ```typescript
 import "typesugar/required";
@@ -281,37 +283,6 @@ const c: Promise<number> = one(); // Promise.resolve(1)
 | ------------------------------------------- | -------------------------------------------------------------------------------- | ---------------------------- |
 | `const a: Either<string, number> = half(4)` | TS9001: `F` is taken to be the whole type, `Either<string, number>`              | `F` is `EitherF<string>`     |
 | `const b: Option<number> = one<OptionF>()`  | The instance is found and written in, but TypeScript refuses the result (TS2740) | Works, and `one()` is enough |
-
-### Open: does the function name its instance?
-
-Dean decides. The [earlier decision](#decisions) says that `ok(x)` and `err(e)` find the instance by themselves in a function that returns `F<A>`. That can be read in two ways, A and C. The caller writes the same in all three.
-
-```typescript
-// A. Nothing in the signature
-function half<F>(n: number): F<number> {
-  return n % 2 ? err("odd") : ok(n / 2);
-}
-
-// B. The function names its instance (recommended)
-function half<F>(n: number, ME: MonadError<F, string> = implicit()): F<number> {
-  return n % 2 ? ME.raiseError("odd") : ME.pure(n / 2);
-}
-
-// C. B's signature, with ok and err as library functions that take an instance themselves
-function half<F>(n: number, ME: MonadError<F, string> = implicit()): F<number> {
-  return n % 2 ? err("odd") : ok(n / 2);
-}
-```
-
-|                                         | A                                                                                                | B                                | C                                                                               |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------ | -------------------------------- | ------------------------------------------------------------------------------- |
-| For it                                  | The shortest. The error type can follow the call: a `string` for Either, a rejection for Promise | Scala's form                     | B, with names that people know                                                  |
-| What the signature says                 | Nothing: that it can fail, and with what, is only in the body                                    | `MonadError<F, string>`          | As B                                                                            |
-| What typesugar needs beyond this wave   | A hidden parameter in the function, its `.d.ts` and each call, worked out from the body          | Nothing                          | An instance for `MonadError` has to serve for `Applicative` ([limits](#limits)) |
-| Another instance, for example in a test | No                                                                                               | `half(4, mine)`                  | `half(4, mine)`                                                                 |
-| Price                                   | A second way to ask for an instance, next to `implicit()`                                        | One parameter in the declaration | `ok(x)` and `ME.pure(x)` do one job                                             |
-
-**Recommendation: B.** The signature says that the function can fail and with what, and nothing hidden has to be added to it. C can be added later without changing a line of B. A shorter form for the parameter is the open question on [context bounds](#open-questions), and would serve every typeclass. Nothing in the pull requests below depends on the answer.
 
 ### How it works
 
@@ -439,7 +410,7 @@ What code that uses it gets, the same on the three versions ([programs and resul
 
 The old mechanism (`registerResultSource`, `ResultAlgebra`) is removed in a pull request of its own: nothing registers with it any more, so it does nothing. The typeclasses move from fp to std with the data types, in Wave 2 of this PEP. Neither package has a `Result` type yet; it gets its instance when Wave 2 adds it.
 
-### Open later: a typeclass that can only fail
+### Open: a typeclass that can only fail
 
 One `half` can't serve both Either and Promise. `MonadError<F, string>` can't be had for Promise, because its `handleErrorWith` would promise a `string` that a rejection needn't be, and the error of `MonadThrow` is `unknown`. A typeclass with `raiseError` and no handler (Cats has it as `Raise`) would do it. Recommended. It adds a typeclass, so Dean decides, before pull request 6.
 
@@ -497,18 +468,25 @@ One `half` can't serve both Either and Promise. `MonadError<F, string>` can't be
   - fp's two Options (`data/option` and `zero-cost`'s `ZeroCostOption`, both `T | null`)
     merge into one std `Option`. (`ZeroCostOption` was removed before 1.0, leaving
     `data/option`.)
+- **A generic function names its instance** (Dean, 2026-12-28): `ME: MonadError<F, E> = implicit()`,
+  with `ME.pure(x)` and `ME.raiseError(e)` in the body. It is explicit, and what Scala does: the
+  signature says that the function can fail and with what, and a test can pass another instance.
+  There are no `ok(x)` and `err(e)` that find an instance by themselves. This replaces that part of
+  the next decision. Library functions `ok` and `err` with an `= implicit()` parameter of their own
+  could be added later, without a change to code written this way.
 - **`ApplicativeError` and `MonadError` move to std and replace `ResultAlgebra`** (Dean,
   2026-10-21). Return-type specialization (row 10) is `pure` plus `raiseError` with the
-  typeclass taken out, keyed by type name. Instead, `ok(x)` / `err(e)` in a function
-  returning `F<A>` resolve `ApplicativeError<F, E>` from scope and inline it:
+  typeclass taken out, keyed by type name. Instead, the instance of `ApplicativeError<F, E>` or
+  `MonadError<F, E>` is resolved from scope and inlined. (Until 2026-12-28 this said that `ok(x)` /
+  `err(e)` in a function returning `F<A>` do it; see the decision above.)
 
-  | Type      | Instance                                   | E              | `err(e)` compiles to      |
-  | --------- | ------------------------------------------ | -------------- | ------------------------- |
-  | Result    | MonadError                                 | its error type | `{ ok: false, error: e }` |
-  | Either    | MonadError                                 | its Left type  | `{ left: e }`             |
-  | Option    | MonadError                                 | `void`         | `null`                    |
-  | Validated | ApplicativeError only (accumulates errors) | its error type | `Invalid(e)`              |
-  | Promise   | MonadError                                 | `unknown`      | `Promise.reject(e)`       |
+  | Type      | Instance                                   | E              | `raiseError(e)` compiles to |
+  | --------- | ------------------------------------------ | -------------- | --------------------------- |
+  | Result    | MonadError                                 | its error type | `{ ok: false, error: e }`   |
+  | Either    | MonadError                                 | its Left type  | `{ left: e }`               |
+  | Option    | MonadError                                 | `void`         | `null`                      |
+  | Validated | ApplicativeError only (accumulates errors) | its error type | `Invalid(e)`                |
+  | Promise   | MonadError                                 | `unknown`      | `Promise.reject(e)`         |
 
   Effect's instance lives in `@typesugar/effect`, and IO's stays in fp. Third-party result
   types take part by providing an instance. Generic code (`ME: MonadError<F, E> =
