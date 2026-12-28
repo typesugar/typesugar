@@ -143,6 +143,7 @@ export {
   typeclassRefOfSymbol,
   typeclassModuleOf,
   isDeclaredOnlyInDefaultLib,
+  isDefaultLibFile,
   packageNameOfSourceFile,
   packageEntriesOf,
   packageFolderOf,
@@ -238,6 +239,7 @@ export {
   mappedTypeSource,
   isErrorType,
   isInstantiable,
+  isMappedType,
   isMissingMarker,
   isShortCircuitUndefined,
   mappedTypeConstraint,
@@ -606,7 +608,6 @@ export {
   findErasedReads,
   type CheckedTree,
   type ErasedReads,
-  type KeptImport,
 } from "./erased-expression.js";
 
 // Performance profiling (moved from @typesugar/transformer in PEP-056 Wave 3 --

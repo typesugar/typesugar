@@ -147,15 +147,11 @@ export { transformCode, type TransformCodeOptions, type TransformCodeResult } fr
 // The legacy @typesugar/transformer delegates here instead of keeping a clone.
 export {
   tryAutoSpecialize,
-  tryReturnTypeDrivenSpecialize,
   tryInlineDerivedInstanceCall,
   eliminateDeadDerivedInstances,
   resolveAutoSpecFunctionBody,
   rewriteDictCallsForAutoSpec,
   inlineAutoSpecializeForHoisting,
-  specializeForResultAlgebra,
-  rewriteResultCalls,
-  getContextualTypeForCall,
   isInlinedCallSite,
   hasInlinedCallSites,
 } from "./specialization.js";

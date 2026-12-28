@@ -2,7 +2,6 @@
  * Tests for auto-specialization infrastructure:
  * - Phase 1: Early-return flattening to ternary expressions
  * - Phase 2: Deduplication / hoisting via SpecializationCache
- * - Phase 3: Return-type-driven auto-specialization with Result algebras
  */
 
 import { describe, it, expect, beforeAll } from "vitest";
@@ -15,16 +14,7 @@ import {
   flattenReturnsToExpression,
   SpecializationCache,
   createHoistedSpecialization,
-  registerResultAlgebra,
-  getResultAlgebras,
-  registerResultSource,
-  getResultSources,
-  type ResultAlgebra,
-  type DeclarationRef,
 } from "@typesugar/macros";
-// Built-in Result algebras live with their owning packages (PEP-055 Phase D):
-import { optionResultAlgebra, eitherResultAlgebra } from "@typesugar/fp/macros";
-import { promiseResultAlgebra } from "@typesugar/std/macros";
 import { globalHygiene, HygieneContext } from "@typesugar/core";
 
 // Shared program and transform context — ts.createProgram() is expensive (~1-2s),
@@ -411,145 +401,6 @@ describe("Phase 2: Deduplication / Hoisting", () => {
       const file = ts.createSourceFile("a.ts", "", ts.ScriptTarget.Latest);
       const text = ts.createPrinter().printNode(ts.EmitHint.Unspecified, decl, file);
       expect(text.replace(/\s+/g, " ")).toBe("function __fn_Array() { return null; }");
-    });
-  });
-});
-
-// ============================================================================
-// Phase 3: Result Algebra Tests
-// ============================================================================
-
-describe("Phase 3: Result Algebra", () => {
-  describe("ResultAlgebra registry", () => {
-    // Algebras name their targets by declaration (PEP-062), so look one up by
-    // the DeclarationRef it targets.
-    const algebraFor = (ref: DeclarationRef) =>
-      getResultAlgebras().find((a) =>
-        a.targetTypes.some((t) => JSON.stringify(t) === JSON.stringify(ref))
-      );
-
-    it("should have Option algebra registered by default", () => {
-      const algebra = algebraFor({ module: "@typesugar/fp", name: "Option" });
-      expect(algebra).toBeDefined();
-      expect(algebra!.name).toBe("Option");
-    });
-
-    it("should have Either algebra registered by default", () => {
-      const algebra = algebraFor({ module: "@typesugar/fp", name: "Either" });
-      expect(algebra).toBeDefined();
-      expect(algebra!.name).toBe("Either");
-    });
-
-    it("should have Promise algebra registered by default", () => {
-      const algebra = algebraFor({ global: "Promise" });
-      expect(algebra).toBeDefined();
-      expect(algebra!.name).toBe("Promise");
-    });
-
-    it("should return undefined for unregistered type", () => {
-      expect(algebraFor({ module: "unknown-lib", name: "UnknownType" })).toBeUndefined();
-    });
-
-    it("should allow registering custom algebras and Result sources", () => {
-      const target: DeclarationRef = { module: "custom-lib", name: "CustomResult" };
-      const customAlgebra: ResultAlgebra = {
-        name: "CustomResult",
-        targetTypes: [target],
-        rewriteOk: (ctx, value) => value,
-        rewriteErr: (ctx, error) => ctx.factory.createNull(),
-        preservesError: false,
-      };
-
-      registerResultAlgebra(customAlgebra);
-      expect(algebraFor(target)!.name).toBe("CustomResult");
-
-      registerResultSource({
-        name: "CustomSource",
-        type: { module: "custom-lib", name: "Result" },
-        ok: [{ module: "custom-lib", name: "Result.ok" }],
-        err: [{ module: "custom-lib", name: "Result.err" }],
-      });
-      expect(getResultSources().map((src) => src.name)).toContain("CustomSource");
-    });
-  });
-
-  describe("Option algebra rewrite rules", () => {
-    let ctx: MacroContextImpl;
-
-    beforeAll(() => {
-      ctx = createSharedCtx();
-    });
-
-    it("should rewrite ok(value) to value", () => {
-      const value = ts.factory.createNumericLiteral(42);
-      const result = optionResultAlgebra.rewriteOk(ctx, value);
-
-      // For Option, ok(v) -> v
-      expect(result).toBe(value);
-    });
-
-    it("should rewrite err(e) to null", () => {
-      const error = ts.factory.createStringLiteral("error message");
-      const result = optionResultAlgebra.rewriteErr(ctx, error);
-
-      // For Option, err(e) -> null
-      expect(result.kind).toBe(ts.SyntaxKind.NullKeyword);
-    });
-  });
-
-  describe("Either algebra rewrite rules", () => {
-    let ctx: MacroContextImpl;
-
-    beforeAll(() => {
-      ctx = createSharedCtx();
-    });
-
-    it("should rewrite ok(value) to { _tag: 'Right', right: value }", () => {
-      const value = ts.factory.createNumericLiteral(42);
-      const result = eitherResultAlgebra.rewriteOk(ctx, value);
-
-      // For Either, ok(v) -> { _tag: "Right", right: v }
-      expect(ts.isObjectLiteralExpression(result)).toBe(true);
-      const obj = result as ts.ObjectLiteralExpression;
-      expect(obj.properties).toHaveLength(2);
-    });
-
-    it("should rewrite err(e) to { _tag: 'Left', left: e }", () => {
-      const error = ts.factory.createStringLiteral("error");
-      const result = eitherResultAlgebra.rewriteErr(ctx, error);
-
-      // For Either, err(e) -> { _tag: "Left", left: e }
-      expect(ts.isObjectLiteralExpression(result)).toBe(true);
-      const obj = result as ts.ObjectLiteralExpression;
-      expect(obj.properties).toHaveLength(2);
-    });
-  });
-
-  describe("Promise algebra rewrite rules", () => {
-    let ctx: MacroContextImpl;
-
-    beforeAll(() => {
-      ctx = createSharedCtx();
-    });
-
-    it("should rewrite ok(value) to Promise.resolve(value)", () => {
-      const value = ts.factory.createNumericLiteral(42);
-      const result = promiseResultAlgebra.rewriteOk(ctx, value);
-
-      // For Promise, ok(v) -> Promise.resolve(v)
-      expect(ts.isCallExpression(result)).toBe(true);
-      const call = result as ts.CallExpression;
-      expect(ts.isPropertyAccessExpression(call.expression)).toBe(true);
-    });
-
-    it("should rewrite err(e) to Promise.reject(e)", () => {
-      const error = ts.factory.createStringLiteral("error");
-      const result = promiseResultAlgebra.rewriteErr(ctx, error);
-
-      // For Promise, err(e) -> Promise.reject(e)
-      expect(ts.isCallExpression(result)).toBe(true);
-      const call = result as ts.CallExpression;
-      expect(ts.isPropertyAccessExpression(call.expression)).toBe(true);
     });
   });
 });

@@ -24,6 +24,7 @@ import {
   cloneNodeDeep,
   declaringFiles,
   filesOfImport,
+  isDefaultLibFile,
   isProjectSource,
   eraseStatement,
 } from "@typesugar/core";
@@ -1216,11 +1217,12 @@ function macroOfSymbol(
   const { Function, Variable, Class, Interface, TypeAlias } = ts.SymbolFlags;
   const isExportable =
     (resolved.flags & (Function | Variable | Class | Interface | TypeAlias)) !== 0;
-  if (!wasImported && !isExportable) return undefined;
+  const files = declaringFiles(resolved);
+  // Nor is a global of TypeScript's library, such as `Array`, to which a package may add members.
+  if (!wasImported && (!isExportable || files.some(isDefaultLibFile))) return undefined;
   // Asked only where a macro is found: it reads the declarations (PEP-072).
   const isExported = () => wasImported || !!resolved.getDeclarations()?.some(isModuleExport);
 
-  const files = declaringFiles(resolved);
   if (files.length === 0) {
     // Under `moduleResolution: node10` typesugar's own re-exports lead nowhere.
     return (
