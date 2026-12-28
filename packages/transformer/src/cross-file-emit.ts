@@ -49,6 +49,7 @@ import {
   isProjectSource,
   declaresForOthers,
 } from "@typesugar/core";
+import { packageOf } from "@typesugar/transformer-core";
 import { filesForAll, moduleGraphOf } from "./module-graph.js";
 
 type EmitFile = (target?: ts.SourceFile) => ts.EmitResult;
@@ -331,13 +332,18 @@ const emittedOf = (program: ts.Program): Emitted => ({
   libraryTypes: libraryTypesOf(program),
 });
 
-/** The `@opaque` types of libraries, each with the module that its functions are imported from. */
-const libraryTypesOf = (program: ts.Program): string =>
-  getProgramTypeRewrites(program)
-    .filter((entry) => program.getSourceFile(entry.declarationFile)?.isDeclarationFile)
-    .map((entry) => `${entry.declarationFile} ${entry.typeName} ${entry.sourceModule}`)
-    .sort()
-    .join("\n");
+/** The `@opaque` types of libraries, and what decides which modules their functions are imported from. */
+const libraryTypesOf = (program: ts.Program): string => {
+  const types: string[] = [];
+  const libraries = new Map<string, unknown>();
+  for (const { declarationFile, typeName } of getProgramTypeRewrites(program)) {
+    if (!program.getSourceFile(declarationFile)?.isDeclarationFile) continue;
+    types.push(`${declarationFile} ${typeName}`);
+    const library = packageOf(program, declarationFile);
+    if (library) libraries.set(library.root, library.json);
+  }
+  return JSON.stringify([types.sort(), ...[...libraries].sort()]);
+};
 
 function changesBetween(before: Emitted, now: Emitted): Changes {
   const text = new Set<string>();
