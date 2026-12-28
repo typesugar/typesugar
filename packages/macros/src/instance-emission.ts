@@ -20,14 +20,14 @@ import {
   typeToPortableTypeNode,
 } from "@typesugar/core";
 import type { InstanceType } from "./generic-instance.js";
-import { isTakenApart, nameOf, type Found, type Part } from "./instance-lookup.js";
+import { isTakenApart, nameOf, otherTypesOf, type Found, type Part } from "./instance-lookup.js";
 import { buildInstanceReference, buildInstanceReferenceAt } from "./instance-resolver.js";
 import {
   resolveTypeclassNameAt,
   sameTypeclassRef,
   typeclassCacheKey,
 } from "./typeclass-identity.js";
-import { isSameType } from "./type-matching.js";
+import { isSameType } from "./same-type.js";
 
 /** Starts a scope for names, and has statements that always run in order. */
 type Container = ts.SourceFile | ts.Block | ts.ModuleBlock;
@@ -46,7 +46,8 @@ export function buildFound(ctx: MacroContext, found: Found, site: UseSite): ts.E
   if (!resolved.generic) return reference(ctx, found, site);
   const made = makerCall(ctx, found, site);
   const container = containerOf(ctx, found, site);
-  const annotation = container && instanceTypeNode(ctx, found.sought, container);
+  const annotation =
+    container && instanceTypeNode(ctx, found.sought, container, otherTypesOf(ctx, found));
   // In a `switch` clause without braces nothing always runs first, and a type that the file can't
   // name can't be written: built at each use.
   if (!annotation) return made;
@@ -161,13 +162,15 @@ function firstAsked({ sourceFile, typeChecker }: MacroContext, type: ts.Type): n
 /** What tells one instance from another: its declaration and those it is made of, and its type. */
 function keyOf(ctx: MacroContext, part: Part): string {
   const { typeclass, type } = part.sought;
+  const others = isTakenApart(part) ? [] : otherTypesOf(ctx, part);
+  const types = [type, ...others].map((t) => (t ? firstAsked(ctx, t) : "?"));
   const made = isTakenApart(part)
     ? ""
     : [
         `${part.instance.resolved.sourceModule}\0${part.instance.resolved.exportName}`,
         ...part.needs.map((need) => keyOf(ctx, need)),
       ].join(", ");
-  return `${typeclassCacheKey(typeclass)}<${firstAsked(ctx, type)}>(${made})`;
+  return `${typeclassCacheKey(typeclass)}<${types.join()}>(${made})`;
 }
 
 // ============================================================================
@@ -275,15 +278,17 @@ function isCutShort(node: ts.Node): boolean {
 function instanceTypeNode(
   ctx: MacroContext,
   { typeclass, type }: InstanceType,
-  container: Container
+  container: Container,
+  others: readonly (ts.Type | undefined)[] = []
 ): ts.TypeNode | undefined {
   const { typeChecker: checker, program, sourceFile, factory: f } = ctx;
   try {
-    const argument = writtenType(ctx, type, container);
-    if (!argument) return undefined;
+    const all = [type, ...others].map((t) => t && writtenType(ctx, t, container));
+    if (all.includes(undefined)) return undefined;
+    const written = all as ts.TypeNode[];
     const here = resolveTypeclassNameAt(checker, typeclass.name, container, program);
     if (here && sameTypeclassRef(here, typeclass)) {
-      return f.createTypeReferenceNode(typeclass.name, [argument]);
+      return f.createTypeReferenceNode(typeclass.name, written);
     }
     const from = typeclass.symbol && importOf(program, checker, sourceFile, typeclass.symbol);
     return (
@@ -292,7 +297,7 @@ function instanceTypeNode(
         f.createLiteralTypeNode(f.createStringLiteral(from.module)),
         undefined,
         f.createIdentifier(from.name),
-        [argument]
+        written
       )
     );
   } catch (e) {

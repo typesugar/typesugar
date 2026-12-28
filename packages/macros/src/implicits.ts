@@ -68,19 +68,18 @@ import {
   findInstanceForArguments,
 } from "./instance-resolver.js";
 import {
-  isTypeReference,
   matchTypeParameters,
   mentions,
   mentionsTypeParameter,
   namesOne,
   isEmptyValue,
-  holdsUnknown,
-  sameTypeArgument,
+  holds,
   servesFor,
   typeclassArguments,
   typeParameterUses,
   type WantedArgument,
 } from "./type-arguments.js";
+import { isSameType, isTypeReference } from "./same-type.js";
 import { summonInstanceExpression } from "./typeclass.js";
 import { BindingTypes } from "./binding-types.js";
 import { programHasImplicits, reportUnfilledDefaults } from "./unfilled-implicits.js";
@@ -277,7 +276,7 @@ function findInImplicitScope(
     .reverse()
     .filter((entry) => sameTypeclassRef(entry.typeclass, typeclass));
   const same = (own: ts.Type, wanted: ts.Type | undefined) =>
-    wanted !== undefined && sameTypeArgument(checker, own, wanted);
+    wanted !== undefined && isSameType(checker, own, wanted);
   const exact = entries.find(
     (entry) =>
       (entry.type ? same(entry.type, type) : entry.typeText === checker.typeToString(type)) &&
@@ -549,7 +548,7 @@ function implicitRequests(
     if (!own.includes(parameter)) return false;
     const { by, from, complete } = evidence(parameter);
     if (by !== "call" || !complete) return false;
-    const holds = ({ declared, arg }: Evidence["from"][number]): boolean => {
+    const hasUnknown = ({ declared, arg }: Evidence["from"][number]): boolean => {
       if (isEmptyNew(arg)) return false;
       const type = checker.getTypeAtLocation(arg);
       const there = new Set<ts.Type | null | undefined>();
@@ -557,9 +556,9 @@ function implicitRequests(
         if (p === parameter && !taken) there.add(t);
       });
       if ([...there].some((t) => t && t.flags & Unknown)) return true;
-      return (there.size === 0 || there.has(undefined)) && holdsUnknown(checker, type);
+      return (there.size === 0 || there.has(undefined)) && holds(checker, type, Unknown);
     };
-    return !!(actual.flags & Never) || !from.some(holds);
+    return !!(actual.flags & Never) || !from.some(hasUnknown);
   };
   const bindings = once(() => new BindingTypes(checker));
   return (index) => {

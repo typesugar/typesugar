@@ -301,6 +301,41 @@ The output keeps each instance that is built in a variable, and fills it on firs
 
 **What can be one.** Each parameter is a typeclass applied to one of the function's own type parameters, the return type is written, and each type parameter is part of the type that it makes an instance for. One that asks for a value, such as `eqBy<A>(key: (a: A) => string)`, can't: typesugar can only pass instances. A tag on a function that can't work is an error, [TS9012](/errors/TS9012), which says why. A generic instance can always be called by hand, `showSet(showNumber)`.
 
+**For several types.** A typeclass can be applied to more than one type, and so can its generic instance. The first type is what it is found by, so it has to mention every type parameter:
+
+```typescript
+/** @typeclass */
+interface Lookup<M, K, V> {
+  get(m: M, key: K): V | undefined;
+}
+
+/** @impl */
+export function mapLookup<K, V>(): Lookup<Map<K, V>, K, V> {
+  return { get: (m, key) => m.get(key) };
+}
+```
+
+The first type finds the instance, and TypeScript checks the others at the call. If an instance makes an `A[]` from a `Set<A>`, a `Set<number>` gives a `number[]` or a `readonly number[]`, but no `string[]`. Where several instances are for the first type, the one that can give what the call needs is used: one that makes a `Map` isn't used for a list. If only the types in their functions differ, as for a `Promise<A>` and a `Promise<A[]>`, that is TS9052, and you pass the one you mean.
+
+`summon` has no call for TypeScript to check, so write the instance's own types there: `summon<Convert<Set<number>, number[]>>()`, not `readonly number[]`. It has to be a type with a name: for an instance that makes a `{ run(): A }`, `summon` finds nothing. A type that is worked out from the first, such as `keyof R`, is taken as you write it.
+
+**For every type under a bound.** `Schema<S, …>` for each `S` that extends `ZodType`, whichever of Zod's classes it is:
+
+```typescript
+/** @impl */
+export function zodSchema<S extends ZodType>(): Schema<S, output<S>> {
+  return { parse: (schema, value) => schema.parse(value) };
+}
+```
+
+The bound has to say something. `S` alone and `S extends {}` would fit nearly every type, so they are TS9012. So is a bound with `null` or `undefined` in it, such as `S extends string | null`. A value of type `any` or `never` meets no bound.
+
+An instance for a bound covers its types, as `Eq<string>` covers `"a"`. So one for the type itself comes before it, and a narrower bound comes before a wider one. A bound can also be narrower than the type of another instance: for a `UserId`, which is a string, `S extends UserId` comes before `Eq<string>`.
+
+A bound is met by what a type has, as everywhere in TypeScript, not by its class. If `class NotFound extends HttpError {}` adds no members, an instance for `S extends NotFound` also serves an `HttpError`. A private member or a brand keeps others out. TypeScript is laxer in two places where typesugar isn't: a branded string doesn't meet `S extends object`, and a plain `number` doesn't meet an enum.
+
+Another instance can't ask for one of several types yet: `K` of a `Map<K, V>` can need an `Eq<K>`, but not a `Lookup<…>`.
+
 **What is missing is shown at the end of the chain**, and only that needs an instance:
 
 ```

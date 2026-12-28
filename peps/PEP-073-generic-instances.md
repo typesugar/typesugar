@@ -146,7 +146,7 @@ A tagged function must meet these rules. Otherwise it is a new error, **TS9012**
 | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Every parameter is a typeclass applied to one of the function's own type parameters                  | `eqBoxBy<A>(f: (a: A, b: A) => boolean)`; `eqBoxOfSet<A>(E: Eq<Set<A>>)` | typesugar can only pass instances, and [resolution has to end](#recursion). A typeclass has a `@typeclass` tag, unless it is the one in the head: the function's own tag says that of it                              |
 | Each of those type parameters occurs in the head                                                     | `eqBox<A, B>(E: Eq<B>): Eq<Box<A>>`                                      | Nothing would say what `B` is                                                                                                                                                                                         |
-| The head is a named type, an array or a tuple, and so is each part of it with a type parameter in it | `Eq<A>`; `Eq<{ v: A }>`; `Eq<Pair<A, A \| null>>`                        | A bare `A` fits every type, itself included. `{ v: A }` has nothing to match by identity. An alias gives it a name: `Pair<A, Maybe<A>>`                                                                               |
+| The head is a named type, an array or a tuple, and so is each part of it with a type parameter in it | `Eq<A>`; `Eq<{ v: A }>`; `Eq<Pair<A, A \| null>>`                        | A bare `A` fits every type, itself included; one with a bound, `S extends ZodType`, can be the head (PEP-076). `{ v: A }` has nothing to match by identity. An alias gives it a name: `Pair<A, Maybe<A>>`             |
 | The head isn't a union with `null` or `undefined`                                                    | `Eq<Maybe<A>>`, where `type Maybe<A> = A \| null`                        | TypeScript merges it with the `undefined` of an optional field and forgets the `Maybe`, so the instance would serve some fields and silently not others. A derive [takes such a type apart](#requirements-and-fields) |
 | A constraint is either free of the other type parameters or is one of them (`B extends A`)           | `V extends Record<K, number>`                                            | Checking it needs `Record<K, number>` with `K` filled in, and [the checker layer can't make a type](#typescript-7)                                                                                                    |
 
@@ -203,7 +203,7 @@ A concrete instance fits its own type, and also **covers** two kinds of others:
 
 ### Which one wins
 
-1. **The best match.** An instance for the type itself beats one for another type that it covers. A more specific head beats a more general one: the general one fits the specific head too, and not the reverse. With a typeclass of several types, `Conv<A, B>`, an instance is better if it is at least as good for every type and better for one.
+1. **The best match.** An instance for the type itself beats one for another type that it covers. A more specific head beats a more general one: the general one fits the specific head too, and not the reverse. An instance for a bound covers what meets it, and is as general as the bound (PEP-076). With a typeclass of several types, `Conv<A, B>`, an instance is better if it is at least as good for every type and better for one.
 2. **If neither matches better, the nearest**, by the list above.
 3. **If they are equally near, TS9052**, which names both.
 
@@ -367,7 +367,7 @@ Two types are refused, each with an error that names the field:
 
 ### Left out
 
-- Type constructors (`Monad<OptionT<M>>`) and typeclasses with several parameters.
+- Type constructors (`Monad<OptionT<M>>`) and, until PEP-076, typeclasses with several parameters.
 - `a.equals(b)` on a `Set` or a `Date`, which is TS2339 even with an instance.
 
 ## Errors
