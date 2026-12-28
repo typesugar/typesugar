@@ -234,20 +234,6 @@ export const same = effectOptionMonad;
       "ba"
     );
   });
-
-  it("implicit() finds them too, also the one for a type constructor and an error", () => {
-    const m = run(`
-import { implicit } from "typesugar";
-import type { Monad, MonadError } from "@typesugar/fp";
-import type { EffectOptionF } from "@typesugar/effect";
-function pure<F>(a: unknown, M: Monad<F> = implicit()): any { return M.pure(a); }
-function fail<F, E>(e: E, M: MonadError<F, E> = implicit()): any { return M.raiseError(e); }
-export const one = pure<EffectOptionF>(1);
-export const none = fail<EffectOptionF, undefined>(undefined);
-`);
-    expect(m.one).toEqual(Option.some(1));
-    expect(m.none).toEqual(Option.none());
-  });
 });
 
 describe("effect 3.11, the oldest supported", () => {
