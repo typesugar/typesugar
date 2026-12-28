@@ -733,6 +733,39 @@ describe("resolveSymbolToMacro", () => {
     expect(resolved).toBe(macro);
   });
 
+  const NAMES = `declare function impl(): void;
+declare function other(): void;
+export { impl as ir_named, other as ir_other };
+`;
+  it.each([
+    ["the package's import", `import { ir_named } from "@typesugar/test";\nir_named();\n`, "macro"],
+    ["a namespace", `import * as T from "@typesugar/test";\nT.ir_named();\n`, "macro"],
+    ["the project's re-export", `import { ir_named } from "./same";\nir_named();\n`, "macro"],
+    ["a re-export of something else", `import { ir_named } from "./other";\nir_named();\n`, "none"],
+    ["the same, as a namespace", `import * as O from "./other";\nO.ir_named();\n`, "none"],
+  ])("a macro that is declared under another name, through %s", (_how, text, expected) => {
+    const macro = defineExpressionMacro({
+      name: "ir_named",
+      module: "@typesugar/test",
+      expand: () => ts.factory.createNumericLiteral(0),
+    });
+    globalRegistry.register(macro);
+
+    const { typeChecker, files } = buildProgram({
+      "/proj/main.ts": text,
+      "/proj/same.ts": `export { ir_named } from "@typesugar/test";\n`,
+      "/proj/other.ts": `export { ir_other as ir_named } from "@typesugar/test";\n`,
+      "/proj/node_modules/@typesugar/test/index.d.ts": NAMES,
+    });
+    const main = files.get("/proj/main.ts")!;
+    const { expression } = main.statements[1] as ts.ExpressionStatement;
+    const callee = (expression as ts.CallExpression).expression;
+    const sym = typeChecker.getSymbolAtLocation(callee)!;
+    expect(resolveSymbolToMacro(typeChecker, main, sym, "ir_named", "expression")).toBe(
+      expected === "macro" ? macro : undefined
+    );
+  });
+
   it("returns undefined for a local symbol with no module declaration", () => {
     // A user-defined local function named the same as a registered macro
     // should NOT be resolved as a macro — guards against false matches.

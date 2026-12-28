@@ -750,6 +750,7 @@ const grid = [[1, 2], [3]];
       // Any key of a record, and functions under names that the call gives.
       `(["clone"] as const).fromNames(() => () => "own")!`,
       `((): Record<string, () => string>[] => [{ clone: () => "own" }])().head()!`,
+      "((): { [k: `cl${string}`]: () => string }[] => [{ clone: () => 'own' }])().head()!",
     ])("the value's own method runs, with a warning: %s", (expr) => {
       const { logged, diagnostics } = run(`${PARTS_HEAD}log(${expr}.clone());`);
       expect(logged).toEqual(["own"]);
