@@ -945,9 +945,12 @@ function resolveFromLocalScope(
   // a `@impl` const that is in local scope but NOT exported is still
   // found — and found independent of declaration order. This is the registry-free
   // replacement for instances the global registry used to provide.
+  // remove-in 0.7.0: `isInFile`, with TS9054. 0.5 didn't look in the file's namespaces.
+  const isInFile = (inst: ScannedInstance): boolean =>
+    isTagNeeded() || !inst.exportName.includes(".");
   const allScanned = scanner
     .scanLocalFile(typeChecker, sourceFile, ctx.program, scanWarnings(ctx), ref)
-    .filter((inst) => isWorkingInstance(ctx, inst));
+    .filter((inst) => isInFile(inst) && isWorkingInstance(ctx, inst));
   const scanned =
     excludeLocal === undefined
       ? allScanned

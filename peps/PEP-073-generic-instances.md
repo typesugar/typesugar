@@ -182,6 +182,8 @@ The functions:
 
 **An import names an instance only if it is of the instance itself.** `import { Get }` doesn't name `Get.string`, a member of the typeclass's namespace, nor does `import { Instances }` name `Instances.eqMoney`. So such a member is in place 3, or in place 4 if it is of the typeclass's package. To choose one, the file gives it a name: `/** @impl */ const getString: Get<string> = Get.string`.
 
+What a namespace of the file exports, `Point.show`, is in place 1, as the file's other declarations are.
+
 A type's own companion, `Money.Eq`, an instance for `Money` itself, is found through the type, and is as near as the type's name is. If the file doesn't have the name, it counts as place 4. That of a type declared in a function, or in another block, is usable only where the type's name can be read. There it competes as any other instance does.
 
 ### Which instances fit

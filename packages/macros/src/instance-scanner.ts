@@ -1138,7 +1138,7 @@ export class InstanceScanner {
 
   /**
    * Scan a source file's TOP-LEVEL declarations for typeclass instances,
-   * including **non-exported** ones. This is the local-scope path (PEP-052): a
+   * including **non-exported** ones, and what its namespaces export (`Point.show`). This is the local-scope path (PEP-052): a
    * `@impl` const declared in the using file is in scope for that
    * file whether or not it is exported, and must be discoverable without the
    * global registry. Order-independent (scans the whole file).
@@ -1173,6 +1173,12 @@ export class InstanceScanner {
         : [];
     return sourceFile.statements.flatMap((stmt) => {
       if (ts.isFunctionDeclaration(stmt)) return candidate(stmt);
+      if (ts.isModuleDeclaration(stmt) && ts.isIdentifier(stmt.name)) {
+        // What the types in it derive is in {@link scanDeriveCompanions}.
+        return this.scanNamespaceMembers(typeChecker, stmt, stmt.name.text, fileName).filter(
+          ({ decl }) => !isTypeDeclaration(decl)
+        );
+      }
       return ts.isVariableStatement(stmt)
         ? stmt.declarationList.declarations.flatMap(candidate)
         : [];
