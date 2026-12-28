@@ -35,6 +35,11 @@ const FORMS: [name: string, code: string, message: string][] = [
     "`@laws` was removed: write `laws(instance, myLaws, { arbitrary })` in a test file",
   ],
   [
+    "@config.when",
+    `import { config } from "@typesugar/core";\n@config.when("debug")\nexport class Debug {}\n`,
+    '`@config.when` was removed: write `/** @cfgAttr("condition") */`',
+  ],
+  [
     "@contract",
     `import { contract } from "@typesugar/contracts";\n@contract\n${ROOT}`,
     "`@contract` was removed: delete it, the `requires:` and `ensures:` blocks are enough",

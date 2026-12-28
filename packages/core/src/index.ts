@@ -329,12 +329,16 @@ export {
   fileImportsModule,
 } from "./derive-activation.js";
 export {
+  decoratorCallee,
   decoratorMacro,
   isDeriveName,
+  isMacroCallee,
+  macroCalleeName,
   typesugarDecoratorName,
   deriveMacroAt,
   hasDeriveMacro,
   type DecoratorMacro,
+  type MacroCallee,
 } from "./decorator-macro.js";
 export { isImportUsedByJSDocTag, jsDocTagSpelledNames } from "./jsdoc-tag-imports.js";
 
