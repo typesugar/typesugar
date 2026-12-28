@@ -31,6 +31,16 @@
         "default": "./dist/index.cjs"
       }
     },
+    "./globals": {
+      "import": {
+        "types": "./dist/globals.d.ts",
+        "default": "./dist/globals.js"
+      },
+      "require": {
+        "types": "./dist/globals.d.cts",
+        "default": "./dist/globals.cjs"
+      }
+    },
     "./typeclasses": {
       "import": {
         "types": "./dist/typeclasses/index.d.ts",

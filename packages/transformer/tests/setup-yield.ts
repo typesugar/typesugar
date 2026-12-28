@@ -1,13 +1,17 @@
 /**
- * Yield to the event loop after every test.
+ * Let the event loop go round after every test.
  *
  * Vitest runs a file's synchronous tests back to back without returning to the
  * event loop, so a worker cannot answer its own RPC traffic until the file
  * ends. On a slow runner a file of synchronous whole-program tests can exceed
  * vitest's 60s RPC timeout, and the run fails with "Timeout calling
- * onTaskUpdate" even though every test passed. `setImmediate` lets pending
- * I/O, including those RPC replies, be processed between tests.
+ * onTaskUpdate" even though every test passed. Between two `setImmediate`s the
+ * loop reads pending I/O, including those RPC replies. After only one, the next
+ * test can start before that.
  */
 import { afterEach } from "vitest";
 
-afterEach(() => new Promise<void>((resolve) => setImmediate(resolve)));
+/** The real one, where a test has left a fake in its place. */
+const { setImmediate } = globalThis;
+
+afterEach(() => new Promise<void>((resolve) => setImmediate(() => setImmediate(resolve))));

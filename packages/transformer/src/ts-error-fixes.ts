@@ -1,7 +1,7 @@
 /**
  * Fixes for errors TypeScript itself reports where the answer is typesugar's:
- * a typesugar name used without its import, an option that typesugar no longer
- * has. Shared by `check --json`, `typesugar fix` and the editor.
+ * a typesugar name or an extension used without its import, an option that
+ * typesugar no longer has. Shared by `check --json`, `typesugar fix` and the editor.
  *
  * Works on the text as written (`sourceFile`, parsed with parent pointers):
  * which name the error is about is read from the node at its position, never
@@ -12,12 +12,14 @@ import * as ts from "typescript";
 import {
   addImportFixes,
   deriveNamesOf,
+  extensionImportHint,
   forEachDescendant,
   packageNameOfFile,
   topLevelNames,
   type DiagnosticFix,
 } from "@typesugar/core";
 import { hasGenericDerivation, isTypeDeclaration, resolveTypeclassNameAt } from "@typesugar/macros";
+import { extensionForMethod, NO_SUCH_PROPERTY } from "./extension-import-hint.js";
 
 /** "Cannot find name 'x'", and the same with a spelling suggestion. */
 const CANNOT_FIND_NAME = 2304;
@@ -47,6 +49,7 @@ export const FIXABLE_TS_CODES: ReadonlySet<number> = new Set([
   CANNOT_FIND_NAME,
   CANNOT_FIND_NAME_DID_YOU_MEAN,
   UNKNOWN_PROPERTY,
+  ...NO_SUCH_PROPERTY,
 ]);
 
 /** Parse a file as written for {@link tsErrorFixes}, which needs parent pointers. */
@@ -64,6 +67,7 @@ export function tsErrorFixes(
   const node = nodeStartingAt(sourceFile, start);
   if (!node) return [];
   if (code === UNKNOWN_PROPERTY) return removedOptionFix(sourceFile, node, program);
+  if (NO_SUCH_PROPERTY.has(code)) return extensionImportFixes(sourceFile, node, program);
   return code === CANNOT_FIND_NAME || code === CANNOT_FIND_NAME_DID_YOU_MEAN
     ? missingImportFixes(sourceFile, node, program)
     : [];
@@ -72,13 +76,21 @@ export function tsErrorFixes(
 const isBlock = (n: ts.Node): boolean =>
   ts.isBlock(n) || ts.isModuleBlock(n) || ts.isCaseBlock(n) || ts.isSourceFile(n);
 
-/** What typesugar can add to a TypeScript error `code` at `start` that has no fix. */
+/**
+ * What typesugar can add to a TypeScript error `code` at `start` that has no fix: the import of the
+ * extension that `n.isEven()` calls, or a word on what a derive makes.
+ */
 export function tsErrorHelp(
   code: number,
   start: number,
   sourceFile: ts.SourceFile,
   program: ts.Program
 ): string | undefined {
+  if (NO_SUCH_PROPERTY.has(code)) {
+    const name = nodeStartingAt(sourceFile, start);
+    const extension = name && extensionForMethod(name, program);
+    return extension && extensionImportHint(name.getText(sourceFile), extension.module);
+  }
   const isClash = CANT_BE_MERGED.has(code);
   if (code !== TYPE_USED_AS_VALUE && !isClash) return undefined;
   const name = nodeStartingAt(sourceFile, start);
@@ -252,6 +264,18 @@ function missingImportFixes(
   const name = node.text;
   if (topLevelNames(sourceFile).has(name)) return [];
   return addImportFixes(program, sourceFile, [{ name, typeOnly: !usedAsValue(sourceFile, name) }]);
+}
+
+function extensionImportFixes(
+  sourceFile: ts.SourceFile,
+  node: ts.Node,
+  program: ts.Program
+): DiagnosticFix[] {
+  const extension = extensionForMethod(node, program);
+  if (!extension) return [];
+  const { module, takesAnything } = extension;
+  const fixes = addImportFixes(program, sourceFile, [{ name: node.getText(sourceFile), module }]);
+  return takesAnything ? fixes.map((fix) => ({ ...fix, preferred: false, safe: false })) : fixes;
 }
 
 /** Is `name` read as a value anywhere in the file? */
