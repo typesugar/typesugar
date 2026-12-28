@@ -1268,7 +1268,7 @@ function libTypeName(
   if (sym && sym.flags & ts.SymbolFlags.Alias) sym = checker.getAliasedSymbol(sym);
   // The lib's `Date`: declared in a default library (or a file marked
   // no-default-lib, when the host loaded the lib itself). A `declare global`
-  // augmentation (std's extension methods) merges into the same symbol.
+  // augmentation (`@typesugar/std/globals`) merges into the same symbol.
   const files = (sym?.declarations ?? []).map((d) => d.getSourceFile());
   return files.some((sf) => program.isSourceFileDefaultLibrary(sf) || sf.hasNoDefaultLib)
     ? "Date"

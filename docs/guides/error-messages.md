@@ -175,14 +175,14 @@ error TS9226: [typesugar] [TS9226] Non-exhaustive match — missing a fallback: 
 - Runtime safety net: when the arms can't be shown to cover the value, the generated code ends in a throw of `MatchError` with `.value` set to the unmatched value ([Runtime Safety Net](./pattern-matching.md#runtime-safety-net))
 - The statement form, a `match:` label on a `switch`, reports a missing case with the same TS9226
 
-### Import Suggestion (TS9061, TS9062)
+### Import Suggestion
 
-> **Planned, not emitted yet.** TS9061 ("Macro `comptime` is not defined", with an import
-> suggestion) and TS9062 ("Method `clamp` does not exist on type `number`", suggesting
-> `import { clamp } from "@typesugar/std"`) are reserved codes. Today a missing macro import gives
-> TypeScript's own TS2304 ("Cannot find name 'comptime'"), and a missing extension import gives
-> TS2339 — or, for a method `@typesugar/std` declares globally such as `(42).clamp()`, a runtime
-> `TypeError` because the call is not rewritten. Import the macro or extension function by name.
+A missing import is TypeScript's own error, and `typesugar fix` adds the import:
+
+- of a macro: TS2304 ("Cannot find name 'comptime'")
+- of an extension: TS2339 ("Property 'clamp' does not exist on type 'number'"), with
+  ``Add `import { clamp } from "@typesugar/std"` `` where a typesugar package that the program has
+  exports a function `clamp` that takes the value and the arguments
 
 ### Ambiguous Instances (TS9999)
 

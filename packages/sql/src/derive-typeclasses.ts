@@ -114,8 +114,8 @@ function emittedFor(ctx: MacroContext, target: DeriveTarget): Set<string> {
  * export const ReadUser: Read<User> = Read.make([...mappings], (fields) => fields as User);
  * ```
  *
- * Code that needs the instance imports `ReadUser` (or summons `Read<User>`);
- * nothing registers it under the type's name.
+ * Code that needs the instance names `ReadUser`: it has no `@impl` tag, so
+ * `summon<Read<User>>()` doesn't find it.
  */
 export const deriveReadMacro = defineDeriveMacro({
   name: "Read",

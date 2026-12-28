@@ -164,6 +164,8 @@ import {
 } from "./method-sugar.js";
 import { generatedScopesOf } from "./generated-scope.js";
 import { tagMacroOutput } from "./origin-tags.js";
+import { isAccess } from "./chain-start.js";
+import { reportOnlyDeclared } from "./std-globals.js";
 
 /**
  * A short name for the macro invocation `node`, for messages about errors in
@@ -1973,6 +1975,7 @@ class MacroTransformer {
         return accessorResult;
       }
     }
+    if (isAccess(node)) reportOnlyDeclared(this.ctx, node);
 
     if (ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node)) {
       const result = tryTransformHKTDeclarationFn(

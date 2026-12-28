@@ -410,7 +410,7 @@ function debugMe() {
 }
 
 // Just this line
-const raw = (42).clamp(0, 100); // @ts-no-typesugar
+const raw = comptime(() => 1 + 1); // @ts-no-typesugar
 
 // Just extensions, keep macros working
 ("use no typesugar extensions");
