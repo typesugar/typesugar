@@ -278,14 +278,14 @@
           title: "1. What is wanted?",
           tag: "annotation, return, argument, member",
           wave: "New in pull request 3 (L)",
-          today: "TypeScript takes the wanted type as <code>F</code> itself.",
-          prop: "The declared return type <code>Kind&lt;F, number></code> is matched with the wanted type. From pull request 4 on, arguments are matched too, and first.",
+          today: "TypeScript takes the whole wanted type for <code>F</code>.",
+          prop: "typesugar reads the wanted type there: <code>F&lt;number></code> has to be that type. From pull request 4 on, arguments say it too, and first.",
           inputs: "The call, and the function's declaration.",
           outputs: "<code>F&lt;number></code> is <code>Either&lt;string, number></code>.",
           decisions:
             "An <code>F</code> that the call writes, or that the enclosing function has, is used as it is.",
           checks:
-            "A test for each place, also with <code>| undefined</code>, <code>await</code> and an <code>async</code> function.",
+            "A test for each place, also with <code>| undefined</code>, <code>await</code>, an <code>async</code> function, in a callback and in another generic call.",
         },
         {
           id: "find",
@@ -303,7 +303,7 @@
             "The instances that the file has: its own, its imports', the typeclass's package's.",
           outputs: "One instance, <code>eitherMonadError</code>, and <code>F</code>.",
           decisions:
-            "PEP-073's rule: best match, then nearest, else an error. Types are compared by declaration, unions member by member. One that names a type comes before <code>A | null</code>, and that before <code>A</code> alone.",
+            "PEP-073's rule: best match, then nearest, else an error. Types are compared by declaration, unions member by member. If several fit, the one whose hole holds what the function returns is the best, and <code>A</code> alone is the last choice.",
           checks:
             "Another library's <code>Either</code> doesn't match. An alias of your own does. Two that fit equally well are an error.",
         },
@@ -401,6 +401,24 @@
             "<code>half</code> for a Set, an Option and an <code>Either&lt;number, number></code>. No output is written that throws when it runs.",
         },
         {
+          id: "cant",
+          x: 640,
+          y: 320,
+          w: 210,
+          h: 54,
+          fill: "--w3",
+          title: "A warning, like TS9015",
+          tag: "make().lift(4)",
+          wave: "New in pull request 3",
+          today: "TS9015 for a call whose instance can't go into the text.",
+          prop: "The same for a call for which <code>F</code> can't be fixed. It says to write the type arguments.",
+          inputs:
+            "A function with overloads or a type predicate, one that isn't called by a plain name or is called with <code>?.</code>, or a constraint that the file can't name.",
+          outputs: "The call works once its type arguments are written.",
+          decisions: "None.",
+          checks: "A test for each of these.",
+        },
+        {
           id: "wrong",
           x: 640,
           y: 420,
@@ -466,6 +484,8 @@
       label(592, 139, "no");
       side("M570,247 H636");
       label(588, 239, "none");
+      side("M570,347 H636");
+      label(580, 339, "can't");
       side("M570,447 H636");
       label(588, 439, "wrong");
       const panel = document.getElementById("panel");

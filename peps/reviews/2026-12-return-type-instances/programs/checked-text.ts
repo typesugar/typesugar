@@ -2,7 +2,9 @@
 import type { Kind } from "kind";
 import {
   eitherError,
+  eitherMonad,
   idM,
+  nullM,
   optM,
   some,
   type Either,
@@ -10,6 +12,7 @@ import {
   type Functor,
   type Monad,
   type MonadError,
+  type NullF,
   type Opt,
   type OptF,
 } from "../types.js";
@@ -66,6 +69,45 @@ export const c11: Opt<number> = changeO(some, (n) => n.toFixed(), optM); // want
 export const c12: Opt<"a" | "b"> = liftO("c", optM); // want: error
 export const c13 = changeO(some, (n) => n.nope, optM); // want: error
 export const c14 = liftO(4, idM); // want: error
+
+// The copied type parameters: a constraint that names F gets the chosen one, `const` stays, and a name that the caller has is changed
+declare function pair<F, A, FA extends Kind<F, A>>(fa: FA, a: A, M?: Monad<F>): Kind<F, FA>;
+declare function exact<F, const A>(a: A, M?: Monad<F>): Kind<F, A>;
+export const e1: Opt<Opt<number>> = (
+  pair as <A, FA extends Kind<OptF, A>>(
+    ...a: Args<typeof pair<OptF, A, FA>>
+  ) => Result<typeof pair<OptF, A, FA>>
+)(some, 1, optM);
+const exactO = (
+  exact as <const A>(...a: Args<typeof exact<OptF, A>>) => Result<typeof exact<OptF, A>>
+)(["a", 1], optM);
+export const e2: Opt<readonly ["a", 1]> = exactO;
+export function e3<A>(_: A): Either<A, number> {
+  const liftE = lift as <A1>(
+    ...a: Args<typeof lift<EitherF<A>, A1>>
+  ) => Result<typeof lift<EitherF<A>, A1>>;
+  return liftE(1, eitherMonad<A>());
+}
+
+// 4. What this form can't say, so these calls keep their type arguments: an overloaded function, and a type predicate
+declare function over<F, A>(a: A, M?: Monad<F>): Kind<F, A>;
+declare function over<F, A>(a: A | string, M?: Monad<F>): Kind<F, string>;
+const overO = over as <A>(...a: Args<typeof over<OptF, A>>) => Result<typeof over<OptF, A>>;
+export const f1: Opt<number> = over<OptF, number>(1, optM);
+export const f2: Opt<number> = overO(1, optM); // want: error
+declare function all<F, A, B extends A>(
+  fa: Kind<F, A>,
+  g: (a: A) => a is B,
+  M?: Functor<F>
+): fa is Kind<F, B>;
+const allN = all as <A, B extends A>(
+  ...a: Args<typeof all<NullF, A, B>>
+) => Result<typeof all<NullF, A, B>>;
+declare const either: string | number | null;
+const isString = (x: string | number): x is string => typeof x === "string";
+if (all<NullF, string | number, string>(either, isString, nullM)) g1(either);
+if (allN(either, isString, nullM)) g1(either); // want: error
+declare function g1(x: string | null): void;
 
 // With F as the only type parameter, writing it is the same
 export const d1: Either<string, number> = half<EitherF<string>>(4, eitherError());

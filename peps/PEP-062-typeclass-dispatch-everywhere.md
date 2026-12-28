@@ -296,11 +296,11 @@ type Kind<F, A> = [F] extends [TypeFunction]
 
 In a generic function it stays as it is, so generic code is checked as before. For something that isn't a type function, it is today's marker, on purpose: with `never` there, a plain editor would show errors that `typesugar check` doesn't have.
 
-Typeclasses over a type constructor extend `HigherKinded<F>`, an interface with the one member `readonly _F?: F`, which never has a value. TypeScript reads `F` from it when an instance is given where a typeclass that it extends is asked for, such as a `Monad<PromiseF>` for an `Applicative<F>`. Without it, `F` would be taken for `Promise<unknown>`. The macros don't see it, as it isn't a typeclass. Functor, Contravariant, Invariant, Foldable, SemigroupK and Semigroupal extend it, and the others through them; the guide on typeclasses tells authors to do the same.
+Typeclasses over a type constructor extend `HigherKinded<F>`, an interface with the one member `readonly _F?: F`, which never has a value. TypeScript reads `F` from it when an instance is given where a typeclass that it extends is asked for, such as a `Monad<PromiseF>` for an `Applicative<F>`. Without it, `F` would be taken for `Promise<unknown>`. The macros don't see it, as it isn't a typeclass. fp's Functor, Contravariant, Invariant, Foldable, SemigroupK and Semigroupal extend it, and its other typeclasses through them. std's FlatMap and ParCombine don't: they are typed with `unknown`, for the macros only, until Wave 2 replaces them. The guide on typeclasses tells authors to extend it.
 
 **A call is then compiled in four steps.**
 
-1. **What is wanted.** TypeScript says which type the place of the call wants: an annotation, a `return`, an argument, a member. The function's declared return type is matched with it, `Kind<F, number>` with `Either<string, number>`.
+1. **What is wanted.** The place of the call wants a type: an annotation, a `return`, an argument, a member. For a call without its instance, TypeScript takes that whole type for `F`, as the table shows. typesugar reads it there, so what `F<number>` has to be is `Either<string, number>`. This also gives the right type for a call in a callback or in another generic call, where the type that TypeScript gives for the place has lost the `null` of an `Option<number>` ([programs](reviews/2026-12-return-type-instances/README.md)).
 2. **Which instance.** Each instance of the typeclass names a type function, and that says what it makes: `Either<E, this["__kind__"]>`. By the rules [below](#matching-kindf-x-with-a-type), this gives `F = EitherF<string>`. One instance is chosen as for every typeclass: best match, then nearest, else an error ([PEP-073](PEP-073-generic-instances.md)).
 3. **The check.** The instance and `F` go into the text that TypeScript checks: `half<EitherF<string>>(4, eitherMonadError())`. TypeScript judges the call, and errors point at your code. The transformer takes both out again, as it does with [PEP-076](PEP-076-finding-instances.md)'s instances.
 4. **Specialization** writes the instance's code in. It does this today for a call with `F` written.
@@ -311,7 +311,7 @@ PEP-076 leaves out typeclasses with one type, because it reads other types from 
 
 #### Only `F` is fixed
 
-TypeScript takes all type arguments of a call or none. For a function with more of them than `F`, typesugar doesn't work out the others. It writes the function as one for which `F` is fixed, and TypeScript infers the rest as in any call:
+TypeScript takes all type arguments of a call or none. For a function that has others besides `F`, typesugar doesn't work them out. It writes the function as one for which `F` is fixed, and TypeScript infers the rest as in any call:
 
 ```typescript
 declare function change<F, A, B>(fa: F<A>, f: (a: A) => B, FF?: Functor<F>): F<B>;
@@ -329,29 +329,37 @@ This gives the types that a function written for `Option` alone would give. Two 
 - **The instance alone.** `lift("a")` is then an `Option<string>` where an `Option<"a" | "b">` is wanted, and the `n` of a callback is `unknown`.
 - **All type arguments,** taken from the wanted type. Where an `Option<(string | undefined)[]>` is wanted, a callback over a `string[]` would get a `string | undefined`.
 
-The constraints and defaults of the other type parameters are copied. If one names a type that the file can't name, or the function is no plain name (`make().lift(…)`), the call needs its type arguments written, and a warning like TS9015 says so.
+The other type parameters are copied with their constraints, defaults and `const`. The chosen type function takes the place of `F` in them, and a name that the caller already uses is changed. A function with two type constructors, such as `traverse`, gets both fixed.
+
+Some calls can't be written like this. They need their type arguments in the source, and a warning like TS9015 says so:
+
+- The function has overloads. `Parameters` and `ReturnType` read only the last one.
+- It returns a type predicate or an `asserts`, which `ReturnType` loses.
+- It is no plain name (`make().lift(…)`), or is called with `?.`.
+- A constraint or default names a type that the file can't name.
 
 #### Matching `Kind<F, X>` with a type
 
 `matchHead` in `type-matching.ts` matches a generic instance's `Set<A>` with a `Set<number>` today. It gets the type function's hole as one more parameter, so there is no second matcher. Arguments use it too: `twice(some, f)` with an `fa: F<A>` gives `F` from the type of `some`. Do-notation (Wave 2) asks the same question of a value's type, and will use the same function.
 
-Types are compared by declaration, so another library's `Either` isn't fp's. Two forms are new for `matchHead`:
+Types are compared by declaration, so another library's `Either` isn't fp's. Two forms are new, and only for a type with a type function's hole in it. For generic instances the rules of PEP-073 stay, so an `Eq<Maybe<A>>` or `Eq<{ v: A }>` is still TS9012.
 
-- **A union is matched member by member.** `Either<E, A>` is a union of two interfaces, and TypeScript drops the alias's name in `Either<string, number> | undefined`. Members of the type function without a parameter in them, such as `null`, have to be in the wanted type.
+- **A union is matched member by member.** `Either<E, A>` is a union of two interfaces, and TypeScript drops the alias's name in `Either<string, number> | undefined`. Members of the type function without a parameter in them, such as the `null` of `A | null`, have to be in the wanted type. An `undefined`, `null` or `PromiseLike<…>` that is only in the wanted type is left out: it comes from an optional place, `await` or an `async` function.
 - **Two object types from one declaration are matched property by property.** The members of `type Result<T, E> = { ok: true; value: T } | { ok: false; error: E }` have no names and no type arguments.
 
-**The type function's constructor finds the candidates**, in this order:
+**Several type functions can fit.** With `type Option<A> = A | null`, an `Option<Either<string, number>>` also matches `EitherF<string>`, with the `null` left out. What the function returns, the `X` of `Kind<F, X>`, decides. It is compared with what stands in the hole:
 
-1. It names a type: `Option<A>`, `Promise<A>`, a union of interfaces. `undefined`, `null` and `PromiseLike<…>` that are only in the wanted type are left out: they come from an optional place, `await` or an `async` function.
-2. Its hole is a bare member of a union, as in `A | null`. For `Either<string, number> | null`, `EitherF` is chosen before it.
-3. It is only a hole (`Id`), which fits every type.
+1. They are the same type.
+2. One can be assigned to the other.
+3. Neither.
 
-**The hole ranks candidates of one kind:** it is what the function returns (`X`), or it can be assigned to what is wanted, or neither. The last counts for the first kind only. The instance goes into the text all the same and TypeScript judges, so `Either<string, string> = half(4)` gets TypeScript's own message, and `Either<string, number | undefined> = half(4)` is right.
+So for `lift(e)` with an Either `e`, `X` is the Either: `Option` has it in the hole, `Either` has a `number` there, and `Option` is chosen. For `half`, `X` is `number`, and a wanted `Either<string, number> | null` gives `Either`. An `X` that nothing else in the call says, as for `none()`, counts as the same as any hole.
 
-What is wanted can itself hold a `Kind`:
+A type function that is only a hole (`Id`) fits every type. It is the last choice in its rank, and no choice in rank 3. Among those that are left, the nearest instance is taken, or it is the ambiguity error, as for every typeclass.
 
-- In `[1].map(() => one())`, TypeScript has worked out the outer call with the unfilled inner one, and wants an `Option<number> & { __kind__: number }`. The marker of the new `Kind` is taken off first; it is known by its declaration.
-- In a function that is generic in `G`, a wanted `G<number> | undefined` gives `F = G`, and the instance is that function's own parameter.
+Rank 3 is there for the message. The instance goes into the text and TypeScript judges, so `Either<string, string> = half(4)` gets TypeScript's own error. `Either<string, number | undefined> = half(4)` is rank 2, and right.
+
+In a function that is itself generic in `G`, a wanted `G<number> | undefined` gives `F = G`, and the instance is that function's own parameter.
 
 #### Instances declared for the data type
 
@@ -402,13 +410,13 @@ What code that uses it gets, the same on the three versions ([programs and resul
 | 7   | The lookup of an intrinsic by its bare name in `specialization.ts` goes | S    | Nothing                                                    |
 
 1. fp's instances get their real types, `Monad<OptionF>`, and the copies that stood in for them go. `Apply<F, A>` goes, as `Kind` does its job. Gate, on fp and effect: at most 3% more instructions, at most 25% more types instantiated, no TS2589.
-2. The function and a table of cases: unions with and without an alias, `Result`, `A | null`, `Id`, another library's `Either`, with both checkers. Nothing uses it yet.
-3. The text, the errors, and Either's `@impl` tags, in `build`, `check --strict`, `watch`, the editor plugin and with the TypeScript 7.1 checker. Tests for each place that wants a type, and for a call in a callback and in another generic call. The guide, an example in `docs/examples`, and the entry for `function-calls.ts` in `CLAUDE.md`.
+2. The function and a table of cases, with both checkers: unions with and without an alias, `Result`, `A | null` (also for `half`, `lift(e)`, `lift("a")` and `none()`), `Id`, another library's `Either`. Nothing uses it yet. Gate: the tests of generic instances pass unedited.
+3. The text, the errors, and Either's `@impl` tags, in `build`, `check --strict`, `watch`, the editor plugin and with the TypeScript 7.1 checker. Tests for each place that wants a type, for a call in a callback and in another generic call (`[1].map(() => one())` and `id(one())`, with `A | null` and an `Id` instance in scope), and for each warning. The guide, an example in `docs/examples`, and the entry for `function-calls.ts` in `CLAUDE.md`.
 4. With an argument and a wanted type, the argument is asked first: its type isn't changed by the place.
 5. The check of `@impl` uses the same interface, so the expansion of `Kind` in printed text goes (`generateHKTExpandedType`), with its table of names, the rule that a name ending in `F` is a type function, and the entry in `CLAUDE.md`.
 6. The instances of ApplicativeError and MonadError in the [table under Decisions](#decisions) that are missing: Option, Validated, Promise. effect's Option gets the error type `void`, as that table has it. `MonadThrow<F>` and `ApplicativeThrow<F>`, aliases for an `unknown` error, with a test that the lookup sees through them.
 
-The old mechanism (`registerResultSource`, `ResultAlgebra`) is removed in a pull request of its own: nothing registers with it any more, so it does nothing. The typeclasses move from fp to std with the data types, in Wave 2 of this PEP. Neither package has a `Result` type yet; it gets its instance when Wave 2 adds it.
+The old mechanism (`registerResultSource`, `ResultAlgebra`) is removed in a pull request of its own, which these don't wait for. fp and std register algebras for Option, Either and Promise, but no package registers a source, so they are never used. The typeclasses move from fp to std with the data types, in Wave 2 of this PEP. Neither package has a `Result` type yet; it gets its instance when Wave 2 adds it.
 
 ### Open: a typeclass that can only fail
 
