@@ -2415,13 +2415,16 @@ function isForAlias(
   return !!alias && !!own && isSameDeclaration(alias, own);
 }
 
-/** Is `inst` for the type of `valueType` itself, by its alias or its one declaration? Not for a base of it. */
+/**
+ * Is `inst` for the type of `valueType` itself? By the alias, for an instance for one: `Loading`, a
+ * `Task<number>`, isn't every `Task`. Else by its one declaration, not by that of a base type.
+ */
 function isForDeclarationOf(
   checker: ts.TypeChecker,
   inst: ScannedInstance,
   valueType: ts.Type | undefined
 ): boolean {
-  if (isForAlias(checker, inst, valueType)) return true;
+  if (servedType(checker, inst)?.aliasSymbol) return isForAlias(checker, inst, valueType);
   const symbol = valueType?.getSymbol();
   const [own, ...others] = comparableDeclarations(checker, inst) ?? [];
   return !!symbol && !!own && others.length === 0 && isSameDeclaration(own, symbol);
@@ -2636,7 +2639,7 @@ function resolveDoNotationInstanceUncached(
   };
   const ownName = (alias ?? valueType?.getSymbol())?.name;
   const hit =
-    (alias && (findNamed(alias.name, isOwn) ?? find(isOwn))) ??
+    (alias && findNamed(alias.name, isOwn)) ??
     findNamed(brand, (inst) => covers(inst) !== false && isAllowed(inst)) ??
     find((inst) => covers(inst) === true && isAllowed(inst)) ??
     (ownName === brand
