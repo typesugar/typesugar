@@ -19,6 +19,16 @@ export function recordAddedInstances(file: ts.SourceFile, counts: InstanceCounts
   added.set(file, counts);
 }
 
+/** For `to`, which has the text of `from` and more in it: `placeOf` says where a place of `from` is there. */
+export function moveAddedInstances(
+  from: ts.SourceFile,
+  to: ts.SourceFile,
+  placeOf: (start: number) => number
+): void {
+  const counts = [...(added.get(from) ?? [])];
+  recordAddedInstances(to, new Map(counts.map(([start, count]) => [placeOf(start), count])));
+}
+
 /** How many of the arguments of a call are instances that typesugar wrote. */
 export function addedInstances(file: ts.SourceFile, name: ts.Identifier): number {
   return added.get(file)?.get(name.getStart(file)) ?? 0;

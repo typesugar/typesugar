@@ -146,6 +146,11 @@ approve-macros` (PEP-055) CLI command's `typesugar.config.ts` writer. When
   TypeScript makes another one of a generic instance than the call asks for, its types are written too:
   `setSink<number>()`. It finds the calls in the AST and types of the program before. A macro that
   shows its argument to the user asks for `sourceTextOf(node)`, not `node.getText()`.
+- `packages/transformer-core/src/derived-code.ts` — for the check of the source, what the derives made
+  is printed and put into the user's text below each type, as someone would write it by hand
+  (`derived-check.ts`). TypeScript has to judge the source, with its places, and only a program can
+  hold what is checked; a printed whole file is what `--strict` checks, and its judgement of code that
+  a macro rewrote is another one. Nothing is generated from the text: it is parsed, checked and dropped.
 
 ## Guard every file the transformer must run on
 
@@ -295,6 +300,9 @@ Macros matched by bare name, for a stated reason:
 - `isUnknownMacro` and `isMacroStatement` in `contracts/src/prover/effects.ts` ask whether any
   registered macro has the name a call, template or JSDoc tag uses. They only end facts and
   proofs: a function that merely shares a macro's name keeps a check, and never loses one.
+- `isMacro` in `macros/src/rewritten-syntax.ts`, where its caller has no resolver to give, asks whether any
+  registered macro has the name that a call in a method's body uses, or is a member of that name (`config.when`).
+  It only ends an inlining: a method that merely shares the name is called instead of copied.
 
 JSDoc tags matched by bare name, for a stated reason:
 

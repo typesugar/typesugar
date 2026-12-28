@@ -266,7 +266,7 @@ error listing them: import only the one you want, or wire them explicitly with
 
 #### Layer Dependency Resolution
 
-Layer wiring is built on a dependency graph. The `layer-graph` module defines a `layerGraphLike` — a `GraphLike` instance for the layer dependency graph — and uses `topoSortG` from `@typesugar/graph` to resolve the correct composition order. Cycles are detected via `detectCycles` before composition. Both `layerMake` and `resolveLayer` use this shared graph logic.
+Layer wiring is built on a dependency graph. The `layer-graph` module defines a `layerGraphLike` — a `GraphLike` instance for the layer dependency graph — and uses `topoSort` from `@typesugar/graph` to resolve the correct composition order. Cycles are detected via `detectCycles` before composition. Both `layerMake` and `resolveLayer` use this shared graph logic.
 
 #### Debug Tree
 

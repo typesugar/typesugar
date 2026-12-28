@@ -26,7 +26,7 @@
 
 import * as ts from "typescript";
 import { deriveTagNames, isJSDocTagAtLineStart } from "./ast-utils.js";
-import { decoratorMacro, isDeriveName } from "./decorator-macro.js";
+import { decoratorCallee, decoratorMacro, isDeriveName } from "./decorator-macro.js";
 import { globalRegistry } from "./registry.js";
 
 const boundNamesByFile = new WeakMap<ts.SourceFile, ReadonlySet<string>>();
@@ -131,9 +131,9 @@ export function deriveNamesOf(checker: ts.TypeChecker, decl: ts.Node): string[] 
   // Not `ts.getDecorators`: an interface or type alias can have none in TypeScript.
   for (const m of (decl as { modifiers?: ts.NodeArray<ts.ModifierLike> }).modifiers ?? []) {
     if (!ts.isDecorator(m) || !ts.isCallExpression(m.expression)) continue;
-    const { expression: callee, arguments: args } = m.expression;
-    if (!ts.isIdentifier(callee) || !decoratorMacro(checker, callee)?.isDerive) continue;
-    for (const arg of args) if (ts.isIdentifier(arg)) names.push(arg.text);
+    const callee = decoratorCallee(m);
+    if (!callee || !decoratorMacro(checker, callee)?.isDerive) continue;
+    for (const arg of m.expression.arguments) if (ts.isIdentifier(arg)) names.push(arg.text);
   }
   for (const tag of ts.getJSDocTags(decl)) {
     if (isDeriveName(tag.tagName.text)) names.push(...appliedDeriveTagNames(tag));

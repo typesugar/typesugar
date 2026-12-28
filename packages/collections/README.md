@@ -225,7 +225,7 @@ const norm = memoize((p: Point) => Math.hypot(p.x, p.y), cache, hashMutableMapLi
 ## Integration
 
 - **@typesugar/std** — provides `Eq`, `Hash` and `Ord`, the primitive instances (`eqNumber`, `hashString`, ...) and the builders `makeEq`, `makeHash`, `hashBy`.
-- **@typesugar/graph** — Generic algorithms (`topoSortG`, `dijkstraWithG`, `sccG`) use `HashSet` and `HashMap` internally for visited sets and distance maps.
+- **@typesugar/graph** — Its algorithms use `HashSet` and `HashMap` internally for visited sets and distance maps.
 
 **Inspired by:** Scala collections, Haskell Data.Set/Data.Map, Rust std::collections
 

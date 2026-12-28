@@ -40,10 +40,14 @@ export function commentDirectives(file: ts.SourceFile): readonly CommentDirectiv
   return recorded.filter(({ range }) => !seen.has(range.pos) && seen.add(range.pos));
 }
 
-/** Does a `// @ts-nocheck` turn off every error in `file`? */
-export function isUnchecked(file: ts.SourceFile): boolean {
+/**
+ * Does a `// @ts-nocheck` turn off every error in `file`? With the program's `options`, also: is it
+ * JavaScript that TypeScript doesn't check?
+ */
+export function isUnchecked(file: ts.SourceFile, options?: ts.CompilerOptions): boolean {
   const { checkJsDirective } = file as { checkJsDirective?: { enabled: boolean } };
-  return checkJsDirective?.enabled === false;
+  if (checkJsDirective) return !checkJsDirective.enabled;
+  return !!options && !options.checkJs && (file.flags & ts.NodeFlags.JavaScriptFile) !== 0;
 }
 
 /**

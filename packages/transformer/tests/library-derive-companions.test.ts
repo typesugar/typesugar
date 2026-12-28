@@ -286,7 +286,7 @@ describe.skipIf(!hasBuild)("a library's @derive companions, from its .d.ts", () 
           expect(js).toMatch(/const x = _p3\.x;/);
           expect(js).not.toContain("destructurePoint");
           // Nothing derived again at the use site.
-          expect(js).not.toMatch(/equals: \(a, b\) =>/);
+          expect(js).not.toMatch(/\bequals\(a, b\) \{/);
 
           const run = spawn([path.join(dir, "dist", "main.js")], dir);
           expect(run.status, run.output).toBe(0);

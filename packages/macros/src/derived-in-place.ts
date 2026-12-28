@@ -9,7 +9,7 @@
 
 import * as ts from "typescript";
 import type { DiagnosticFix, MacroContext } from "@typesugar/core";
-import { topLevelNames, TS9009 } from "@typesugar/core";
+import { pathsTo, topLevelNames, TS9009 } from "@typesugar/core";
 import type { FailureText } from "./instance-messages.js";
 
 /** The (typeclass, type) pairs already warned about, per file transform (its context). */
@@ -36,6 +36,41 @@ export function freeInstanceName(
 ): string {
   const name = suggestedInstanceName(typeclassName, typeName);
   return topLevelNames(sourceFile).has(name) ? `my${name[0].toUpperCase()}${name.slice(1)}` : name;
+}
+
+/**
+ * `instance`, of a built-in derivation, with arrow functions for the functions that have the type
+ * `this`, as those of `Show<this>` for `loud(this)`: in an arrow function it is the class around the
+ * call, and in a method or a `function` it is an error (TS2526). One of a user's own may use what
+ * an arrow function doesn't have, such as `arguments`.
+ */
+export function withThisInArrows(instance: ts.Expression): ts.Expression {
+  const paths = pathsTo(instance, ts.isThisTypeNode);
+  if (paths.size === 0) return instance;
+  const { factory } = ts;
+  const arrowOf = (fn: ts.MethodDeclaration | ts.FunctionDeclaration): ts.ArrowFunction =>
+    factory.createArrowFunction(undefined, undefined, fn.parameters, fn.type, undefined, fn.body!);
+  const visit = (node: ts.Node): ts.Node => {
+    if (!paths.has(node)) return node;
+    const visited = ts.visitEachChild(node, visit, undefined);
+    if (ts.isMethodDeclaration(visited)) {
+      return factory.createPropertyAssignment(visited.name, arrowOf(visited));
+    }
+    if (ts.isFunctionDeclaration(visited)) {
+      const helper = factory.createVariableDeclaration(
+        visited.name!,
+        undefined,
+        undefined,
+        arrowOf(visited)
+      );
+      return factory.createVariableStatement(
+        undefined,
+        factory.createVariableDeclarationList([helper], ts.NodeFlags.Const)
+      );
+    }
+    return visited;
+  };
+  return visit(instance) as ts.Expression;
 }
 
 /** An instance that was derived in place. */

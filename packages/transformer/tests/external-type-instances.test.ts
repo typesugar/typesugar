@@ -198,7 +198,7 @@ export const clonePoint = summon<Clone<Point>>();
 `,
     });
     // Each summon gets its own copy of the derived instance.
-    expect(t.code["use.ts"].match(/const cloneGeometry = /g)).toHaveLength(2);
+    expect(t.code["use.ts"].match(/function cloneGeometry\(/g)).toHaveLength(2);
     expectIndependent(m.copy.geometry, m.sample.geometry);
     // One warning for Clone<Feature> (at the first summon), one for Clone<Point>.
     const ws = derivedHere(t, "use.ts");
@@ -233,6 +233,34 @@ export const shared = copy.ys === p.ys;
     expect(ws[0].message).toContain("`export const clonePt = derived<Clone<Pt>>();`");
     expect(m.copy).toEqual({ x: 1, ys: [2] });
     expect(m.shared).toBe(false);
+  });
+
+  it("implicit() derives for `this`, which keeps its type in the instance", () => {
+    const { m } = check({
+      "use.ts": `import type { Clone, Eq, Show } from "@typesugar/std";
+import { implicit } from "typesugar";
+const loud = <A>(a: A, S: Show<A> = implicit()): string => S.show(a) + "!";
+const same = <A>(a: A, b: A, E: Eq<A> = implicit()): boolean => E.equals(a, b);
+const copied = <A>(a: A, C: Clone<A> = implicit()): A => C.clone(a);
+const first = <A>(a: A, S: Show<A> = implicit()): A => (S.show(a), a);
+class Money {
+  constructor(readonly cents: number) {}
+  text(): string { return loud(this); }
+  is(other: this): boolean { return same(this, other); }
+  itself(): this { return first(this); }
+}
+class Item {
+  next?: this; // The copy calls itself for it.
+  constructor(readonly n: number) {}
+  copy(): this { return copied(this); }
+}
+const money = new Money(5);
+const item = new Item(1);
+item.next = new Item(2) as Item & typeof item;
+export const out = [money.text(), money.is(money), money.itself().cents, item.copy().next?.n];
+`,
+    });
+    expect(m.out).toEqual(["this(cents = 5)!", true, 5, 2]);
   });
 
   it("TS9001 for a type from a library suggests derived<...>()", () => {
