@@ -14,7 +14,8 @@ import {
   buildModuleReferenceAt,
   reportAmbiguousScopeHits,
 } from "./instance-resolver.js";
-import { reportBroughtInParts, reportFailure } from "./instance-messages.js";
+import { nearNotes, reportBroughtInParts, reportFailure } from "./instance-messages.js";
+import type { AskedIn } from "./instances-elsewhere.js";
 // remove-in 0.7.0: this, with TS9054
 import { reportOtherInstance } from "./previous-answers.js";
 import type { MethodInstance, Receiver } from "./method-instance.js";
@@ -29,12 +30,16 @@ export interface InstanceUse {
   readonly again: () => ForArguments;
   /** The answer, if there is one already. */
   readonly result?: ForArguments;
-  /** The use derives what is only missing, so that is no error yet. */
-  readonly canDerive?: boolean;
+  /** The use goes on with what is only missing, such as to derive it, so that is no error yet. */
+  readonly keepsMissing?: boolean;
   /** What the fix of an error asks the derivation of a typeclass. */
   readonly derive: (typeclass: TypeclassRef) => TryDerive | undefined;
+  /** Asks for the same in the types of another program. */
+  readonly askedIn?: AskedIn;
   /** Last in an error. */
   readonly notes?: readonly string[];
+  /** What to do about an instance for a type that is only close. */
+  readonly nearAdvice?: string;
   // remove-in 0.7.0: this and InstanceBefore, which only TS9054 reads
   readonly before?: InstanceBefore;
 }
@@ -71,13 +76,13 @@ export interface MethodBefore {
   readonly again: () => readonly MethodInstance[];
 }
 
-/** The code for the use at `at`, or what is missing if it `canDerive` that. Undefined after an error. */
+/** The code for the use at `at`, or what is missing if it `keepsMissing`. Undefined after an error. */
 export function useInstance(
   ctx: MacroContext,
   at: ts.Node,
   use: InstanceUse
 ): { readonly expression: ts.Expression } | NotFound | undefined {
-  const { typeclass, wanted, again, result = again(), canDerive, derive, notes } = use;
+  const { typeclass, wanted, again, result = again(), keepsMissing, derive, notes = [] } = use;
   if (result.kind === "ambiguous") {
     const { typeChecker } = ctx;
     const names = wanted.map(({ type }) => (type ? typeChecker.typeToString(type) : "unknown"));
@@ -99,10 +104,15 @@ export function useInstance(
         : buildModuleReferenceAt(ctx, exportName, at),
     };
   }
-  const { failure } = result;
-  if (canDerive && isOnlyMissing(failure)) return result;
+  const { failure, unread } = result;
+  const isMissing = isOnlyMissing(failure);
+  if (keepsMissing && isMissing) return result;
   const [{ type = failure.sought.type }, ...rest] = wanted;
   const asked = { typeclass, type, others: { types: rest.map((w) => w.type) } };
-  reportFailure(ctx, at, asked, failure, derive, notes);
+  const near = isMissing ? nearNotes(ctx, at, typeclass, type, unread, use.nearAdvice) : [];
+  reportFailure(ctx, at, asked, failure, derive, {
+    notes: [...notes, ...near],
+    askedIn: use.askedIn,
+  });
   return undefined;
 }
