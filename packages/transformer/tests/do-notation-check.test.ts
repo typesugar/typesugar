@@ -112,6 +112,28 @@ const r = par: { a << sum; b << (<Box<number>>sum); } yield: { a + b };
 console.log(r.value);`,
     "6",
   ],
+  // Std's `ParCombine` for `Promise` would go on with the failure as a value: "1,[object Object]".
+  "own-instance-for-alias": [
+    `${DO}class Failed { constructor(readonly why: string) {} }
+type Loaded<A> = Promise<A> | Promise<Failed>;
+const until = <A, B>(fa: Loaded<A>, f: (a: A) => B | PromiseLike<B | Failed>) =>
+  (fa as Promise<A | Failed>).then((x) => (x instanceof Failed ? x : f(x))) as Loaded<B>;
+/**
+ * @impl import("@typesugar/std").FlatMap<Loaded>
+ * @do-methods style=static receiver=own
+ */
+const own = {
+  map: <A, B>(fa: Loaded<A>, f: (a: A) => B) => until(fa, f),
+  flatMap: <A, B>(fa: Loaded<A>, f: (a: A) => Loaded<B>) => until(fa, f as (a: A) => Promise<B | Failed>),
+};
+const good = Promise.resolve(1) as Loaded<number>;
+const bad = Promise.resolve(new Failed("down")) as Loaded<number>;
+const show = (x: string | Failed) => console.log(typeof x === "string" ? x : x.why);
+const p = par: { a << good; b << bad; } yield: { a + "," + b };
+const s = seq: { par: { a << good; b << good; } } yield: { a + "," + b };
+void (p as Promise<string | Failed>).then(show).then(() => s as Promise<string | Failed>).then(show);`,
+    "down\n1,1",
+  ],
   // Two outer variables of another type have the names that the block binds.
   "hides-outer": [
     `${WITH_BOX}${TASK}const t = { inner: new Task(() => "outer") };

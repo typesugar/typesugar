@@ -12,6 +12,8 @@ import {
   isTypeNodeNameableAt,
   recordUndo,
   TS9225,
+  TS9234,
+  TS9235,
   typeclassModuleOf,
   typeToPortableTypeNode,
   type MacroContext,
@@ -22,6 +24,8 @@ import {
   comprehensionBindSource,
   getDoInstanceModule,
   namesBoundAround,
+  parCombinePassedOver,
+  partsNotTaken,
   resolveDoNotationInstance,
   STD_FLATMAP,
   STD_PAR_COMBINE,
@@ -309,6 +313,12 @@ export function getSynthesizedTypeConstructor(fileName: string, name: string): s
   return synthesizedTable().get(fileName)?.get(name);
 }
 
+/** What kind of value a comprehension is of: see {@link kindOfBind}. */
+export interface BindKind {
+  brand: string;
+  type: ts.Type | undefined;
+}
+
 /**
  * What kind of value a comprehension is of, by its first bind: the brand
  * (`Array`, `Option`), and the type, for instance resolution by type
@@ -316,10 +326,7 @@ export function getSynthesizedTypeConstructor(fileName: string, name: string): s
  * neither can be told. Without a type (a synthetic node, a call that the
  * checker can't resolve), resolution goes by the brand alone.
  */
-export function kindOfBind(
-  ctx: MacroContext,
-  bind: BindStep
-): { brand: string; type: ts.Type | undefined } | undefined {
+export function kindOfBind(ctx: MacroContext, bind: BindStep): BindKind | undefined {
   // A bind of a stored comprehension is typed as that comprehension's own bind.
   const { source, problem } = comprehensionBindSource(bind.effect, ctx.program);
   const bindings = new BindingTypes(ctx.program, { constructorOnly: true });
@@ -335,7 +342,8 @@ export function kindOfBind(
     }
     brand =
       (type && brandOfType(type, ctx.typeChecker)) ??
-      inferTypeConstructor(source, ctx.typeChecker, ctx.sourceFile, ctx);
+      inferTypeConstructor(source, ctx.typeChecker, ctx.sourceFile, ctx) ??
+      type?.aliasSymbol?.name;
   } catch (error) {
     brand = brandWithoutChecker(source, error, ctx);
   }
@@ -366,11 +374,7 @@ export function kindOfBind(
  * that a mutable array gets. Either typeclass counts, so that a file's own instance for readonly arrays
  * is never mixed with one for `Array`.
  */
-function arrayInsteadOf(
-  ctx: MacroContext,
-  type: ts.Type,
-  brand: string
-): { brand: string; type: ts.Type | undefined } | undefined {
+function arrayInsteadOf(ctx: MacroContext, type: ts.Type, brand: string): BindKind | undefined {
   const checker = ctx.typeChecker;
   // The checker's own test, of the declarations: it is true for `Array` and `ReadonlyArray` alone.
   if (brand === "Array" || !checker.isArrayType(type)) return undefined;
@@ -379,7 +383,7 @@ function arrayInsteadOf(
   );
   if (hasInstance) return undefined;
   // The global one, by its declaration: a file may have a class `Array`, with an instance.
-  const array = checker.resolveName("Array", undefined, ts.SymbolFlags.Interface, false);
+  const array = builtinCalled(ctx, "Array");
   return { brand: "Array", type: array && checker.getDeclaredTypeOfSymbol(array) };
 }
 
@@ -401,40 +405,38 @@ function brandWithoutChecker(
   return fromAst;
 }
 
-/** The name of the type constructor of `type`: `Option` for an `Option<number>`. */
+/**
+ * The name of the type constructor of `type`: `Option` for an `Option<number>`. An object type has the
+ * name of its alias, and a union the one it prints before a `<`: its alias's, or its first member's.
+ * None for a union whose alias has no type parameters: what the bind calls, `Task` in `Task.load()`, may
+ * say more ({@link kindOfBind}).
+ *
+ * An instance serves `type` by its declaration (`resolveDoNotationInstance`). The name says which one
+ * is tried first, serves the types that can't be compared, and is what a message calls the type.
+ */
 function brandOfType(type: ts.Type, checker: ts.TypeChecker): string | undefined {
-  // Handle Array<T> and T[]
-  if (type.symbol?.name === "Array") return "Array";
+  const { symbol, aliasSymbol } = type;
+  const { TypeLiteral, ObjectLiteral } = ts.SymbolFlags;
+  if (aliasSymbol && symbol && symbol.flags & (TypeLiteral | ObjectLiteral))
+    return aliasSymbol.name;
+  return symbol?.name || checker.typeToString(type).match(/^(\w+)</)?.[1];
+}
 
-  const typeString = checker.typeToString(type);
+/**
+ * Is `type` one that is only called like `brand`, a built-in type that std has instances for, such as a
+ * file's own class `Array`? A part is enough to be the built-in one: `Promise<A> & { cancel(): void }`
+ * is a promise. Without a type, or the library's types, the name decides.
+ */
+export function isNamesake(ctx: MacroContext, brand: string, type: ts.Type | undefined): boolean {
+  if (!type || !(brand in STD_BRANDS)) return false;
+  const builtin = builtinCalled(ctx, brand);
+  const parts = type.isUnionOrIntersection() ? type.types : [type];
+  return builtin !== undefined && !parts.some((part) => part.symbol === builtin);
+}
 
-  // Handle Promise<T>
-  if (type.symbol?.name === "Promise" || typeString.startsWith("Promise<")) {
-    return "Promise";
-  }
-
-  // Handle Effect.Effect<A, E, R>
-  // Effect types are branded and may appear as "Effect<A, E, R>" in the type string
-  if (
-    type.symbol?.name === "Effect" ||
-    typeString.startsWith("Effect<") ||
-    typeString.includes("Effect.Effect<")
-  ) {
-    return "Effect";
-  }
-
-  // Handle Iterable<T>
-  if (type.symbol?.name === "Iterable" || typeString.startsWith("Iterable<")) {
-    return "Iterable";
-  }
-
-  // Handle AsyncIterable<T>
-  if (type.symbol?.name === "AsyncIterable" || typeString.startsWith("AsyncIterable<")) {
-    return "AsyncIterable";
-  }
-
-  // For other types, the symbol's name, or the name before `<` ("Option<number>" -> "Option")
-  return type.symbol?.name || typeString.match(/^(\w+)</)?.[1];
+/** The global interface of that name, whatever the name means in the file. */
+function builtinCalled(ctx: MacroContext, name: string): ts.Symbol | undefined {
+  return ctx.typeChecker.resolveName(name, undefined, ts.SymbolFlags.Interface, false);
 }
 
 export function inferTypeConstructor(
@@ -749,7 +751,7 @@ const DO_FALLBACK_BY_SPECIFIER: ReadonlyMap<string, DoFallbackTable[]> = new Map
 ]);
 
 /**
- * The builtin instance a do marker import serves for `brand`, read from the
+ * The builtin instance a do marker import serves for `type`, whose name is `brand`, read from the
  * tables above, for imports the checker could not resolve only: where the
  * marker module is in the program, its instances are found by scope and by
  * typeclass identity, and this table is not consulted (PEP-060 item 13).
@@ -757,8 +759,10 @@ const DO_FALLBACK_BY_SPECIFIER: ReadonlyMap<string, DoFallbackTable[]> = new Map
 export function resolveStdDoFallback(
   ctx: MacroContext,
   tcName: "FlatMap" | "ParCombine",
-  brand: string
+  brand: string,
+  type: ts.Type | undefined
 ): DoFallback | undefined {
+  if (isNamesake(ctx, brand, type)) return undefined;
   for (const stmt of ctx.sourceFile.statements) {
     if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
     if (moduleResolves(ctx, stmt.moduleSpecifier)) continue;
@@ -842,6 +846,9 @@ export function reportNoInstance(
       ? own
       : untaggedDoText(ctx, STD_FLATMAP, brand, type, isStaticStyle);
   const builder = ctx.diagnostic(TS9225).at(bind).withArgs({ typeclass, brand });
+  if (isNamesake(ctx, brand, type)) {
+    builder.note(`This '${brand}' isn't the built-in type of that name.`);
+  }
   for (const note of untagged.notes) builder.note(note);
   builder
     .fix(untagged.fix)
@@ -852,6 +859,67 @@ export function reportNoInstance(
           : `Import a module exporting an @impl ${typeclass}<${brand}> instance, or declare one in this file.`)
     )
     .emit();
+}
+
+/**
+ * Warn when `par:` found no `ParCombine` for its binds, of `kind`, and one in scope may be meant for
+ * them (TS9234). One bind alone has nothing to combine.
+ */
+export function warnParCombinePassedOver(
+  ctx: MacroContext,
+  at: ts.Node,
+  steps: readonly (BindStep | MapStep)[],
+  { brand, type }: BindKind
+): void {
+  if (!type || steps.filter((s) => s.kind === "bind").length < 2) return;
+  const found = parCombinePassedOver(ctx, brand, type);
+  if (!found) return;
+  const { instance, namedType } = found;
+  ctx
+    .diagnostic(TS9234)
+    .at(at)
+    .withArgs({ instance })
+    .help(
+      `To combine the binds with '${instance}', declare it for their type: ` +
+        `\`@impl ParCombine<${type.aliasSymbol?.name ?? namedType ?? brand}>\`. To run them one after another, write them in \`seq:\`, not in \`par:\`.`
+    )
+    .emit();
+}
+
+/** Report the binds in `steps` that can hold a value that `parCombine` doesn't take (TS9235). */
+export function reportBindsNotTaken(
+  ctx: MacroContext,
+  parCombine: Pick<ResolvedDoNotationInstance, "exportName" | "takes">,
+  steps: readonly (BindStep | MapStep)[]
+): void {
+  const bindings = new BindingTypes(ctx.program, { constructorOnly: true });
+  for (const step of steps) {
+    if (step.kind !== "bind") continue;
+    const { effect } = step;
+    let type: ts.Type | undefined;
+    try {
+      type = bindings.typeOfBind(comprehensionBindSource(effect, ctx.program).source);
+    } catch (error) {
+      ctx.reportWarning(
+        effect,
+        `The type checker failed on this bind (${error instanceof Error ? error.message : String(error)}), ` +
+          `so whether '${parCombine.exportName}' takes its values isn't checked.`
+      );
+    }
+    const parts = type ? partsNotTaken(parCombine, type) : [];
+    if (parts.length === 0) continue;
+    // `boolean` is a union of two: `true` and `false`.
+    const { typeChecker: checker } = ctx;
+    const types = parts.map((p) => checker.typeToString(checker.getBaseTypeOfLiteralType(p)));
+    ctx
+      .diagnostic(TS9235)
+      .at(effect)
+      .withArgs({
+        instance: parCombine.exportName,
+        types: [...new Set(types)].map((name) => `'${name}'`).join(", "),
+      })
+      .emit();
+  }
 }
 
 /**

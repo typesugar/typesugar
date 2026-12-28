@@ -33,6 +33,7 @@ import type { MacroContext } from "@typesugar/core";
 import type { BindStep, MapStep } from "../macros/comprehension-utils.js";
 import {
   createArrowFn,
+  isNamesake,
   wrapInMapSteps,
   createMethodCall,
   createTupleBindingPattern,
@@ -115,12 +116,17 @@ export function getParCombine(name: string): ParCombine<unknown> | undefined {
 }
 
 /**
- * Get the std-local zero-cost AST builder for a type-constructor brand, if any.
- * Consumed by the par:/yield: macro to emit optimized code for std builtins
- * (Promise, AsyncIterable, Array, Iterable).
+ * Get the std-local zero-cost AST builder for binds of `type`, whose name is
+ * `brand`, if any. Consumed by the par:/yield: macro to emit optimized code for
+ * std builtins (Promise, AsyncIterable, Array, Iterable), and not for another
+ * type of that name.
  */
-export function getStdParCombineBuilder(brand: string): ParCombineBuilder | undefined {
-  return parCombineRegistry.get(brand)?.builder;
+export function getStdParCombineBuilder(
+  ctx: MacroContext,
+  brand: string,
+  type: ts.Type | undefined
+): ParCombineBuilder | undefined {
+  return isNamesake(ctx, brand, type) ? undefined : parCombineRegistry.get(brand)?.builder;
 }
 
 // ============================================================================

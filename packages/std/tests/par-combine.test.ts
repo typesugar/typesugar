@@ -7,6 +7,7 @@
  */
 
 import { describe, it, expect } from "vitest";
+import type { MacroContext } from "@typesugar/core";
 import {
   parCombinePromise,
   parCombineAsyncIterable,
@@ -195,14 +196,18 @@ describe("ParCombine registry", () => {
     expect(getParCombine("Unknown")).toBeUndefined();
   });
 
+  // Without a type, the name decides, and nothing is asked of the checker.
+  const builderFor = (brand: string) =>
+    getStdParCombineBuilder({} as MacroContext, brand, undefined);
+
   it("getStdParCombineBuilder returns builders for built-in names", () => {
-    expect(getStdParCombineBuilder("Promise")).toBeDefined();
-    expect(getStdParCombineBuilder("Array")).toBeDefined();
-    expect(getStdParCombineBuilder("Iterable")).toBeDefined();
-    expect(getStdParCombineBuilder("AsyncIterable")).toBeDefined();
+    expect(builderFor("Promise")).toBeDefined();
+    expect(builderFor("Array")).toBeDefined();
+    expect(builderFor("Iterable")).toBeDefined();
+    expect(builderFor("AsyncIterable")).toBeDefined();
   });
 
   it("getStdParCombineBuilder returns undefined for unknown names", () => {
-    expect(getStdParCombineBuilder("NotRegistered")).toBeUndefined();
+    expect(builderFor("NotRegistered")).toBeUndefined();
   });
 });

@@ -41,6 +41,8 @@ import {
   followTypeclassSymbol,
   isSameTypeclass,
   sameTypeclassRef,
+  STD_FLATMAP,
+  STD_PAR_COMBINE,
   typeclassCacheKey,
   typeclassKeyName,
   typeclassRefOf,
@@ -70,7 +72,7 @@ import {
   type DoNotationMeta,
   type ScannerCheckerFailure,
 } from "./instance-scanner.js";
-import { isBuiltinObjectType } from "./derived-in-place.js";
+import { isBuiltinObjectSymbol, isBuiltinObjectType } from "./derived-in-place.js";
 import {
   isGenericDeclaration,
   isSameDeclaration,
@@ -2374,11 +2376,32 @@ export function reportAmbiguousScopeHits(
  * - the HKT-tag convention `BF` (`@impl FlatMap<OptionF>` — the same
  *   `OptionF → Option` convention as the HKT expansion table), so existing
  *   fp tags keep working without retagging;
- * - the phantom-tag convention `_BTag` (std's bare `@impl` beside
+ * - the tag convention `_BTag` (std's bare `@impl` beside
  *   `flatMapArray: FlatMap<_ArrayTag>`).
  */
 export function brandMatchesForType(forTypeName: string, brand: string): boolean {
-  return forTypeName === brand || forTypeName === `${brand}F` || forTypeName === `_${brand}Tag`;
+  return forTypeName === brand || nameInTag(forTypeName) === brand;
+}
+
+/** `Task` in the name of a tag, `TaskF` or `_TaskTag`. */
+function nameInTag(tag: string): string | undefined {
+  return (/^_(.+)Tag$/.exec(tag) ?? /^(.+)F$/.exec(tag))?.[1];
+}
+
+/** The type that an instance serves: what its type function makes, such as `Option` for `OptionF`, or its own. */
+function servedType(checker: ts.TypeChecker, inst: ScannedInstance): ts.Type | undefined {
+  const made = inst.forType && typeFunctionResult(inst.forType);
+  return made ? checker.getTypeOfSymbol(made) : inst.forType;
+}
+
+/** Is `inst` for the alias that `valueType` goes by, `Loaded` in a `Loaded<number>`? */
+function isForAlias(
+  checker: ts.TypeChecker,
+  inst: ScannedInstance,
+  valueType: ts.Type | undefined
+): boolean {
+  const [alias, own] = [valueType?.aliasSymbol, servedType(checker, inst)?.aliasSymbol];
+  return !!alias && !!own && isSameDeclaration(alias, own);
 }
 
 /**
@@ -2409,6 +2432,12 @@ export interface ResolvedDoNotationInstance {
    * `@impl FlatMap<Result>`): callers continue with this brand.
    */
   brand?: string;
+  /**
+   * The types whose values a `ParCombine` with an `all=` takes, one by one: `Ok` and `Err` for
+   * `Result`. Undefined when its type doesn't say: a tag, or a built-in type (`Promise.all`
+   * takes any value).
+   */
+  takes?: readonly ts.Type[];
   readonly resolved: ResolvedInstance;
 }
 
@@ -2422,7 +2451,7 @@ export interface ResolvedDoNotationInstance {
  * This is the "HKT-aware" variant PEP-052 calls for: by the declarations of
  * the bind's type where the instance names a type or a type function, and by
  * the brand's NAME otherwise. Not `resolveInstance`'s `ts.Type`-assignability
- * matching: `FlatMap<F>`'s type parameter can be a phantom tag (`_ArrayTag`).
+ * matching: `FlatMap<F>`'s type parameter can be a phantom tag (`TaskF`).
  */
 // Memoized per (program, file, typeclass, brand): a do-notation-heavy file
 // resolves the same brand once per comprehension (and once per nested
@@ -2449,9 +2478,10 @@ export function resolveDoNotationInstance(
    */
   at?: ts.Node,
   /**
-   * The bind's type: an instance of the brand's name that is for another type
-   * is passed over, and an instance of another name serves it when its declared
-   * type is made of the same declarations (see {@link instanceCoversType}).
+   * The bind's type. An instance for its alias comes first. One of the brand's
+   * name that is for another type is passed over, and one of another name serves
+   * it when its declared type is made of the same declarations (see
+   * {@link instanceCoversType}).
    */
   valueType?: ts.Type
 ): ResolvedDoNotationInstance | AmbiguousDoNotationInstance | undefined {
@@ -2533,29 +2563,50 @@ function resolveDoNotationInstanceUncached(
   // for another type is passed over. One that can't be compared stays, for
   // only its name says what it is for (`FlatMap<Effect>`, where `Effect` is a
   // namespace).
-  const covers = (inst: ScannedInstance): boolean | undefined =>
-    valueType && instanceCoversType(ctx.typeChecker, inst, valueType, brand);
+  const covers = (inst: ScannedInstance, name = brand): boolean | undefined =>
+    valueType && instanceCoversType(ctx.typeChecker, inst, valueType, name);
   const find = (match: (inst: ScannedInstance) => boolean) =>
     findScannedInScope(ctx, tc, match, scanner);
   // Exact brand spelling wins over the `BF`/`_BTag` conventions, so a
   // genuine type named e.g. `RateF` can never shadow a `Rate` instance (or
   // vice versa) just by scan order. Within one of them, two instances are
   // ambiguous.
-  const findNamed = (ok: (inst: ScannedInstance) => boolean) =>
-    find((inst) => baseTypeName(inst.forTypeString) === brand && ok(inst)) ??
-    find((inst) => brandMatchesForType(baseTypeName(inst.forTypeString), brand) && ok(inst));
-  // Then by type: a bind typed `Ok<…>` is served by the instance for
-  // `Result = Ok | Err` (PEP-062 "match by type, not by name"). Last, for a
-  // type with no name of its own, the brand it was given decides: `Task<A> |
-  // Retried<A>` is `Task`, whose instance doesn't cover the other member.
-  const ownName = (valueType?.aliasSymbol ?? valueType?.getSymbol())?.name;
+  const findNamed = (name: string, ok: (inst: ScannedInstance) => boolean) =>
+    find((inst) => baseTypeName(inst.forTypeString) === name && ok(inst)) ??
+    find((inst) => brandMatchesForType(baseTypeName(inst.forTypeString), name) && ok(inst));
+  // The best match first: an instance for the bind's alias itself. By the alias's
+  // name, not the brand, which may be what the bind calls: `Task` in `Task.load()`.
+  const alias = valueType?.aliasSymbol;
+  const isOwn = (inst: ScannedInstance) =>
+    isForAlias(ctx.typeChecker, inst, valueType) ||
+    // By name for a tag, which can't be compared: `interface LoadedF { _tag: "Loaded" }`.
+    (!!alias &&
+      brandMatchesForType(baseTypeName(inst.forTypeString), alias.name) &&
+      covers(inst, alias.name) !== false);
+  // `par:` chains through a static `FlatMap<Loaded>` for `type Loaded<A> = Promise<A> |
+  // Promise<Failed>`: std's `ParCombine` for `Promise` covers it member by member, and
+  // would go on with a `Failed` as a value. One for a union that covers the alias, `Result`
+  // for `type Checked<A> = Result<A, string[]>`, knows what its members mean, and is used.
+  const parChains =
+    alias &&
+    sameTypeclassRef(tc, STD_PAR_COMBINE) &&
+    findScannedInScope(ctx, STD_FLATMAP, (i) => i.doMeta?.style === "static" && isOwn(i), scanner);
+  const isAllowed = (inst: ScannedInstance) =>
+    !(parChains && covers(inst) && !servedType(ctx.typeChecker, inst)?.isUnion());
+  // Then the brand's name, and by type after it: a bind typed `Ok<…>` is served
+  // by the instance for `Result = Ok | Err` (PEP-062 "match by type, not by name").
+  // Last, for a type with no name of its own, the brand it was given decides:
+  // `Task<A> | Retried<A>` is `Task`, whose instance doesn't cover the other member.
+  const ownName = (alias ?? valueType?.getSymbol())?.name;
   const hit =
-    findNamed((inst) => covers(inst) !== false) ??
-    find((inst) => covers(inst) === true) ??
-    (ownName === brand ? undefined : findNamed(() => true));
+    (alias && (findNamed(alias.name, isOwn) ?? find(isOwn))) ??
+    findNamed(brand, (inst) => covers(inst) !== false && isAllowed(inst)) ??
+    find((inst) => covers(inst) === true && isAllowed(inst)) ??
+    (ownName === brand ? undefined : findNamed(brand, isAllowed));
   if (!hit) return undefined;
   if (isAmbiguous(hit)) return hit;
   const forTypeName = baseTypeName(hit.instance.forTypeString);
+  const served = servedType(ctx.typeChecker, hit.instance);
   const { exportName, origin } = hit.instance;
   const isNamed = origin && ts.isVariableDeclaration(origin) && ts.isIdentifier(origin.name);
   return {
@@ -2565,9 +2616,114 @@ function resolveDoNotationInstanceUncached(
     specifier: hit.exported ? hit.specifier : undefined,
     doMeta: hit.instance.doMeta,
     homeModule: hit.instance.homeModule,
-    brand: brandMatchesForType(forTypeName, brand) ? undefined : forTypeName,
+    brand: brandMatchesForType(forTypeName, brand)
+      ? undefined
+      : ((served?.aliasSymbol ?? served?.getSymbol())?.name ?? forTypeName),
+    takes:
+      sameTypeclassRef(tc, STD_PAR_COMBINE) && hit.instance.doMeta?.all
+        ? takenTypes(ctx, hit.instance, served)
+        : undefined,
     resolved: resolvedHit(ctx, tc, hit),
   };
+}
+
+/** See {@link ResolvedDoNotationInstance.takes}. */
+function takenTypes(
+  ctx: MacroContext,
+  inst: ScannedInstance,
+  served: ts.Type | undefined
+): readonly ts.Type[] | undefined {
+  const declarations = served && declarationsOf(ctx.typeChecker, served);
+  if (!declarations || isTag(inst, served, declarations)) return undefined;
+  if (declarations.some((d) => isBuiltinObjectSymbol(ctx.program, d))) return undefined;
+  return served.isUnion() ? served.types : [served];
+}
+
+/**
+ * The parts of `type` that `instance` doesn't take: `Retried<A>`, for a bind typed
+ * `Task<A> | Retried<A>` and an instance for `Task`. Taken are values of the same
+ * declaration, and of a type with the members that it requires, called if it is. By name only:
+ * assignability needs the `A` of `Task<A>`, which an instance doesn't say, and a
+ * member of another type is for TypeScript's check of the `all(…)` call to find.
+ */
+export function partsNotTaken(
+  instance: Pick<ResolvedDoNotationInstance, "takes">,
+  type: ts.Type
+): readonly ts.Type[] {
+  const { takes } = instance;
+  if (!takes) return [];
+  const isTaken = (part: ts.Type) => {
+    if (part.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Never)) return true;
+    // Not even by a type whose members are all optional.
+    if (part.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) return false;
+    const symbol = part.getSymbol();
+    const members = new Set(part.getProperties().map((member) => member.escapedName));
+    return takes.some((taken) => {
+      const own = taken.getSymbol();
+      if (symbol && own && isSameDeclaration(own, symbol)) return true;
+      if (taken.getCallSignatures().length > 0 && part.getCallSignatures().length === 0)
+        return false;
+      return taken
+        .getProperties()
+        .every((m) => m.flags & ts.SymbolFlags.Optional || members.has(m.escapedName));
+    });
+  };
+  return (type.isUnion() ? type.types : [type]).filter((part) => !isTaken(part));
+}
+
+/**
+ * The `ParCombine` with an `all=` that a `par:` over `valueType` may have been meant to use, when
+ * {@link resolveDoNotationInstance} gave none:
+ *
+ * - one that covers the type, passed over for the alias's own `FlatMap`;
+ * - one for a tag, when the type that the tag is named after covers it, or, if there is no such
+ *   type to compare, when the tag is named after `brand`.
+ *
+ * Not one for a built-in type: `Promise.all` keeps the first failure, as the chain does. What
+ * any other `all` does isn't known here, a library's such as `Effect.all` included.
+ *
+ * `namedType` is the type that the tag is named after.
+ */
+export function parCombinePassedOver(
+  ctx: MacroContext,
+  brand: string,
+  valueType: ts.Type
+): { instance: string; namedType?: string } | undefined {
+  const { typeChecker: checker, program } = ctx;
+  const covers = (inst: ScannedInstance) => instanceCoversType(checker, inst, valueType, brand);
+  const found = findScannedInScope(ctx, STD_PAR_COMBINE, (inst) => {
+    if (!inst.doMeta?.all || !inst.doMeta.receiver) return false;
+    if (isBuiltinObjectSymbol(program, servedType(checker, inst)?.getSymbol())) return false;
+    const named = () => {
+      const forType = typeNamedByTag(checker, inst)?.type;
+      return forType && covers({ ...inst, forType });
+    };
+    return covers(inst) ?? named() ?? brandMatchesForType(baseTypeName(inst.forTypeString), brand);
+  });
+  if (!found) return undefined;
+  const { instance } = isAmbiguous(found) ? found.ambiguous[0] : found;
+  return { instance: instance.exportName, namedType: typeNamedByTag(checker, instance)?.name };
+}
+
+/**
+ * The type `Result` for an instance whose tag is `ResultF`: what that name means where the tag, or
+ * else the instance, is declared. By name, as nothing else connects them, so only a warning may rest on it.
+ * Not a global type: `RequestF` isn't meant for the DOM's `Request`.
+ */
+function typeNamedByTag(
+  checker: ts.TypeChecker,
+  inst: ScannedInstance
+): { name: string; type: ts.Type } | undefined {
+  const tag = inst.forType?.getSymbol();
+  const name = tag && nameInTag(tag.name);
+  if (!name) return undefined;
+  const find = (at: ts.Node | undefined) =>
+    at && checker.resolveName(name, at, ts.SymbolFlags.Type, /* excludeGlobals */ true);
+  const found = find(tag.declarations?.[0]) ?? find(inst.origin);
+  if (!found) return undefined;
+  const isImport = found.flags & ts.SymbolFlags.Alias;
+  const symbol = isImport ? checker.getAliasedSymbol(found) : found;
+  return { name, type: checker.getDeclaredTypeOfSymbol(symbol) };
 }
 
 /**
@@ -2592,6 +2748,19 @@ function declarationsOf(checker: ts.TypeChecker, type: ts.Type): ts.Symbol[] | u
 }
 
 /**
+ * A tag (`interface TaskF { _tag: "Task" }`): a type without type parameters
+ * says nothing about another one that it may stand for.
+ */
+function isTag(
+  inst: ScannedInstance,
+  served: ts.Type,
+  declarations: readonly ts.Symbol[]
+): boolean {
+  const isGeneric = (part: ts.Symbol) => part.declarations?.some(isGenericDeclaration);
+  return served === inst.forType && !declarations.some(isGeneric);
+}
+
+/**
  * Whether an instance's declared type (`Result` in `@impl FlatMap<Result>`,
  * resolved in the instance's own scope) is made of every declaration the
  * bind's type is made of: `Ok<…>`, `Err<…>`, `Result<…>` and an alias of it
@@ -2606,19 +2775,15 @@ export function instanceCoversType(
   valueType: ts.Type,
   brand: string
 ): boolean | undefined {
-  if (!inst.forType) return undefined;
-  const made = typeFunctionResult(inst.forType);
-  const type = made ? checker.getTypeOfSymbol(made) : inst.forType;
+  const type = servedType(checker, inst);
+  if (!type) return undefined;
   const alias = valueType.aliasSymbol;
-  if (alias && type.aliasSymbol && isSameDeclaration(alias, type.aliasSymbol)) return true;
+  if (isForAlias(checker, inst, valueType)) return true;
   const instParts = declarationsOf(checker, type);
   const valueParts = declarationsOf(checker, valueType);
   const served = (part: ts.Symbol) => instParts?.some((own) => isSameDeclaration(own, part));
   if (valueParts?.every(served)) return true;
-  // A tag (`_ArrayTag`, `interface TaskF { _tag: "Task" }`): a type without type parameters
-  // says nothing about another one that it may stand for.
-  const isGeneric = (part: ts.Symbol) => part.declarations?.some(isGenericDeclaration);
-  if (!made && instParts && !instParts.some(isGeneric)) return undefined;
+  if (instParts && isTag(inst, type, instParts)) return undefined;
   // fp's `Option` is `A | null`: never a type that classes and interfaces declare.
   if (valueParts) return instParts || type.isUnion() ? false : undefined;
   // `type Stream<A> = { tag: "cons"; … } | { tag: "nil" }`: only its alias

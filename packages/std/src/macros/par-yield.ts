@@ -111,6 +111,8 @@ import {
   importSelfReceiver,
   isStaticStyle,
   kindOfBind,
+  reportBindsNotTaken,
+  warnParCombinePassedOver,
 } from "./comprehension-utils.js";
 import { reportSuspensionsInCallbacks } from "./comprehension-suspensions.js";
 
@@ -220,7 +222,7 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     const inferred = typeConstructorName;
     // Found by type: go on as the brand the instance is declared for.
     if (found?.brand) typeConstructorName = found.brand;
-    const scoped = found ?? resolveStdDoFallback(ctx, "ParCombine", typeConstructorName);
+    const scoped = found ?? resolveStdDoFallback(ctx, "ParCombine", typeConstructorName, bindType);
     // remove-in 0.7.0: this and its calls, with TS9054
     const reportOther = (typeclass: typeof STD_FLATMAP, now: typeof scoped): boolean =>
       reportOtherInDo(ctx, firstBind.effect, {
@@ -232,6 +234,7 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
       });
     if (scoped) reportOther(STD_PAR_COMBINE, scoped);
     else {
+      warnParCombinePassedOver(ctx, mainBlock, steps, kind);
       // No ParCombine instance. A brand whose FlatMap instance is STATIC
       // style (fp's Option/Either/IO/List — the values carry no methods, so
       // `fa.map(...).ap(fb)` would throw) combines its independent binds
@@ -246,7 +249,8 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
       );
       if (isAmbiguousDoNotationInstance(flatMapFound)) return undefined;
       if (flatMapFound?.brand) typeConstructorName = flatMapFound.brand;
-      const flatMap = flatMapFound ?? resolveStdDoFallback(ctx, "FlatMap", typeConstructorName);
+      const flatMap =
+        flatMapFound ?? resolveStdDoFallback(ctx, "FlatMap", typeConstructorName, bindType);
       const { doMeta } = flatMap ?? {};
       const isStatic = isStaticStyle(doMeta);
       // Without one, the chain calls `.map` on the first value, and `.ap` on what that
@@ -278,10 +282,12 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     // 2. A std-local AST builder (Array/Iterable cartesian products etc.).
     // 3. The generic applicative chain.
     if (scoped.doMeta?.all && scoped.doMeta.receiver) {
+      reportBindsNotTaken(ctx, scoped, steps);
       const meta = importSelfReceiver(ctx, scoped, scoped.doMeta, typeConstructorName, mainBlock);
       return checked(buildStaticAllParCombine(ctx, steps, returnExpr, meta), meta);
     }
-    const build = getStdParCombineBuilder(typeConstructorName) ?? buildApplicativeChain;
+    const build =
+      getStdParCombineBuilder(ctx, typeConstructorName, bindType) ?? buildApplicativeChain;
     return checked(build(ctx, steps, returnExpr), scoped.doMeta);
   },
 });
