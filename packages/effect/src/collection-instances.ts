@@ -19,7 +19,7 @@ import type {
 } from "@typesugar/collections";
 import { Chunk, HashMap, HashSet, Option } from "effect";
 
-// `satisfies`, as a constant that is typed as an instance is one that lacks its `@impl` tag.
+// `satisfies`, not an annotation: an annotated constant counts as an instance that lacks its `@impl` tag.
 const set = {
   has: HashSet.has,
   size: HashSet.size,
@@ -59,7 +59,9 @@ export function effectPersistentMapLike<K, V>(): PersistentMapLike<HashMap.HashM
 
 const chunk = {
   length: Chunk.size,
-  nth: (s, index) => Option.getOrUndefined(Chunk.get(s, index)),
+  // `Chunk.get` can throw for a fraction.
+  nth: (s, index) =>
+    Number.isInteger(index) ? Option.getOrUndefined(Chunk.get(s, index)) : undefined,
 } satisfies Seq<Chunk.Chunk<any>, any>;
 
 /**

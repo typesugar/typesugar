@@ -153,6 +153,7 @@ export function seqLaws<S extends Iterable<string>>(
     const s = of(xs);
     expect(SQ.length(s)).toBe(xs.length);
     for (let i = -2; i < 6; i++) expect(SQ.nth(s, i)).toBe(xs[i]);
+    for (const i of [0.5, 1.5, NaN, Infinity]) expect(SQ.nth(s, i)).toBeUndefined();
     expect(head(s, SQ)).toBe(xs[0]);
     expect(last(s, SQ)).toBe(xs[xs.length - 1]);
     for (let n = 0; n < 6; n++) {
