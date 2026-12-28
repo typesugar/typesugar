@@ -48,7 +48,7 @@ export type List<A> = Cons<A> | Nil;
 
 /**
  * Type-level function for `List<A>`.
- * Apply<ListF, number> resolves to List<number>.
+ * Kind<ListF, number> resolves to List<number>.
  */
 export interface ListF extends TypeFunction {
   readonly __kind__: unknown;

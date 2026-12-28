@@ -29,7 +29,6 @@ import {
 
   // HKT
   type Kind,
-  type Apply,
   type TypeFunction,
   type ArrayF,
   type PromiseF,
@@ -129,26 +128,24 @@ console.log("1. Type-level boolean utilities: all type assertions passed");
 // 2. HIGHER-KINDED TYPES (HKT) - Type Constructors as Parameters
 // ============================================================================
 
-// Apply<F, A> applies a type-level function F to argument A, computing the
-// type. Kind<F, A> is the phantom marker for "F applied to A" that generic
-// HKT code uses; it is not computed.
-type StringArray = Apply<ArrayF, string>;
+// Kind<F, A> applies a type function F to an argument A. TypeScript works it
+// out once it knows F.
+type StringArray = Kind<ArrayF, string>;
 typeAssert<Equal<StringArray, string[]>>();
 
-type NumPromise = Apply<PromiseF, number>;
+type NumPromise = Kind<PromiseF, number>;
 typeAssert<Equal<NumPromise, Promise<number>>>();
 
-type StringSet = Apply<SetF, string>;
+type StringSet = Kind<SetF, string>;
 typeAssert<Equal<StringSet, Set<string>>>();
 
-type StringNumMap = Apply<MapF<string>, number>;
+type StringNumMap = Kind<MapF<string>, number>;
 typeAssert<Equal<StringNumMap, Map<string, number>>>();
 
-// HKT enables generic programming over type constructors. Apply<F, A>
-// computes the type (Kind<F, A> is the uncomputed marker, which the checker
-// does not resolve), so an instance for ArrayF sees real arrays.
-interface Functor<F extends TypeFunction> {
-  map<A, B>(fa: Apply<F, A>, f: (a: A) => B): Apply<F, B>;
+// HKT enables generic programming over type constructors. In the interface
+// Kind<F, A> stays open; an instance for ArrayF sees real arrays.
+interface Functor<F> {
+  map<A, B>(fa: Kind<F, A>, f: (a: A) => B): Kind<F, B>;
 }
 
 const arrayFunctor: Functor<ArrayF> = {
@@ -159,7 +156,7 @@ const mapped = arrayFunctor.map([1, 2, 3], (x) => x.toString());
 assert(mapped[0] === "1");
 assert(mapped.length === 3);
 
-console.log("2. HKT encoding: Apply<ArrayF, string> = string[], functor map works");
+console.log("2. HKT encoding: Kind<ArrayF, string> = string[], functor map works");
 
 // ============================================================================
 // 3. REFINEMENT TYPES - Values with Compile-Time Validated Predicates

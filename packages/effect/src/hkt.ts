@@ -2,7 +2,7 @@
  * Higher-Kinded Types for Effect-TS
  *
  * This module defines type-level functions for Effect-TS types using the
- * phantom kind marker encoding from `@typesugar/type-system`.
+ * encoding of `@typesugar/type-system`.
  *
  * ## Zero-Cost Philosophy
  *

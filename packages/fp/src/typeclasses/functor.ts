@@ -13,7 +13,7 @@
  * eliminated at compile time and method calls are inlined directly.
  */
 
-import type { Kind } from "../hkt.js";
+import type { HigherKinded, Kind } from "../hkt.js";
 
 // ============================================================================
 // Functor
@@ -27,7 +27,7 @@ import type { Kind } from "../hkt.js";
  *
  * @typeclass
  */
-export interface Functor<F> {
+export interface Functor<F> extends HigherKinded<F> {
   readonly map: <A, B>(fa: Kind<F, A>, f: (a: A) => B) => Kind<F, B>;
 }
 
@@ -87,7 +87,7 @@ export function flap<F>(F: Functor<F>): <A, B>(a: A, fab: Kind<F, (a: A) => B>) 
  *
  * @typeclass
  */
-export interface Contravariant<F> {
+export interface Contravariant<F> extends HigherKinded<F> {
   readonly contramap: <A, B>(fa: Kind<F, A>, f: (b: B) => A) => Kind<F, B>;
 }
 
@@ -100,7 +100,7 @@ export interface Contravariant<F> {
  *
  * @typeclass
  */
-export interface Invariant<F> {
+export interface Invariant<F> extends HigherKinded<F> {
   readonly imap: <A, B>(fa: Kind<F, A>, f: (a: A) => B, g: (b: B) => A) => Kind<F, B>;
 }
 

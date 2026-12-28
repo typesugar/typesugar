@@ -31,7 +31,18 @@
 // ============================================================================
 
 export { unsafeCoerce } from "./hkt.js";
-export type { _, Kind, StateF, ReaderF, WriterF, IOF, IdF, ResourceF, Resource } from "./hkt.js";
+export type {
+  _,
+  HigherKinded,
+  Kind,
+  StateF,
+  ReaderF,
+  WriterF,
+  IOF,
+  IdF,
+  ResourceF,
+  Resource,
+} from "./hkt.js";
 
 // ============================================================================
 // Typeclasses

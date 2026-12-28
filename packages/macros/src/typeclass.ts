@@ -1357,9 +1357,9 @@ function findCompanionHost(
 //    /** @impl Monad<Option> */
 //    const optionMonad = { pure: ..., flatMap: ... };
 //
-// For HKT typeclasses (Functor, Monad, etc.), the macro automatically
-// generates the concrete expanded type annotation to avoid TypeScript's
-// "Type instantiation is excessively deep" error.
+// For HKT typeclasses (Functor, Monad, etc.), the macro checks the instance
+// against the typeclass's members with the data type written in, as no type
+// function is named that TypeScript could apply.
 //
 // HKT (Higher-Kinded Types) is a feature of the typeclass system that
 // enables typeclasses parameterized by type constructors (F[_]) rather
@@ -1912,10 +1912,9 @@ export const implAttribute = defineAttributeMacro({
 // This is essential for typeclasses like Functor, Monad, Traverse that
 // abstract over container types.
 //
-// The challenge: TypeScript's type system can't directly express HKT, so we
-// use an encoding (Kind<F, A>) that triggers "Type instantiation is excessively
-// deep" errors. The solution is to expand HKT types to concrete forms at
-// compile time.
+// TypeScript can't express HKT directly, so we encode it as a type function
+// (Kind<F, A>). An instance for a data type, such as Functor<Option>, names no
+// type function: its members are written out with Option<A> for Kind<F, A>.
 // ============================================================================
 
 /**

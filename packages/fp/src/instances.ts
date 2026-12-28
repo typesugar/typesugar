@@ -11,19 +11,6 @@
  * - None → null
  * - No wrapper objects, no tags, truly zero-cost
  *
- * ## HKT and Type Safety
- *
- * TypeScript has a recursive type instantiation limit that triggers when
- * evaluating `Monad<OptionF>`. To work around this while keeping instances
- * type-safe, we use concrete type annotations instead of HKT-parameterized
- * types.
- *
- * The types are manually expanded:
- * - `Kind<OptionF, A>` → `Option<A>`
- * - `Kind<ArrayF, A>` → `Array<A>`
- *
- * This gives us full type safety without hitting TypeScript's limits.
- *
  * ## Usage
  *
  * ```typescript
@@ -50,10 +37,14 @@ import type {
   ReaderF,
   WriterF,
   IOF,
-  TypeFunction,
-  Apply as Applied,
 } from "./hkt.js";
+import type { Alternative, MonoidK, SemigroupK } from "./typeclasses/alternative.js";
 import type { Applicative } from "./typeclasses/applicative.js";
+import type { Foldable } from "./typeclasses/foldable.js";
+import type { Functor } from "./typeclasses/functor.js";
+import type { MonadError } from "./typeclasses/monad-error.js";
+import type { Monad } from "./typeclasses/monad.js";
+import type { Traverse } from "./typeclasses/traverse.js";
 
 import type { Option } from "./data/option.js";
 // Note: With null-based Option, isSome(opt) = opt !== null, isNone(opt) = opt === null
@@ -62,233 +53,24 @@ import type { Either } from "./data/either.js";
 import { Left, Right, isLeft, isRight } from "./data/either.js";
 
 // ============================================================================
-// Expanded Type Aliases (to avoid HKT recursion)
-// ============================================================================
-
-/**
- * `Applicative<F>` with each `Kind<F, A>` computed to the concrete type.
- * `_F` never exists at run time: it lets `traverseArray` read `F` from an instance.
- */
-export type ApplicativeOf<F extends TypeFunction> = {
-  readonly _F?: F;
-  readonly map: <A, B>(fa: Applied<F, A>, f: (a: A) => B) => Applied<F, B>;
-  readonly pure: <A>(a: A) => Applied<F, A>;
-  readonly ap: <A, B>(fab: Applied<F, (a: A) => B>, fa: Applied<F, A>) => Applied<F, B>;
-};
-
-/** `Monad<F>` with each `Kind<F, A>` computed to the concrete type. */
-export type MonadOf<F extends TypeFunction> = ApplicativeOf<F> & {
-  readonly flatMap: <A, B>(fa: Applied<F, A>, f: (a: A) => Applied<F, B>) => Applied<F, B>;
-};
-
-/**
- * Concrete Functor type for Option (expanded from Functor<OptionF>)
- */
-type OptionFunctor = {
-  readonly map: <A, B>(fa: Option<A>, f: (a: A) => B) => Option<B>;
-};
-
-/**
- * Concrete Monad type for Option (expanded from Monad<OptionF>)
- */
-type OptionMonad = {
-  readonly _F?: OptionF;
-  readonly map: <A, B>(fa: Option<A>, f: (a: A) => B) => Option<B>;
-  readonly flatMap: <A, B>(fa: Option<A>, f: (a: A) => Option<B>) => Option<B>;
-  readonly pure: <A>(a: A) => Option<A>;
-  readonly ap: <A, B>(fab: Option<(a: A) => B>, fa: Option<A>) => Option<B>;
-};
-
-/**
- * Concrete Foldable type for Option (expanded from Foldable<OptionF>)
- */
-type OptionFoldable = {
-  readonly foldLeft: <A, B>(fa: Option<A>, b: B, f: (b: B, a: A) => B) => B;
-  readonly foldRight: <A, B>(fa: Option<A>, b: B, f: (a: A, b: B) => B) => B;
-};
-
-/**
- * Concrete Traverse type for Option (expanded from Traverse<OptionF>)
- */
-type OptionTraverse = OptionFunctor &
-  OptionFoldable & {
-    readonly traverse: <G>(
-      G: Applicative<G>
-    ) => <A, B>(fa: Option<A>, f: (a: A) => Kind<G, B>) => Kind<G, Option<B>>;
-  };
-
-/**
- * Concrete SemigroupK type for Option
- */
-type OptionSemigroupK = {
-  readonly combineK: <A>(x: Option<A>, y: Option<A>) => Option<A>;
-};
-
-/**
- * Concrete MonoidK type for Option
- */
-type OptionMonoidK = OptionSemigroupK & {
-  readonly emptyK: <A>() => Option<A>;
-};
-
-/**
- * Concrete Alternative type for Option
- */
-type OptionAlternative = OptionMonad & OptionMonoidK;
-
-/**
- * Concrete Functor type for Array (expanded from Functor<ArrayF>)
- */
-type ArrayFunctor = {
-  readonly map: <A, B>(fa: A[], f: (a: A) => B) => B[];
-};
-
-/**
- * Concrete Monad type for Array (expanded from Monad<ArrayF>)
- */
-type ArrayMonad = {
-  readonly _F?: ArrayF;
-  readonly map: <A, B>(fa: A[], f: (a: A) => B) => B[];
-  readonly flatMap: <A, B>(fa: A[], f: (a: A) => B[]) => B[];
-  readonly pure: <A>(a: A) => A[];
-  readonly ap: <A, B>(fab: ((a: A) => B)[], fa: A[]) => B[];
-};
-
-/**
- * Concrete Foldable type for Array
- */
-type ArrayFoldable = {
-  readonly foldLeft: <A, B>(fa: A[], b: B, f: (b: B, a: A) => B) => B;
-  readonly foldRight: <A, B>(fa: A[], b: B, f: (a: A, b: B) => B) => B;
-};
-
-/**
- * Concrete Traverse type for Array
- */
-type ArrayTraverse = ArrayFunctor &
-  ArrayFoldable & {
-    readonly traverse: <G>(
-      G: Applicative<G>
-    ) => <A, B>(fa: A[], f: (a: A) => Kind<G, B>) => Kind<G, B[]>;
-  };
-
-/**
- * Concrete SemigroupK type for Array
- */
-type ArraySemigroupK = {
-  readonly combineK: <A>(x: A[], y: A[]) => A[];
-};
-
-/**
- * Concrete MonoidK type for Array
- */
-type ArrayMonoidK = ArraySemigroupK & {
-  readonly emptyK: <A>() => A[];
-};
-
-/**
- * Concrete Alternative type for Array
- */
-type ArrayAlternative = ArrayMonad & ArrayMonoidK;
-
-/**
- * Concrete Functor type for Promise (expanded from Functor<PromiseF>)
- */
-type PromiseFunctor = {
-  readonly map: <A, B>(fa: Promise<A>, f: (a: A) => B) => Promise<B>;
-};
-
-/**
- * Concrete Monad type for Promise (expanded from Monad<PromiseF>)
- */
-type PromiseMonad = {
-  readonly _F?: PromiseF;
-  readonly map: <A, B>(fa: Promise<A>, f: (a: A) => B) => Promise<B>;
-  readonly flatMap: <A, B>(fa: Promise<A>, f: (a: A) => Promise<B>) => Promise<B>;
-  readonly pure: <A>(a: A) => Promise<A>;
-  readonly ap: <A, B>(fab: Promise<(a: A) => B>, fa: Promise<A>) => Promise<B>;
-};
-
-/**
- * Concrete Functor type for Either<E, _> (expanded from Functor<EitherF<E>>)
- * Parameterized by error type E.
- */
-type EitherFunctor<E> = {
-  readonly map: <A, B>(fa: Either<E, A>, f: (a: A) => B) => Either<E, B>;
-};
-
-/**
- * Concrete Monad type for Either<E, _> (expanded from Monad<EitherF<E>>)
- */
-type EitherMonad<E> = {
-  readonly _F?: EitherF<E>;
-  readonly map: <A, B>(fa: Either<E, A>, f: (a: A) => B) => Either<E, B>;
-  readonly flatMap: <A, B>(fa: Either<E, A>, f: (a: A) => Either<E, B>) => Either<E, B>;
-  readonly pure: <A>(a: A) => Either<E, A>;
-  readonly ap: <A, B>(fab: Either<E, (a: A) => B>, fa: Either<E, A>) => Either<E, B>;
-};
-
-/**
- * Concrete MonadError type for Either<E, _> (expanded from MonadError<EitherF<E>, E>)
- */
-type EitherMonadError<E> = EitherMonad<E> & {
-  readonly raiseError: <A>(e: E) => Either<E, A>;
-  readonly handleErrorWith: <A>(fa: Either<E, A>, f: (e: E) => Either<E, A>) => Either<E, A>;
-};
-
-/**
- * Concrete Foldable type for Either<E, _>
- */
-type EitherFoldable<E> = {
-  readonly foldLeft: <A, B>(fa: Either<E, A>, b: B, f: (b: B, a: A) => B) => B;
-  readonly foldRight: <A, B>(fa: Either<E, A>, b: B, f: (a: A, b: B) => B) => B;
-};
-
-/**
- * Concrete Traverse type for Either<E, _>
- */
-type EitherTraverse<E> = EitherFunctor<E> &
-  EitherFoldable<E> & {
-    readonly traverse: <G>(
-      G: Applicative<G>
-    ) => <A, B>(fa: Either<E, A>, f: (a: A) => Kind<G, B>) => Kind<G, Either<E, B>>;
-  };
-
-/**
- * Concrete SemigroupK type for Either<E, _>
- */
-type EitherSemigroupK<E> = {
-  readonly combineK: <A>(x: Either<E, A>, y: Either<E, A>) => Either<E, A>;
-};
-
-// ============================================================================
 // Option Instances (Zero-Cost: Option<A> = A | null)
 // ============================================================================
-//
-// An `@impl` tag's typeclass is the type its name resolves to here, in source
-// and in the emitted `.d.ts`. Declaration emit keeps an import only if a
-// declaration uses it, and these instances are typed by local aliases, so the
-// tags name the typeclass by module.
 
 /**
  * Functor instance for Option
  *
  * With null-based Option, Some(x) is just x and None is null.
- * Uses concrete expanded types to avoid TypeScript's HKT recursion.
  */
-/** @impl import("./typeclasses/functor.js").Functor<OptionF> */
-export const optionFunctor: OptionFunctor = {
+/** @impl */
+export const optionFunctor: Functor<OptionF> = {
   map: <A, B>(fa: Option<A>, f: (a: A) => B): Option<B> =>
     (fa as any) !== null ? (f(fa as any) as any) : (null as any),
 };
 /**
  * Monad instance for Option
- *
- * Uses concrete expanded types (OptionMonad) instead of Monad<OptionF>
- * to avoid TypeScript's recursive type instantiation limit.
  */
-/** @impl import("./typeclasses/monad.js").Monad<OptionF> */
-export const optionMonad: OptionMonad = {
+/** @impl */
+export const optionMonad: Monad<OptionF> = {
   map: optionFunctor.map,
   flatMap: <A, B>(fa: Option<A>, f: (a: A) => Option<B>): Option<B> =>
     (fa as any) !== null ? f(fa as any) : (null as any),
@@ -301,8 +83,8 @@ export const optionMonad: OptionMonad = {
 /**
  * Foldable instance for Option
  */
-/** @impl import("./typeclasses/foldable.js").Foldable<OptionF> */
-export const optionFoldable: OptionFoldable = {
+/** @impl */
+export const optionFoldable: Foldable<OptionF> = {
   foldLeft: <A, B>(fa: Option<A>, b: B, f: (b: B, a: A) => B): B =>
     (fa as any) !== null ? f(b, fa as any) : b,
   foldRight: <A, B>(fa: Option<A>, b: B, f: (a: A, b: B) => B): B =>
@@ -311,8 +93,8 @@ export const optionFoldable: OptionFoldable = {
 /**
  * Traverse instance for Option
  */
-/** @impl import("./typeclasses/traverse.js").Traverse<OptionF> */
-export const optionTraverse: OptionTraverse = {
+/** @impl */
+export const optionTraverse: Traverse<OptionF> = {
   ...optionFunctor,
   ...optionFoldable,
   traverse:
@@ -327,23 +109,23 @@ export const optionTraverse: OptionTraverse = {
 /**
  * SemigroupK instance for Option (first Some wins)
  */
-/** @impl import("./typeclasses/alternative.js").SemigroupK<OptionF> */
-export const optionSemigroupK: OptionSemigroupK = {
+/** @impl */
+export const optionSemigroupK: SemigroupK<OptionF> = {
   combineK: <A>(x: Option<A>, y: Option<A>): Option<A> => ((x as any) !== null ? x : y),
 };
 /**
  * MonoidK instance for Option
  */
-/** @impl import("./typeclasses/alternative.js").MonoidK<OptionF> */
-export const optionMonoidK: OptionMonoidK = {
+/** @impl */
+export const optionMonoidK: MonoidK<OptionF> = {
   ...optionSemigroupK,
   emptyK: <A>(): Option<A> => null as any,
 };
 /**
  * Alternative instance for Option
  */
-/** @impl import("./typeclasses/alternative.js").Alternative<OptionF> */
-export const optionAlternative: OptionAlternative = {
+/** @impl */
+export const optionAlternative: Alternative<OptionF> = {
   ...optionMonad,
   ...optionMonoidK,
 };
@@ -357,15 +139,15 @@ export const optionAlternative: OptionAlternative = {
 /**
  * Functor instance for Array
  */
-/** @impl import("./typeclasses/functor.js").Functor<ArrayF> */
-export const arrayFunctor: ArrayFunctor = {
+/** @impl */
+export const arrayFunctor: Functor<ArrayF> = {
   map: <A, B>(fa: A[], f: (a: A) => B): B[] => fa.map((a) => f(a)),
 };
 /**
  * Monad instance for Array
  */
-/** @impl import("./typeclasses/monad.js").Monad<ArrayF> */
-export const arrayMonad: ArrayMonad = {
+/** @impl */
+export const arrayMonad: Monad<ArrayF> = {
   map: arrayFunctor.map,
   flatMap: <A, B>(fa: A[], f: (a: A) => B[]): B[] => fa.flatMap((a) => f(a)),
   pure: <A>(a: A): A[] => [a],
@@ -374,8 +156,8 @@ export const arrayMonad: ArrayMonad = {
 /**
  * Foldable instance for Array
  */
-/** @impl import("./typeclasses/foldable.js").Foldable<ArrayF> */
-export const arrayFoldable: ArrayFoldable = {
+/** @impl */
+export const arrayFoldable: Foldable<ArrayF> = {
   foldLeft: <A, B>(fa: A[], b: B, f: (b: B, a: A) => B): B => fa.reduce((acc, a) => f(acc, a), b),
   foldRight: <A, B>(fa: A[], b: B, f: (a: A, b: B) => B): B =>
     fa.reduceRight((acc, a) => f(a, acc), b),
@@ -383,8 +165,8 @@ export const arrayFoldable: ArrayFoldable = {
 /**
  * Traverse instance for Array
  */
-/** @impl import("./typeclasses/traverse.js").Traverse<ArrayF> */
-export const arrayTraverse: ArrayTraverse = {
+/** @impl */
+export const arrayTraverse: Traverse<ArrayF> = {
   ...arrayFunctor,
   ...arrayFoldable,
   traverse:
@@ -405,23 +187,23 @@ export const arrayTraverse: ArrayTraverse = {
 /**
  * SemigroupK instance for Array
  */
-/** @impl import("./typeclasses/alternative.js").SemigroupK<ArrayF> */
-export const arraySemigroupK: ArraySemigroupK = {
+/** @impl */
+export const arraySemigroupK: SemigroupK<ArrayF> = {
   combineK: <A>(x: A[], y: A[]): A[] => [...x, ...y],
 };
 /**
  * MonoidK instance for Array
  */
-/** @impl import("./typeclasses/alternative.js").MonoidK<ArrayF> */
-export const arrayMonoidK: ArrayMonoidK = {
+/** @impl */
+export const arrayMonoidK: MonoidK<ArrayF> = {
   ...arraySemigroupK,
   emptyK: <A>(): A[] => [],
 };
 /**
  * Alternative instance for Array
  */
-/** @impl import("./typeclasses/alternative.js").Alternative<ArrayF> */
-export const arrayAlternative: ArrayAlternative = {
+/** @impl */
+export const arrayAlternative: Alternative<ArrayF> = {
   ...arrayMonad,
   ...arrayMonoidK,
 };
@@ -432,15 +214,15 @@ export const arrayAlternative: ArrayAlternative = {
 /**
  * Functor instance for Promise
  */
-/** @impl import("./typeclasses/functor.js").Functor<PromiseF> */
-export const promiseFunctor: PromiseFunctor = {
+/** @impl */
+export const promiseFunctor: Functor<PromiseF> = {
   map: <A, B>(fa: Promise<A>, f: (a: A) => B): Promise<B> => fa.then(f),
 };
 /**
  * Monad instance for Promise
  */
-/** @impl import("./typeclasses/monad.js").Monad<PromiseF> */
-export const promiseMonad: PromiseMonad = {
+/** @impl */
+export const promiseMonad: Monad<PromiseF> = {
   map: promiseFunctor.map,
   flatMap: <A, B>(fa: Promise<A>, f: (a: A) => Promise<B>): Promise<B> => fa.then(f),
   pure: <A>(a: A): Promise<A> => Promise.resolve(a),
@@ -453,9 +235,8 @@ export const promiseMonad: PromiseMonad = {
 
 /**
  * Create a Functor for Either with a fixed error type E.
- * Uses concrete expanded types to avoid TypeScript's HKT recursion.
  */
-export function eitherFunctor<E>(): EitherFunctor<E> {
+export function eitherFunctor<E>(): Functor<EitherF<E>> {
   return {
     map: <A, B>(fa: Either<E, A>, f: (a: A) => B): Either<E, B> =>
       isRight(fa) ? Right(f(fa.right)) : (fa as Left<E, B>),
@@ -465,7 +246,7 @@ export function eitherFunctor<E>(): EitherFunctor<E> {
 /**
  * Create a Monad for Either with a fixed error type E.
  */
-export function eitherMonad<E>(): EitherMonad<E> {
+export function eitherMonad<E>(): Monad<EitherF<E>> {
   const functor = eitherFunctor<E>();
   return {
     map: functor.map,
@@ -483,7 +264,7 @@ export function eitherMonad<E>(): EitherMonad<E> {
 /**
  * Create a MonadError for Either with a fixed error type E.
  */
-export function eitherMonadError<E>(): EitherMonadError<E> {
+export function eitherMonadError<E>(): MonadError<EitherF<E>, E> {
   const monad = eitherMonad<E>();
   return {
     ...monad,
@@ -496,7 +277,7 @@ export function eitherMonadError<E>(): EitherMonadError<E> {
 /**
  * Create a Foldable for Either with a fixed error type E.
  */
-export function eitherFoldable<E>(): EitherFoldable<E> {
+export function eitherFoldable<E>(): Foldable<EitherF<E>> {
   return {
     foldLeft: <A, B>(fa: Either<E, A>, b: B, f: (b: B, a: A) => B): B =>
       isRight(fa) ? f(b, fa.right) : b,
@@ -508,7 +289,7 @@ export function eitherFoldable<E>(): EitherFoldable<E> {
 /**
  * Create a Traverse for Either with a fixed error type E.
  */
-export function eitherTraverse<E>(): EitherTraverse<E> {
+export function eitherTraverse<E>(): Traverse<EitherF<E>> {
   const functor = eitherFunctor<E>();
   const foldable = eitherFoldable<E>();
   return {
@@ -528,7 +309,7 @@ export function eitherTraverse<E>(): EitherTraverse<E> {
 /**
  * Create a SemigroupK for Either with a fixed error type E.
  */
-export function eitherSemigroupK<E>(): EitherSemigroupK<E> {
+export function eitherSemigroupK<E>(): SemigroupK<EitherF<E>> {
   return {
     combineK: <A>(x: Either<E, A>, y: Either<E, A>): Either<E, A> => (isRight(x) ? x : y),
   };
@@ -678,8 +459,8 @@ export function flatMapValidated<E>() {
 // ============================================================================
 
 /** Monad instance for List. */
-/** @impl import("./typeclasses/monad.js").Monad<ListF> */
-export const listMonad: MonadOf<ListF> = {
+/** @impl */
+export const listMonad: Monad<ListF> = {
   map: listMap,
   flatMap: listFlatMap,
   pure: <A>(a: A): List<A> => listOf(a),
@@ -687,8 +468,8 @@ export const listMonad: MonadOf<ListF> = {
 };
 
 /** Monad instance for NonEmptyList. */
-/** @impl import("./typeclasses/monad.js").Monad<NonEmptyListF> */
-export const nonEmptyListMonad: MonadOf<NonEmptyListF> = {
+/** @impl */
+export const nonEmptyListMonad: Monad<NonEmptyListF> = {
   map: NEL.map,
   flatMap: NEL.flatMap,
   pure: <A>(a: A): NonEmptyList<A> => NEL.singleton(a),
@@ -696,8 +477,8 @@ export const nonEmptyListMonad: MonadOf<NonEmptyListF> = {
 };
 
 /** Monad instance for IO. `ap` runs one program after the other: see `IO.both` for parallel. */
-/** @impl import("./typeclasses/monad.js").Monad<IOF> */
-export const ioMonad: MonadOf<IOF> = {
+/** @impl */
+export const ioMonad: Monad<IOF> = {
   map: flatMapIO.map,
   flatMap: flatMapIO.flatMap,
   pure: <A>(a: A): IO<A> => IONamespace.pure(a),
@@ -705,7 +486,7 @@ export const ioMonad: MonadOf<IOF> = {
 };
 
 /** Create a Monad for State with a fixed state type S. */
-export function stateMonad<S>(): MonadOf<StateF<S>> {
+export function stateMonad<S>(): Monad<StateF<S>> {
   return {
     map: (fa, f) => fa.map(f),
     flatMap: (fa, f) => fa.flatMap(f),
@@ -715,7 +496,7 @@ export function stateMonad<S>(): MonadOf<StateF<S>> {
 }
 
 /** Create a Monad for Reader with a fixed environment type R. */
-export function readerMonad<R>(): MonadOf<ReaderF<R>> {
+export function readerMonad<R>(): Monad<ReaderF<R>> {
   return {
     map: (fa, f) => fa.map(f),
     flatMap: (fa, f) => fa.flatMap(f),
@@ -725,7 +506,7 @@ export function readerMonad<R>(): MonadOf<ReaderF<R>> {
 }
 
 /** Create a Monad for Writer; `W` combines the logs. */
-export function writerMonad<W>(W: Monoid<W>): MonadOf<WriterF<W>> {
+export function writerMonad<W>(W: Monoid<W>): Monad<WriterF<W>> {
   return {
     map: (fa, f) => fa.map(f),
     flatMap: (fa, f) => fa.flatMap(f, W),
@@ -739,7 +520,7 @@ export function writerMonad<W>(W: Monoid<W>): MonadOf<WriterF<W>> {
  * those of both sides. There is no Monad: its `flatMap` could only report the
  * first (see `flatMapValidated`).
  */
-export function validatedApplicative<E>(S: Semigroup<E>): ApplicativeOf<ValidatedF<E>> {
+export function validatedApplicative<E>(S: Semigroup<E>): Applicative<ValidatedF<E>> {
   return {
     map: validatedMap,
     pure: <A>(a: A): Validated<E, A> => Valid(a),
@@ -761,12 +542,8 @@ export function validatedApplicative<E>(S: Semigroup<E>): ApplicativeOf<Validate
  */
 export function traverseArray<G>(
   G: Applicative<G>
-): <A, B>(xs: A[], f: (a: A) => Kind<G, B>) => Kind<G, B[]>;
-export function traverseArray<F extends TypeFunction>(
-  F: ApplicativeOf<F>
-): <A, B>(xs: A[], f: (a: A) => Applied<F, B>) => Applied<F, B[]>;
-export function traverseArray<G>(G: Applicative<G>): unknown {
-  return <A, B>(xs: A[], f: (a: A) => Kind<G, B>): Kind<G, B[]> => arrayTraverse.traverse(G)(xs, f);
+): <A, B>(xs: A[], f: (a: A) => Kind<G, B>) => Kind<G, B[]> {
+  return (xs, f) => arrayTraverse.traverse(G)(xs, f);
 }
 
 /**
@@ -777,10 +554,6 @@ export function traverseArray<G>(G: Applicative<G>): unknown {
  * sequenceArray(optionMonad)([Some(1), Some(2)]); // Some([1, 2])
  * ```
  */
-export function sequenceArray<G>(G: Applicative<G>): <A>(xs: Kind<G, A>[]) => Kind<G, A[]>;
-export function sequenceArray<F extends TypeFunction>(
-  F: ApplicativeOf<F>
-): <A>(xs: Applied<F, A>[]) => Applied<F, A[]>;
-export function sequenceArray<G>(G: Applicative<G>): unknown {
-  return <A>(xs: Kind<G, A>[]): Kind<G, A[]> => arrayTraverse.traverse(G)(xs, (x) => x);
+export function sequenceArray<G>(G: Applicative<G>): <A>(xs: Kind<G, A>[]) => Kind<G, A[]> {
+  return (xs) => arrayTraverse.traverse(G)(xs, (x) => x);
 }

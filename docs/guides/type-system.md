@@ -190,21 +190,11 @@ The `_` type is `never & "__kind__"` — TypeScript reduces it to `never` (valid
 For full control, define type-level functions manually:
 
 ```typescript
-import {
-  type Apply,
-  type Kind,
-  type TypeFunction,
-  type ArrayF,
-  type PromiseF,
-} from "@typesugar/type-system";
+import { type Kind, type TypeFunction, type ArrayF, type PromiseF } from "@typesugar/type-system";
 
-// Apply a type constructor (computes the type)
-type Result = Apply<ArrayF, number>; // number[]
-type AsyncResult = Apply<PromiseF, string>; // Promise<string>
-
-// Kind<F, A> is the uncomputed marker generic HKT signatures use:
-// Kind<ArrayF, number> is not number[] to the checker.
-type Marker = Kind<ArrayF, number>;
+// Apply a type constructor
+type Result = Kind<ArrayF, number>; // number[]
+type AsyncResult = Kind<PromiseF, string>; // Promise<string>
 
 // Define your own
 interface ArrayF extends TypeFunction {
@@ -436,10 +426,10 @@ way.
 
 ### HKT
 
-- `Kind<F, A>` — Phantom kind marker: type constructor F applied to type A
+- `Kind<F, A>` — Type constructor F applied to type A: `Kind<ArrayF, number>` is `number[]`. In generic code it stays open until `F` is known
+- `HigherKinded<F>` — What a typeclass for type constructors extends, so that TypeScript finds `F` in an instance of a typeclass that extends it
 - `_` — Hole marker for `@hkt` type aliases (Tier 3): `type ArrayF = Array<_>`
 - `TypeFunction` — Base interface for type-level functions
-- `Apply<F, A>` — Eagerly resolve a type-level function (rarely needed)
 - `ArrayF`, `PromiseF`, `SetF`, `MapF`, `ReadonlyArrayF` — Built-in type-level functions
 
 ### Existential Types

@@ -11,7 +11,7 @@
  *    (Equal, Extends, Not, And, Or, IsNever, IsAny, IsUnknown)
  *
  * 2. **Higher-Kinded Types (HKT)** — Type constructors as type parameters
- *    via phantom kind markers (`Kind<F, A>`, zero-cost, no registry)
+ *    as type functions (`Kind<F, A>`, zero-cost, no registry)
  *
  * 3. **Existential Types** — "There exists some type T" with CPS encoding
  *    (heterogeneous collections, type-safe plugins)
@@ -63,11 +63,11 @@ export {
   type Equals, // deprecated alias
 } from "./type-utils.js";
 
-// Higher-Kinded Types (via phantom kind marker encoding)
+// Higher-Kinded Types
 export {
   type _,
+  type HigherKinded,
   type Kind,
-  type Apply,
   type TypeFunction,
   type ArrayF,
   type PromiseF,

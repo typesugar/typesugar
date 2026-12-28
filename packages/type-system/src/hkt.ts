@@ -1,62 +1,30 @@
 /**
- * Higher-Kinded Types (HKT) via Phantom Kind Markers
+ * Higher-Kinded Types (HKT)
  *
- * This module provides a lightweight, zero-cost HKT encoding for TypeScript
- * using phantom type markers. The encoding is designed for:
- *
- * - Fast type checking (no recursive type instantiation)
- * - Valid TypeScript (works without macros, just slower error messages)
- * - Zero runtime overhead (types only, no brand objects)
- * - Seamless macro expansion (preprocessor resolves to concrete types)
- *
- * ## Three-Layer Architecture
- *
- * 1. **Lexical** (`F<A>` with `F<_>` declaration):
- *    Custom syntax, requires preprocessor
- *
- * 2. **Intermediate** (`Kind<F, A>`):
- *    Valid TypeScript, fast to type-check (just an intersection)
- *    This is what the HKT rewriter emits for `F<A>`
- *
- * 3. **Final** (`Option<A>`):
- *    Concrete type, computed by `Apply<F, A>` (nothing rewrites `Kind` to it)
- *
- * ## How it works
- *
- * `Kind<F, A>` is a phantom type marker - it carries the type function F
- * and argument A without forcing TypeScript to compute the result:
+ * TypeScript has no type parameter that stands for a type constructor such as
+ * `Option` or `Array`. This module encodes one as a type function: an interface
+ * whose member `_` says what the constructor gives for an argument.
  *
  * ```typescript
- * type Kind<F, A> = F & { readonly __kind__: A };
+ * interface OptionF extends TypeFunction { readonly _: Option<this["__kind__"]> }
  * ```
  *
- * This is just an intersection type - TypeScript stores it without
- * recursive computation, and nothing rewrites it: `Kind<OptionF, number>`
- * stays this marker. `Apply<OptionF, number>` computes `Option<number>`, and
- * `@impl Functor<Option>` expands the instance's own signatures to the
- * concrete types.
+ * `Kind<F, A>` is `F` applied to `A`. While `F` is a type parameter it stays
+ * open, so generic code is checked for every `F`. Once `F` is known, TypeScript
+ * works it out: `Kind<OptionF, number>` is `Option<number>`. Nothing of this
+ * exists at run time.
  *
  * ## Usage
  *
  * ```typescript
- * import { Kind } from "@typesugar/type-system";
- *
- * // Define a type-level function for your type
- * interface OptionF { _: Option<this["__kind__"]> }
- *
- * // Use in typeclass definitions (with F<_> syntax)
- * interface Functor<F<_>> {
- *   map<A, B>(fa: F<A>, f: (a: A) => B): F<B>;
+ * // You write F<A>, for a type parameter F
+ * interface Functor<F> extends HigherKinded<F> {
+ *   readonly map: <A, B>(fa: F<A>, f: (a: A) => B) => F<B>;
  * }
  *
- * // Preprocessor converts to:
- * interface Functor<F> {
- *   map<A, B>(fa: Kind<F, A>, f: (a: A) => B): Kind<F, B>;
- * }
- *
- * // When instantiated with OptionF, resolves to:
- * interface Functor<OptionF> {
- *   map<A, B>(fa: Option<A>, f: (a: A) => B): Option<B>;
+ * // The transformer reads it as
+ * interface Functor<F> extends HigherKinded<F> {
+ *   readonly map: <A, B>(fa: Kind<F, A>, f: (a: A) => B) => Kind<F, B>;
  * }
  * ```
  *
@@ -102,7 +70,7 @@ export type _ = never & "__kind__";
  * Base interface for type-level functions.
  *
  * All type-level functions (like `OptionF`, `ArrayF`) should extend this
- * interface to properly support the phantom kind marker encoding.
+ * interface: `Kind<F, A>` works out only an `F` that has its members.
  */
 export interface TypeFunction {
   readonly __kind__: unknown;
@@ -110,39 +78,40 @@ export interface TypeFunction {
 }
 
 /**
- * Phantom kind marker for HKT.
+ * What a typeclass for type constructors extends, so that a call can be given an
+ * instance of a typeclass that extends it: a `Monad<PromiseF>` for a `Functor<F>`.
  *
- * `Kind<F, A>` represents "the type function F applied to A" without
- * forcing TypeScript to compute the result. This is fast to type-check
- * because it's just an intersection type.
- *
- * It is not computed: `Kind<OptionF, number>` is not `Option<number>` to the
- * checker (use {@link Apply} for that). Generic HKT signatures use it, and
- * `@impl` expands an instance's signatures to the concrete types.
+ * TypeScript compares the members of the two then, and a `Promise<A>` doesn't say
+ * that it was a `Kind<PromiseF, A>`. It reads `F` from `_F`, which never has a
+ * value. A typeclass that extends another one has it from there.
  *
  * @example
  * ```typescript
- * function id<F>(fa: Kind<F, number>): Kind<F, number> { return fa; }
- * type N = Apply<OptionF, number>; // Option<number>
+ * interface Functor<F> extends HigherKinded<F> {
+ *   readonly map: <A, B>(fa: Kind<F, A>, f: (a: A) => B) => Kind<F, B>;
+ * }
  * ```
  */
-export type Kind<F, A> = F & { readonly __kind__: A };
+export interface HigherKinded<F> {
+  readonly _F?: F;
+}
 
 /**
- * Apply a type-level function to get the concrete type.
+ * `F` applied to `A`: `Kind<OptionF, number>` is `Option<number>`.
  *
- * This extracts the result type from a type-level function by looking up
- * the `_` property. Use this when you need the actual computed type:
+ * It stays open while `F` is a type parameter. The brackets keep a union `F` in
+ * one piece. An `F` that is no type function, such as an `Option<number>`, has
+ * no application: the result is then `F` with a marker that no value has.
  *
+ * @example
  * ```typescript
- * type Result = Apply<OptionF, number>;  // Option<number>
+ * function first<F>(fa: Kind<F, number>): Kind<F, number> { return fa; }
+ * type N = Kind<OptionF, number>; // Option<number>
  * ```
- *
- * `Kind<OptionF, A>` is never resolved to `Option<A>` (the preprocessor that
- * did so was removed in PEP-047), so `Apply` is the way to name the concrete
- * type.
  */
-export type Apply<F extends TypeFunction, A> = (F & { readonly __kind__: A })["_"];
+export type Kind<F, A> = [F] extends [TypeFunction]
+  ? (F & { readonly __kind__: A })["_"]
+  : F & { readonly __kind__: A };
 
 // ============================================================================
 // Built-in Type-Level Functions for Standard TypeScript Types
@@ -159,9 +128,7 @@ export type Apply<F extends TypeFunction, A> = (F & { readonly __kind__: A })["_
  *
  * @example
  * ```typescript
- * type Numbers = Apply<ArrayF, number>; // Array<number>
- * // Or after preprocessor resolution:
- * type Numbers = Kind<ArrayF, number>;  // → Array<number>
+ * type Numbers = Kind<ArrayF, number>; // Array<number>
  * ```
  */
 export interface ArrayF extends TypeFunction {
@@ -174,7 +141,7 @@ export interface ArrayF extends TypeFunction {
  *
  * @example
  * ```typescript
- * type AsyncNumber = Apply<PromiseF, number>; // Promise<number>
+ * type AsyncNumber = Kind<PromiseF, number>; // Promise<number>
  * ```
  */
 export interface PromiseF extends TypeFunction {
@@ -187,7 +154,7 @@ export interface PromiseF extends TypeFunction {
  *
  * @example
  * ```typescript
- * type NumberSet = Apply<SetF, number>; // Set<number>
+ * type NumberSet = Kind<SetF, number>; // Set<number>
  * ```
  */
 export interface SetF extends TypeFunction {
@@ -200,7 +167,7 @@ export interface SetF extends TypeFunction {
  *
  * @example
  * ```typescript
- * type RONumbers = Apply<ReadonlyArrayF, number>; // readonly number[]
+ * type RONumbers = Kind<ReadonlyArrayF, number>; // readonly number[]
  * ```
  */
 export interface ReadonlyArrayF extends TypeFunction {
@@ -213,7 +180,7 @@ export interface ReadonlyArrayF extends TypeFunction {
  *
  * @example
  * ```typescript
- * type StringToNumber = Apply<MapF<string>, number>; // Map<string, number>
+ * type StringToNumber = Kind<MapF<string>, number>; // Map<string, number>
  * ```
  */
 export interface MapF<K> extends TypeFunction {
