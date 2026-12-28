@@ -133,6 +133,7 @@ import {
   type JSDocExpansionOut,
 } from "./macro-helpers.js";
 import { expandAttributeSources, type AttributeSource } from "./attribute-dispatch.js";
+import { withCompanionExports } from "./companion-exports.js";
 import { reportDecoratorForms } from "./retired-decorators.js";
 
 import {
@@ -1530,6 +1531,11 @@ class MacroTransformer {
         cleanedStatements,
         this.inlinedInstanceNames,
         this.verbose
+      );
+      cleanedStatements = withCompanionExports(
+        this.ctx.transformContext,
+        this.ctx.program,
+        cleanedStatements
       );
     }
 

@@ -555,8 +555,8 @@ describe("field-wise derived Clone on @types/geojson (Turf case study)", () => {
     const out = t.code["clone.ts"];
     // Point: the coordinates are sliced in place.
     expect(out).toContain(
-      "const clonePoint: Clone<Point> = { clone: (a: Point): Point => ({ ...a, coordinates: a.coordinates.slice(), " +
-        "...(a.bbox && { bbox: a.bbox.slice() as typeof a.bbox }) }) };"
+      "const clonePoint: Clone<Point> = { clone(a: Point): Point { return { ...a, coordinates: a.coordinates.slice(), " +
+        "...(a.bbox && { bbox: a.bbox.slice() as typeof a.bbox }) }; } };"
     );
     // MultiPolygon: one .map per level, like Turf's deepSlice.
     expect(out).toContain(
@@ -630,8 +630,8 @@ export interface Shape {
     });
     expect(t.diagnostics["shape.ts"]).toEqual([]);
     expect(t.code["shape.ts"]).toContain(
-      "export const Clone = { clone: (a: Shape): Shape => ({ ...a, points: a.points.map(e => e.slice()), " +
-        "...(a.bbox && { bbox: a.bbox.slice() as typeof a.bbox }) }) };"
+      "export const Clone = { clone(a: Shape): Shape { return { ...a, points: a.points.map(e => e.slice()), " +
+        "...(a.bbox && { bbox: a.bbox.slice() as typeof a.bbox }) }; } };"
     );
   });
 });

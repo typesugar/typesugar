@@ -121,13 +121,11 @@ export {
   tryExtractSumType,
   describeSumTypeProblem,
   type SumType,
-  getTypeclassesForMethod,
   extractOpFromJSDoc,
   extractOpsFromJSDoc,
   type TypeclassInfo,
   type TypeclassMethod,
   type InstanceInfo,
-  type SyntaxEntry,
 } from "./typeclass.js";
 export {
   // Internal: registerInstanceMethodsFromAST is used by @impl macro, not public API
@@ -192,6 +190,7 @@ export {
 } from "./implicit-names.js";
 export {
   calledFunctionName,
+  decidingArguments,
   type FillableCall,
   hasImplicitParams,
   implicitLeft,
@@ -199,11 +198,12 @@ export {
   valueParameters,
   writtenArguments,
 } from "./implicit-params.js";
-export { recordAddedInstances } from "./added-instances.js";
+export { moveAddedInstances, recordAddedInstances } from "./added-instances.js";
+export { refusedArgument } from "./deciding-messages.js";
 export { mayDeclareImplicits, programHasImplicits } from "./implicit-files.js";
 export { reportHiddenInstance } from "./hidden-instances.js";
 export { reportUndefinedInstances, reportUnfillableDefaults } from "./unfilled-implicits.js";
-export { isSameType, isTypeReference } from "./same-type.js";
+export { isTypeReference } from "./same-type.js";
 export {
   summonAllMacro,
   functionCallTarget,
@@ -310,6 +310,7 @@ export {
   type ScannedInstance,
   type DoNotationMeta,
   type ScannerCheckerFailure,
+  isTypeDeclaration,
 } from "./instance-scanner.js";
 export { tagAgreement, type TagAgreement } from "./tag-agreement.js";
 export {
@@ -356,7 +357,7 @@ export {
   instancesForMethod,
   isBuiltinMethodReceiver,
   methodInstanceReference,
-  receiverTypes,
+  receiverViews,
   reportAmbiguousMethod,
   reportExtensionCall,
   reportMethodChange,
@@ -366,9 +367,8 @@ export {
   type MethodInstance,
   type MethodUse,
   type Receiver,
+  type ReceiverView,
 } from "./method-instance.js";
-export { EXACT, typesToTry } from "./type-matching.js";
-export type { Match, Place } from "./instance-lookup.js";
 export { askingContext, type AskingContext } from "./instance-resolver.js";
 // --- Import-scoped extension providers (shared by the rewrite and the ExtensionMethodCall rule) ---
 export {
@@ -426,6 +426,7 @@ export {
   getInactiveOperatorCandidates,
   getMethodCandidates,
   getTypeclassesDeclaringMethod,
+  hasTypeclassTag,
   isHktTypeclass,
   isTypeclassDeclared,
   type TypeclassOpInfo,
@@ -525,15 +526,19 @@ export {
   createOperatorOverloadRule,
   createRewrittenOperatorResultRule,
   createTypeRewriteAssignmentRule,
-  createDerivedCompanionAccessRule,
   createDerivedDeclarationReferenceRule,
   createJSDocDeriveImportRule,
   createLabelImportRule,
   createExtensionImportRule,
-  generatedValueNames,
-  isDerivedValueSymbol,
+  operatorTypeclassesIn,
   comprehensionBindSource,
 } from "./diagnostic-suppression-rules.js";
+export {
+  isDerivedValueExport,
+  isDerivedValueName,
+  isDerivedValueSymbol,
+  usesDerivedValue,
+} from "./derived-values.js";
 
 // --- Unified Diagnostic Suppression Registration (PEP-034) ---
 export {

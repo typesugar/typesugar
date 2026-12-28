@@ -51,4 +51,4 @@ export {
   type Implicit,
 } from "@typesugar/macros/runtime";
 
-export type { TypeclassInfo, TypeclassMethod, InstanceInfo, SyntaxEntry } from "@typesugar/macros";
+export type { TypeclassInfo, TypeclassMethod, InstanceInfo } from "@typesugar/macros";

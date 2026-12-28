@@ -277,14 +277,21 @@ export { isWithinDirectory, projectRoots } from "./project-roots.js";
 
 // AST Utilities
 export {
+  hasModifier,
   hasExportModifier,
+  namespaceStatements,
+  isInstantiatedModule,
+  preservesConstEnums,
   stripDecorator,
   isSyntheticNode,
+  isInDeclaration,
+  symbolReadBy,
   hasSourceText,
   ownTestFunctionInScope,
   stripPositions,
   stripCommentsDeep,
   cloneWithoutPositions,
+  cloneMoved,
   cloneWithoutComments,
   cloneNodeDeep,
   forEachDescendant,
@@ -309,6 +316,7 @@ export {
   mayHaveTag,
   mentions,
   jsDocTagPosition,
+  textBesideTag,
   tagsOfEarlierComments,
   deriveTagNames,
   parseDeriveList,
@@ -318,6 +326,7 @@ export {
 export { createCodePrinter, typeScriptParentheses, withParentheses } from "./code-printer.js";
 export {
   isWrittenChain,
+  moveSourceOfText,
   recordSourceOfText,
   sourceRangeOf,
   writtenImportsOf,
@@ -360,6 +369,8 @@ export {
   assignmentTargets,
   isConstVariable,
   isOwnTarget,
+  isWriteTarget,
+  writeOf,
   isPrimitive,
   isStructuredClone,
   skipWrappers,
@@ -522,6 +533,7 @@ export {
 // A type as a type node a given file can contain (declaration annotations,
 // match()'s scrutinee assertion)
 export {
+  exportedAs,
   aliased,
   importOf,
   typeToPortableTypeNode,

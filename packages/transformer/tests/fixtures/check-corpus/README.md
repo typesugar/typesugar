@@ -7,7 +7,8 @@ user writes it, with the errors `typesugar check` must report marked where they 
 export const /*!TS2322*/ wrong: Option<number> = "text";
 ```
 
-A marker `/*!TS<code>*/` sits immediately before the token the error starts at. A file reports
+A marker `/*!TS<code>*/` sits immediately before the token the error starts at. Several in a row are
+about the token after the last. A file reports
 exactly its marked errors (code, line and column as written) and nothing else; an unmarked file
 reports nothing. `../../check-corpus.test.ts` puts every case in one project (with
 `noUnusedLocals`), runs `typesugar check` on it with each check model and compares what it reports
@@ -15,8 +16,14 @@ with the markers.
 
 A marker for one model only is `/*!TS<code>@source*/` (today's check) or `/*!TS<code>@expanded*/`
 (`--check=expanded`). Use it only where the two models report the same mistake differently, as
-`derive-companion.ts` does; a case one model gets wrong is listed in that model's known failures in
+`opaque-missed.ts` does; a case one model gets wrong is listed in that model's known failures in
 the test file instead, with the reason, and runs as `it.fails`.
+
+Today's check takes the errors of a file that uses a value which a derive makes (`Point.Eq`, a derived
+constructor) from a program that has the value. So the runner also adds such a use to every case, and
+then today's check must report exactly what it does without, at the same places. One case has an
+error more: where a macro says that it left a call as it is (`typeclass-methods.ts`), TypeScript now
+says of that call that the method doesn't exist.
 
 A case whose result depends on the host says so in its first lines:
 
@@ -31,8 +38,8 @@ outside the CLI.
 ## What the corpus is for
 
 - **Today's check** (A checked and filtered by the suppression rules, B checked in the blind-spot
-  regions) passes every case but its known failures: the derived-value, macro-decorator,
-  `@opaque` operator and `@opaque` literal cases (false or missed errors), and `match-switch.ts` (a macro bug).
+  regions) passes every case but its known failures: the `@opaque` erasure, operator
+  and literal cases (false errors), and `match-switch.ts` (a macro bug).
 - **The expanded check** (`--check=expanded`, W1) passes every case but `match-switch.ts` (a macro
   bug). It registers no suppression rule on the corpus, and `build --check=expanded` reports the
   same errors as `check`. Since W2 it reads `@opaque` and `@adt` types as declared: an implicit
@@ -72,19 +79,25 @@ same fixture checks that an error only in a specialised copy is reported at the 
 | `deciding-instances.ts`  | DecidingInstance; types that only an instance says         | new (PEP-076)                           |
 | `function-values.ts`     | HiddenInstance; functions that lose an instance as a value | new (PEP-080)                           |
 | `typeclass-methods.ts`   | ExtensionMethodCall, ExtensionImport; calls that TypeScript can't be given as function calls | new |
-| `derive-companion.ts`    | DerivedCompanionAccess                                     | `cli-companion-access.test.ts`          |
+| `derive-companion.ts`    | none; checked with the companions in the program           | new                                     |
 | `operators.ts`           | OperatorOverload, RewrittenOperatorResult                  | `operator-check-diagnostics.test.ts`    |
-| `derived-values.ts`      | DerivedDeclarationReference (with `derived-values-use.ts`) | `derive-reexports.test.ts`              |
+| `derived-values.ts`      | none; checked with the companions in the program (helper module `derived-values-use.ts`) | `derive-reexports.test.ts`              |
+| `derived-made.ts`        | none; checked with the companions in the program           | new                                     |
+| `derived-directives.ts`  | none; checked with the companions in the program           | new                                     |
 | `unused-imports.ts`      | JSDocDeriveImport                                          | new                                     |
 | `hkt.ts`                 | none; errors in a file the HKT rewrite changed             | new                                     |
 | `renamed-labels.ts`      | LabelImport, ComprehensionBlock, ContractBlock             | new (PEP-066)                           |
 | `test-calls.ts`          | none; the call forms `laws(…)` and `testCases(…)`          | new (PEP-070)                           |
 | `plain-errors.ts`        | none (ordinary errors)                                     | new                                     |
+| `placed-errors.ts`       | none; errors easy to lose or misplace in a rewritten file  | new                                     |
 | `comptime.ts`            | none; host-dependent                                       | new                                     |
 
-Every one of the fifteen rules hides something in today's check, and the runner checks that it
-does. The rest of the suites PEP-060 item 3 lists (the rule unit tests, `diagnostic-suppression-*.test.ts`,
-`strict-output`, `language-service-generated-diagnostics` and the others) move here in W1, case
+Every rule but `DerivedDeclarationReference` hides something in today's check, and the runner checks
+that it does. That one is for a file that only exports a derived type again under
+`verbatimModuleSyntax` or `isolatedModules`, which the corpus doesn't set; see
+`derive-companion-reexports.test.ts`.
+
+The rest of the suites PEP-060 item 3 lists (the rule unit tests, `diagnostic-suppression-*.test.ts`, `strict-output`, `language-service-generated-diagnostics` and the others) move here in W1, case
 by case, as each runs against the new checker. Rule tests that build their input by hand
 (`provideTypeRewrite`, a custom `matchesUnderlying`) have no source form; they are rewritten as
 source cases or deleted with their rule.

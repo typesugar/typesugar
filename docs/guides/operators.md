@@ -26,7 +26,8 @@ The instances (`numericRational`, …) are imported for you when the call goes
 through them. When the method is inlined instead, nothing is imported: a type you
 import with `import type` stays a type-only dependency. TypeScript checks the
 source as written, where `a * b` on two objects is an error (TS2362/TS2363, or TS2365
-for `+` and comparisons) whose result it types as `number`. `typesugar check` and
+for `+` and comparisons) whose result it types as `number`, and `===` between two variants of
+a union is one too (TS2367, "no overlap"). `typesugar check` and
 `typesugar build` drop those errors where the operator is rewritten, and the TS2345 /
 TS2322 of its value where the instance type is expected: an argument
 (`rationalToString(product)`), a `return`, a field (`{ total: a * b }`), an arrow body
@@ -357,6 +358,12 @@ No runtime overhead.
 - Increment/decrement (`++`, `--`)
 - Logical operators (`&&`, `||`)
 - Ternary operator (`? :`)
+
+### Values Without a Type Yet
+
+An operator needs the types of its operands before the macros run. What you make from a derived constructor, as in `Point(1) + Point(2)`, has none then: see [Values Made from a Derived One](./derive.md#values-made-from-a-derived-one).
+
+Nor does a unary operator know the type that another operator gives: `-(a + b)` stays as written, is `NaN`, and isn't reported. Write `const sum: Vec2 = a + b;`, then `-sum`.
 
 ## Best Practices
 

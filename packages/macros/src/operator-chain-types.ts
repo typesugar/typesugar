@@ -18,20 +18,12 @@
 
 import * as ts from "typescript";
 import type { AskingContext } from "./instance-resolver.js";
-import {
-  isSyntheticNode,
-  type MacroContext,
-  sourceTextOf,
-  type TypeclassRefSet,
-} from "@typesugar/core";
+import { isSyntheticNode, sourceTextOf, type TypeclassRefSet } from "@typesugar/core";
 import { getOperatorCandidates } from "./typeclass-index.js";
 import { getOperatorString } from "./operators.js";
-import {
-  resolveDictionaryInScope,
-  resolveInstance,
-  resolveOperatorInstance,
-  type ResolvedInstance,
-} from "./instance-resolver.js";
+import { resolveOperatorInstance, type ResolvedInstance } from "./instance-resolver.js";
+import { derivedTypeclassesOf } from "./instance-scanner.js";
+import { sameTypeclassRef, type TypeclassRef } from "./typeclass-identity.js";
 
 /**
  * What the caller decides outside the type question: whether the rewrite is
@@ -562,7 +554,7 @@ export function operatorRewriteResult(
  * type parameter's dictionary for an activated one-parameter `@op`).
  */
 export function dictionaryOperatorDispatch(
-  ctx: MacroContext,
+  ctx: AskingContext,
   node: ts.BinaryExpression | ts.PrefixUnaryExpression,
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks
@@ -610,6 +602,76 @@ export function operatorRewriteKind(
   return step && (step.resolved.binding ? "dictionary" : "instance");
 }
 
+/** An operator that an activated typeclass has. */
+export interface TypeclassOperator {
+  /** The types of its operands, as rewritten. */
+  readonly operands: readonly ts.Type[];
+  /** Is it rewritten to a call of the instance's method? The rewrite reports it otherwise. */
+  readonly isCall: boolean;
+}
+
+/**
+ * The operator `node`, if an activated typeclass has it: one that has an instance for the (left)
+ * operand, or that its type derives. The rewrite calls the instance's method there, or reports why it
+ * can't. It says nothing of an operator that no typeclass has.
+ */
+export function operandsOfTypeclass(
+  ctx: AskingContext,
+  node: ts.BinaryExpression | ts.PrefixUnaryExpression,
+  activated: TypeclassRefSet,
+  hooks: OperatorChainHooks
+): TypeclassOperator | undefined {
+  if (activated.size === 0 || isSyntheticNode(node) || hooks.optedOut(node)) return undefined;
+  const isBinary = ts.isBinaryExpression(node);
+  const op = isBinary
+    ? getOperatorString(node.operatorToken.kind)
+    : getPrefixUnaryOperatorString(node.operator);
+  const arity = isBinary ? "binary" : "unary";
+  const candidates = op ? getOperatorCandidates(ctx.program, activated, op, arity) : [];
+  if (candidates.length === 0) return undefined;
+  const checker = ctx.typeChecker;
+  const failed = (error: unknown): void =>
+    hooks.warn(node, `typesugar could not resolve the operand types of an operator (${error}).`);
+  try {
+    const first = isBinary
+      ? leftOperandType(ctx, node, activated, hooks)
+      : checker.getTypeAtLocation(node.operand);
+    if (!first || isPrimitiveByFlags(first)) return undefined;
+    const second = isBinary ? rightOperandType(ctx, node, activated, hooks) : undefined;
+    const types = [
+      first,
+      ...(isBinary && second ? declaredDispatchTypes(ctx, node, first, second, hooks) : []),
+    ];
+    const hasInstance = candidates.some(({ typeclass }) =>
+      types.some((type) => resolveOperatorInstance(ctx, typeclass, type, node))
+    );
+    const isDerived = (type: ts.Type) => isDerivedFor(ctx, type, candidates, failed);
+    if (!hasInstance && !types.some(isDerived)) return undefined;
+    const step = isBinary
+      ? binaryOperatorStep(ctx, node, activated, hooks)
+      : unaryOperatorStep(ctx, node, activated, hooks);
+    return { operands: second ? [first, second] : [first], isCall: step !== undefined };
+  } catch (error) {
+    failed(error);
+    return undefined;
+  }
+}
+
+/** Does `type`, by its declaration, derive a typeclass of `candidates`? By identity (PEP-060 item 13). */
+export function isDerivedFor(
+  { typeChecker, program }: Pick<AskingContext, "typeChecker" | "program">,
+  type: ts.Type,
+  candidates: readonly { readonly typeclass: TypeclassRef }[],
+  onFailure: (error: unknown) => void
+): boolean {
+  const declarations = [type.aliasSymbol, type.getSymbol()].flatMap((s) => s?.declarations ?? []);
+  return declarations.some((declaration) =>
+    derivedTypeclassesOf(typeChecker, declaration, program, (_name, e) => onFailure(e)).some((d) =>
+      candidates.some((c) => sameTypeclassRef(c.typeclass, d.typeclass))
+    )
+  );
+}
+
 /** {@link binaryOperatorStep} for `-v`: as `tryRewriteTypeclassUnaryOperator` decides. */
 function unaryOperatorStep(
   ctx: AskingContext,
@@ -629,10 +691,7 @@ function unaryOperatorStep(
     if (isPrimitiveByFlags(t)) return undefined;
     let found: Pick<OperatorRewriteStep, "method" | "resolved"> | undefined;
     for (const candidate of candidates) {
-      const r =
-        (t.flags & ts.TypeFlags.TypeParameter
-          ? resolveDictionaryInScope(ctx, candidate.typeclass, t, node)
-          : undefined) ?? resolveInstance(ctx, candidate.typeclass, t);
+      const r = resolveOperatorInstance(ctx, candidate.typeclass, t, node);
       if (!r) continue;
       // Ambiguous, or two typeclasses apply: the rewrite reports it and stays native.
       if (r.kind === "ambiguous" || found) return undefined;
@@ -668,6 +727,17 @@ function binaryOperatorStep(
   activated: TypeclassRefSet,
   hooks: OperatorChainHooks
 ): OperatorRewriteStep | undefined {
+  const left = leftOperandType(ctx, node, activated, hooks);
+  return left && operatorRewriteStep(ctx, node, left, activated, hooks);
+}
+
+/** The type that the binary operator `node` dispatches on, if it can: the left operand's, as rewritten. */
+function leftOperandType(
+  ctx: AskingContext,
+  node: ts.BinaryExpression,
+  activated: TypeclassRefSet,
+  hooks: OperatorChainHooks
+): ts.Type | undefined {
   if (activated.size === 0 || isSyntheticNode(node)) return undefined;
   if (isNullOrUndefinedExpr(node.left) || isNullOrUndefinedExpr(node.right)) return undefined;
   const checker = ctx.typeChecker;
@@ -684,6 +754,5 @@ function binaryOperatorStep(
     hooks.warn(node, `typesugar could not resolve the operand types of an operator (${error}).`);
     return undefined;
   }
-  if (isPrimitiveByFlags(left)) return undefined;
-  return operatorRewriteStep(ctx, node, left, activated, hooks);
+  return isPrimitiveByFlags(left) ? undefined : left;
 }

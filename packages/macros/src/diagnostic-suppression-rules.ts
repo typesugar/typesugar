@@ -22,7 +22,6 @@ import type {
   DiagnosticSuppressionRule,
   LabelBinding,
   TypeRewriteEntry,
-  TypeclassRef,
 } from "@typesugar/core";
 import {
   TypeclassRefSet,
@@ -32,28 +31,18 @@ import {
   isSyntheticNode,
   linkedType,
   rewrittenArgumentCount,
-  globalResolutionScope,
   ResolutionScopeTracker,
   scanImportsForScope,
-  deriveMacroAt,
   isInOptedOutScope,
-  deriveNamesOf,
   isImportUsedByJSDocTag,
   isLabelValueTag,
   isLabelValueWrapper,
   packageNameOfFile,
   packageOfSpecifier,
-  fileOfModule,
   valueReportedAt,
 } from "@typesugar/core";
-import { getTypeclassesForMethod } from "./typeclass.js";
-import {
-  getOperatorCandidates,
-  getTypeclassesDeclaringMethod,
-  type MethodCandidate,
-} from "./typeclass-index.js";
+import { getOperatorCandidates } from "./typeclass-index.js";
 import { getOperatorString } from "./operators.js";
-import { derivedTypeclassesOf } from "./instance-scanner.js";
 import { hiddenInstance } from "./hidden-instances.js";
 import { type FillableCall, decidingArguments } from "./implicit-params.js";
 import { askingContext, type AskingContext } from "./instance-resolver.js";
@@ -70,20 +59,24 @@ import {
   type ExtensionImportUses,
   isGlobalAugmentationStub,
 } from "./extension-imports.js";
-import { hasGenericDerivation } from "./auto-derive.js";
+import { reportCheckerFailure } from "./checker-failure.js";
+import {
+  exportsGeneratedValue,
+  isDerivedValueExport,
+  isDerivedValueName,
+} from "./derived-values.js";
 import {
   chainBinary,
   isPrimitiveByFlags,
   PRIMITIVE_RESULT_OPERATORS,
+  isDerivedFor,
+  operandsOfTypeclass,
+  type TypeclassOperator,
   operatorRewriteResult,
   rewrittenOperandType,
   type OperatorChainHooks,
 } from "./operator-chain-types.js";
-import {
-  activatedMethodTypeclasses,
-  activatedOperatorTypeclasses,
-  operatorActivation,
-} from "./syntax-activation.js";
+import { activatedOperatorTypeclasses, operatorActivation } from "./syntax-activation.js";
 
 /**
  * Create the ExtensionMethodCall diagnostic suppression rule.
@@ -189,7 +182,7 @@ function isRewrittenMethodCall(
     isInOptedOutScope(
       sourceFile,
       propAccess,
-      extensionScopeTracker(sourceFile, context?.program),
+      scopeTrackerOf(sourceFile, context?.program),
       "extensions"
     )
   ) {
@@ -235,24 +228,7 @@ function isRewrittenMethodCall(
     return true;
   }
 
-  // 3. Typeclass instance method (derived / @impl): e.g. `p.equals(q)` is
-  // rewritten by the transformer to `Point.Eq.equals(p, q)`. Suppress the
-  // pre-transform TS2339 when the method belongs to a typeclass whose
-  // method syntax is active here (as the rewrite requires) and that the
-  // receiver's type derives.
-  if (
-    resolveTypeclassInstanceMethod(
-      propertyName,
-      receiverType,
-      checker,
-      sourceFile,
-      context?.program
-    )
-  ) {
-    return true;
-  }
-
-  // 4. The method of an instance that `summon` finds: `n.equals(m)` for
+  // 3. The method of an instance that `summon` finds: `n.equals(m)` for
   // `n: number` is rewritten to `eqNumber.equals(n, m)` when Eq method
   // syntax is active AND an Eq<number> instance is in scope.
   return resolveInstanceMethod(propertyName, receiverType, call, sourceFile, context?.program);
@@ -351,172 +327,6 @@ function resolveInstanceMethod(
 }
 
 /**
- * The typeclasses declaring `methodName`. With the program, every
- * `@typeclass` in it (plus the built-in seed), read from the declarations
- * as the rewrite reads them (method-sugar.ts: `getMethodCandidates`): the
- * standard definitions alone missed a typeclass the file defines itself, so
- * its `.show()` was a TS2339 under `typesugar check` although the transform
- * rewrites it. Without the program, the standard definitions.
- */
-function typeclassesForMethod(
-  methodName: string,
-  program: ts.Program | undefined
-): MethodCandidate[] | undefined {
-  // Without a program, std's typeclasses, by (module, name).
-  if (!program) {
-    return getTypeclassesForMethod(methodName)?.map((e) => ({
-      typeclass: { module: "@typesugar/std", name: e.typeclass },
-      method: e.method,
-    }));
-  }
-  const found = getTypeclassesDeclaringMethod(program, methodName);
-  return found.length > 0 ? found : undefined;
-}
-
-/**
- * Whether `tc`'s method syntax is active in `sourceFile`, as the rewrite
- * decides it (method-sugar.ts): an activation import, or the typeclass
- * defined in the file, by identity. The transformer leaves the method call as
- * written otherwise, so its TS2339 is real.
- */
-function isMethodSyntaxActive(
-  sourceFile: ts.SourceFile,
-  tc: TypeclassRef,
-  program: ts.Program | undefined
-): boolean {
-  // `typesugar check` filters diagnostics BEFORE it runs the transform, so
-  // the global scope may not have this file yet: with the program, the
-  // activation is computed the way the transform pass computes it.
-  if (program && activatedMethodTypeclasses(program, sourceFile).has(tc)) return true;
-  return (
-    globalResolutionScope.isMethodSyntaxActivated(sourceFile.fileName, tc) ||
-    globalResolutionScope.getDefinedTypeclasses(sourceFile.fileName).has(tc)
-  );
-}
-
-/**
- * Check whether `methodName` is a typeclass method that the receiver's type
- * derives — i.e. the transformer will rewrite `recv.methodName(...)` to the
- * companion call `Type.TC.methodName(recv, ...)`.
- *
- * This is decided from the AST (the receiver type's declaration carries a
- * `@derive(...)` decorator or `@derive` JSDoc tag), NOT from the
- * instance registry: `typesugar check` runs with `noEmit`, so the transformer
- * never runs and the registry is empty at diagnostic-filter time. The annotation
- * is always present in the source, so it is the reliable signal — and it works
- * for both the decorator and JSDoc trigger forms.
- */
-function resolveTypeclassInstanceMethod(
-  methodName: string,
-  receiverType: ts.Type,
-  checker: ts.TypeChecker,
-  sourceFile: ts.SourceFile,
-  program: ts.Program | undefined
-): boolean {
-  const candidates = typeclassesForMethod(methodName, program);
-  if (!candidates) return false;
-  const active = new TypeclassRefSet(
-    candidates.map((c) => c.typeclass).filter((tc) => isMethodSyntaxActive(sourceFile, tc, program))
-  );
-  if (active.size === 0) return false;
-
-  const symbol = receiverType.getSymbol() ?? receiverType.aliasSymbol;
-  const declarations = symbol?.getDeclarations();
-  if (!declarations) return false;
-
-  for (const decl of declarations) {
-    for (const derived of derivedTypeclassesAt(checker, decl, program)) {
-      if (active.has(derived.typeclass)) return true;
-    }
-  }
-  return false;
-}
-
-/**
- * The typeclasses a declaration's `@derive(...)` derives, by identity
- * ({@link derivedTypeclassesOf}); a checker failure is reported under the
- * audit flag and that name left out.
- */
-function derivedTypeclassesAt(
-  checker: ts.TypeChecker,
-  decl: ts.Node,
-  program: ts.Program | undefined
-): Array<{ name: string; typeclass: TypeclassRef }> {
-  return derivedTypeclassesOf(checker, decl, program, (_name, e) =>
-    reportCheckerFailure("DeriveAnnotation", e)
-  );
-}
-
-/**
- * Create the DerivedCompanionAccess diagnostic suppression rule.
- *
- * `@derive(Eq)` on `Point` generates a companion `namespace Point { export
- * const Eq = ... }`, and the docs tell users to call it directly
- * (`Point.Eq.equals(a, b)`). Before expansion the companion does not exist,
- * so the pre-transform program reports:
- * - TS2339 "Property 'Eq' does not exist on type 'typeof Point'" for a class;
- * - TS2693 "'Point' only refers to a type" for an interface or type alias.
- *
- * Suppressed only when the receiver resolves (through the checker's symbol
- * for the identifier, following an import alias) to a declaration that
- * derives the accessed typeclass. Which typeclasses a declaration derives is
- * read from its `@derive` decorator / JSDoc tag, as
- * {@link resolveTypeclassInstanceMethod} does (the registry is empty under
- * `typesugar check`). `Point.Ord` on a type that derives only `Eq` stays an
- * error.
- */
-export function createDerivedCompanionAccessRule(): DiagnosticSuppressionRule {
-  return {
-    name: "DerivedCompanionAccess",
-    errorCodes: [2339, 2693],
-
-    shouldSuppress(
-      diagnostic: ts.Diagnostic,
-      checker: ts.TypeChecker,
-      sourceFile: ts.SourceFile
-    ): boolean {
-      if (diagnostic.start === undefined || diagnostic.length === undefined) return false;
-      const node = findNodeAtPosition(sourceFile, diagnostic.start, diagnostic.length);
-      if (!node || !ts.isIdentifier(node)) return false;
-
-      // TS2693 is on the receiver (`Point` in `Point.Eq`), TS2339 on the name.
-      // In a type position (`typeof Point.Eq`) the access is a qualified name.
-      const access = node.parent;
-      if (!access) return false;
-      let receiver: ts.Expression | ts.EntityName;
-      let accessed: ts.Identifier | ts.PrivateIdentifier;
-      if (ts.isPropertyAccessExpression(access)) {
-        receiver = access.expression;
-        accessed = access.name;
-      } else if (ts.isQualifiedName(access) && diagnostic.code === 2693) {
-        receiver = access.left;
-        accessed = access.right;
-      } else {
-        return false;
-      }
-      if (!ts.isIdentifier(receiver)) return false;
-      if (diagnostic.code === 2693 ? receiver !== node : accessed !== node) {
-        return false;
-      }
-
-      let symbol: ts.Symbol | undefined;
-      try {
-        symbol = declaredSymbolOf(checker, receiver);
-      } catch (e) {
-        if (isDiagnosticSuppressionAuditEnabled()) {
-          console.error(`[DiagnosticSuppression] DerivedCompanionAccess: ${e}`);
-        }
-        return false;
-      }
-      const tcName = accessed.text;
-      return (symbol?.getDeclarations() ?? []).some((d) =>
-        deriveNamesOf(checker, d).includes(tcName)
-      );
-    },
-  };
-}
-
-/**
  * Create the DerivedDeclarationReference diagnostic suppression rule.
  *
  * A derive that declares values next to the type (`@derive(Destructure)`:
@@ -527,10 +337,6 @@ export function createDerivedCompanionAccessRule(): DiagnosticSuppressionRule {
  *   `import { Circle } from "./shapes"` and `export { Circle } from
  *   "./shapes"` (re-exporting them from an index file made the declaration
  *   emit, which stops on errors in the source, fail);
- * - TS2693 "'Point' only refers to a type" on `Point(1, 2)`, the product's
- *   constructor, which merges with the interface;
- * - "Cannot find name" (UNRESOLVED_NAME_CODES) on `Circle(2)` in the file that
- *   derives it;
  * - under `verbatimModuleSyntax` / `isolatedModules`, TS1484 ("'Vec' is a
  *   type and must be imported using a type-only import") on `import { Vec }`
  *   and TS1205 ("Re-exporting a type ... requires using 'export type'") on
@@ -538,20 +344,21 @@ export function createDerivedCompanionAccessRule(): DiagnosticSuppressionRule {
  *   its companion (`namespace Vec { export const Eq = ... }`) or a value of
  *   its own name (`@derive(Destructure)`'s constructor). `export type` would
  *   remove the companion from the JavaScript, so the value form is the right
- *   one.
+ *   one. The same for `export default Vec` (TS1284, TS1291, TS1292),
+ *   `export = Vec` (TS1282) and `import V = Shop.Vec` (TS1269, TS1288).
  *
  * Suppressed only for a name the derive itself says it declares (its
  * `generatedNames`, from the same plan its expansion uses) on the declaration
- * the reference resolves to: the module the specifier imports from, the
- * interface the identifier names, or this file's own derived types. TS1484 /
- * TS1205 are decided by identity: the symbol the checker resolves the
+ * the reference resolves to: the module the specifier imports from, or this
+ * file's own derived types. TS1484 /
+ * TS1205 and those like them are decided by identity: the symbol the checker resolves the
  * specifier to, followed through every alias, is a derived type declared in
  * source ({@link isDerivedValueSymbol}).
  */
 export function createDerivedDeclarationReferenceRule(): DiagnosticSuppressionRule {
   return {
     name: "DerivedDeclarationReference",
-    errorCodes: [1205, 1484, 2305, 2614, 2693, 2724, ...UNRESOLVED_NAME_CODES],
+    errorCodes: [...TYPE_AS_VALUE_CODES, 2305, 2614, 2724],
 
     shouldSuppress(
       diagnostic: ts.Diagnostic,
@@ -561,16 +368,20 @@ export function createDerivedDeclarationReferenceRule(): DiagnosticSuppressionRu
       if (diagnostic.start === undefined || diagnostic.length === undefined) return false;
       const node = findNodeAtPosition(sourceFile, diagnostic.start, diagnostic.length);
       if (!node) return false;
-      if (diagnostic.code === 1205 || diagnostic.code === 1484) {
+      if (TYPE_AS_VALUE_CODES.includes(diagnostic.code)) {
         // Reported on the specifier (`Vec as V`), or its only identifier.
         const spec = ts.isIdentifier(node) ? node.parent : node;
-        if (!spec || (!ts.isImportSpecifier(spec) && !ts.isExportSpecifier(spec))) return false;
-        if (spec.isTypeOnly || isSyntheticNode(spec)) return false;
+        if (!spec || !isImportOrExport(spec)) return false;
+        if (isSyntheticNode(spec) || ("isTypeOnly" in spec && spec.isTypeOnly)) return false;
         try {
-          const symbol = ts.isImportSpecifier(spec)
-            ? checker.getSymbolAtLocation(spec.name)
-            : checker.getExportSpecifierLocalTargetSymbol(spec);
-          return symbol !== undefined && isDerivedValueSymbol(checker, symbol);
+          if (!ts.isExportSpecifier(spec)) {
+            return isDerivedValueName(
+              checker,
+              ts.isExportAssignment(spec) ? spec.expression : spec.name,
+              false
+            );
+          }
+          return isDerivedValueExport(checker, spec, false);
         } catch (e) {
           reportCheckerFailure("DerivedDeclarationReference", e);
           return false;
@@ -578,20 +389,6 @@ export function createDerivedDeclarationReferenceRule(): DiagnosticSuppressionRu
       }
       if (!ts.isIdentifier(node)) return false;
       try {
-        if (diagnostic.code === 2693) {
-          // Resolved by the identifier's own scope (syntax), then asked of
-          // the declaration it names.
-          const symbol = declaredSymbolOf(checker, node);
-          return (symbol?.getDeclarations() ?? []).some(
-            (d) => isDerivableDeclaration(d) && namesGeneratedBy(checker, d).includes(node.text)
-          );
-        }
-        if (UNRESOLVED_NAME_CODES.includes(diagnostic.code)) {
-          // A constructor is a value: `(c: Circle)` names no type, expanded or not.
-          return (
-            !isTypeName(node) && generatedValueNames(checker, sourceFile, false).has(node.text)
-          );
-        }
         const spec = node.parent;
         if (!spec || (!ts.isImportSpecifier(spec) && !ts.isExportSpecifier(spec))) return false;
         const exported = spec.propertyName ?? spec.name;
@@ -601,10 +398,8 @@ export function createDerivedDeclarationReferenceRule(): DiagnosticSuppressionRu
           : spec.parent.parent;
         const moduleSpecifier = declaration.moduleSpecifier;
         if (!moduleSpecifier) return false;
-        const target = fileOfModule(checker.getSymbolAtLocation(moduleSpecifier));
-        // A .d.ts already declares what its derives generated.
-        if (!target || target.isDeclarationFile) return false;
-        return generatedValueNames(checker, target, true).has(exported.text);
+        const module = checker.getSymbolAtLocation(moduleSpecifier);
+        return !!module && exportsGeneratedValue(checker, module, exported.text);
       } catch (e) {
         if (isDiagnosticSuppressionAuditEnabled()) {
           console.error(`[DiagnosticSuppression] DerivedDeclarationReference: ${e}`);
@@ -615,120 +410,26 @@ export function createDerivedDeclarationReferenceRule(): DiagnosticSuppressionRu
   };
 }
 
-/** Is `id` written where a type goes (`c: Circle`, `implements Circle`)? By syntax. */
-function isTypeName(id: ts.Identifier): boolean {
-  let p: ts.Node = id.parent;
-  while (ts.isQualifiedName(p)) p = p.parent;
-  if (ts.isTypeReferenceNode(p)) return true;
+/** A type is exported, or imported, as a value would be (18042, 18043: by a JavaScript file). */
+const TYPE_AS_VALUE_CODES: readonly number[] = [
+  1205, 1269, 1282, 1284, 1288, 1291, 1292, 1484, 18042, 18043,
+];
+
+function isImportOrExport(
+  node: ts.Node
+): node is
+  | (ts.ImportClause & { readonly name: ts.Identifier })
+  | ts.ImportSpecifier
+  | ts.ExportSpecifier
+  | ts.ExportAssignment
+  | ts.ImportEqualsDeclaration {
   return (
-    ts.isExpressionWithTypeArguments(p) &&
-    ts.isHeritageClause(p.parent) &&
-    (p.parent.token === ts.SyntaxKind.ImplementsKeyword ||
-      ts.isInterfaceDeclaration(p.parent.parent))
+    (ts.isImportClause(node) && !!node.name) ||
+    ts.isImportSpecifier(node) ||
+    ts.isExportSpecifier(node) ||
+    ts.isExportAssignment(node) ||
+    ts.isImportEqualsDeclaration(node)
   );
-}
-
-type DerivableDeclaration = ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration;
-
-function isDerivableDeclaration(node: ts.Node): node is DerivableDeclaration {
-  return (
-    ts.isInterfaceDeclaration(node) ||
-    ts.isClassDeclaration(node) ||
-    ts.isTypeAliasDeclaration(node)
-  );
-}
-
-/** The value names the derives on `decl` declare (each derive's `generatedNames`). */
-function namesGeneratedBy(checker: ts.TypeChecker, decl: DerivableDeclaration): string[] {
-  const names: string[] = [];
-  for (const derive of deriveNamesOf(checker, decl)) {
-    const macro = deriveMacroAt(checker, derive, decl);
-    if (macro?.generatedNames) names.push(...macro.generatedNames(checker, decl));
-  }
-  return names;
-}
-
-/**
- * Does a derive on `decl` make the type's own name a value? Either a derive
- * generates its companion (`namespace Vec { export const Eq = ... }`: a
- * typeclass with a GenericDerivation and no derive macro of the same name,
- * the order expandDeriveDecorator tries them in, as the instance scanner
- * decides), or a derive macro declares a value of that name
- * (`@derive(Destructure)`'s constructor `Point`). Which typeclasses is read
- * from the annotation (syntax), as everywhere before expansion.
- */
-function ownNameIsDerivedValue(checker: ts.TypeChecker, decl: DerivableDeclaration): boolean {
-  const name = decl.name?.text;
-  if (!name) return false;
-  if (
-    derivedTypeclassesAt(checker, decl, undefined).some(
-      (d) => hasGenericDerivation(d.typeclass) && !deriveMacroAt(checker, d.name, decl)
-    )
-  ) {
-    return true;
-  }
-  return namesGeneratedBy(checker, decl).includes(name);
-}
-
-/**
- * Is `symbol` (an import or export alias is followed to its target) a type
- * that only its derives make a value, so that importing or re-exporting it as
- * a value is right? Decided by identity: the declarations of the symbol the
- * checker resolves, never a name. Only a declaration in source counts: in a
- * `.d.ts` the companion is declared, so the symbol is a value already, and a
- * symbol that is a value already (a class) needs nothing.
- */
-export function isDerivedValueSymbol(checker: ts.TypeChecker, symbol: ts.Symbol): boolean {
-  let target = symbol;
-  if (target.flags & ts.SymbolFlags.Alias) target = checker.getAliasedSymbol(target);
-  if (target.flags & ts.SymbolFlags.Value) return false;
-  return (target.declarations ?? []).some(
-    (d) =>
-      isDerivableDeclaration(d) &&
-      !d.getSourceFile().isDeclarationFile &&
-      ownNameIsDerivedValue(checker, d)
-  );
-}
-
-/**
- * Every value name the derives in `file` declare at its top level (only
- * exported ones if asked), from each derive's `generatedNames`, plus the name
- * of each type a derive gives a companion. For checks and emit steps that see
- * the source before those values exist.
- */
-export function generatedValueNames(
-  checker: ts.TypeChecker,
-  file: ts.SourceFile,
-  exportedOnly: boolean
-): Set<string> {
-  const names = new Set<string>();
-  for (const stmt of file.statements) {
-    if (!isDerivableDeclaration(stmt)) continue;
-    if (
-      exportedOnly &&
-      !ts.getModifiers(stmt)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
-    ) {
-      continue;
-    }
-    for (const name of namesGeneratedBy(checker, stmt)) names.add(name);
-    if (stmt.name && ownNameIsDerivedValue(checker, stmt)) names.add(stmt.name.text);
-  }
-  return names;
-}
-
-/**
- * The symbol an identifier in a value position names, following an import
- * alias. A type-only name (an interface used as `Point.Eq`, TS2693) has no
- * value meaning, so it is looked up among the TYPE symbols in scope at that
- * identifier: name resolution of the identifier itself (syntax), not a type
- * compared by name.
- */
-function declaredSymbolOf(checker: ts.TypeChecker, id: ts.Identifier): ts.Symbol | undefined {
-  let symbol =
-    checker.getSymbolAtLocation(id) ??
-    checker.resolveName(id.text, id, ts.SymbolFlags.Type | ts.SymbolFlags.Alias, false);
-  if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
-  return symbol;
 }
 
 // ---------------------------------------------------------------------------
@@ -848,21 +549,6 @@ function receiverOf(call: ts.Node): ts.Expression | undefined {
   return ts.isCallExpression(call) && ts.isPropertyAccessExpression(call.expression)
     ? call.expression.expression
     : undefined;
-}
-
-/** Leave a visible trace when a checker call fails and the rule degrades (CLAUDE.md). */
-const reportedCheckerFailures = new Set<string>();
-function reportCheckerFailure(where: string, e: unknown): void {
-  if (isDiagnosticSuppressionAuditEnabled()) {
-    console.error(`[DiagnosticSuppression] ${where}: ${e}`);
-    return;
-  }
-  if (reportedCheckerFailures.has(where)) return;
-  reportedCheckerFailures.add(where);
-  console.warn(
-    `[typesugar] diagnostic suppression (${where}) skipped a diagnostic after a type-checker ` +
-      `failure: ${e instanceof Error ? e.message : String(e)}`
-  );
 }
 
 /**
@@ -1304,13 +990,13 @@ export function createJSDocDeriveImportRule(): DiagnosticSuppressionRule {
 
     shouldSuppress(
       diagnostic: ts.Diagnostic,
-      _checker: ts.TypeChecker,
+      checker: ts.TypeChecker,
       sourceFile: ts.SourceFile
     ): boolean {
       if (diagnostic.start === undefined) return false;
       const node = findNodeAtPosition(sourceFile, diagnostic.start, diagnostic.length ?? 1);
       const reported = node ? reportedImportBindings(node) : [];
-      return reported.length > 0 && reported.every(isImportUsedByJSDocTag);
+      return reported.length > 0 && reported.every((b) => isImportUsedByJSDocTag(b, checker));
     },
   };
 }
@@ -1409,7 +1095,7 @@ export function createExtensionImportRule(): DiagnosticSuppressionRule {
       let uses = perFile.get(sourceFile);
       if (!uses) {
         // The rewrite skips calls in a scope opted out of extensions.
-        const tracker = extensionScopeTracker(sourceFile, program);
+        const tracker = scopeTrackerOf(sourceFile, program);
         uses = extensionImportUses(env, (call) =>
           isInOptedOutScope(sourceFile, call, tracker, "extensions")
         );
@@ -1426,7 +1112,7 @@ export function createExtensionImportRule(): DiagnosticSuppressionRule {
       // TS6192 over `import { Eq, clamp }` when `Eq` serves only a tag and
       // `clamp` only an extension call, and neither rule alone covers both.
       return reported.every(
-        (b) => used.asMember.has(b) || used.asFunction.has(b) || isImportUsedByJSDocTag(b)
+        (b) => used.asMember.has(b) || used.asFunction.has(b) || isImportUsedByJSDocTag(b, checker)
       );
     },
   };
@@ -1489,10 +1175,10 @@ function reportedNames(node: ts.Node, code: number): ts.Node[] {
 }
 
 /**
- * The file's opt-out scopes, for `isInOptedOutScope(..., "extensions")`: the
+ * The file's opt-out scopes, for `isInOptedOutScope`: the
  * program's cached scan, or a fresh one without a program.
  */
-function extensionScopeTracker(
+function scopeTrackerOf(
   sourceFile: ts.SourceFile,
   program: ts.Program | undefined
 ): ResolutionScopeTracker {
@@ -3575,6 +3261,9 @@ export function createComprehensionBlockRule(): DiagnosticSuppressionRule {
 // Rule 6: OperatorOverload — suppress TS2365 for @op operator overloading
 // ===========================================================================
 
+/** TypeScript's "This comparison appears to be unintentional because the types '{0}' and '{1}' have no overlap." */
+const NO_OVERLAP = 2367;
+
 /**
  * The operator-chain typing's hooks for the diagnostic filter: the opt-out
  * scopes from this file's own scan (as the rewrite's `isOperatorRewriteOptedOut`
@@ -3591,6 +3280,23 @@ function filterChainHooks(
       isInOptedOutScope(sourceFile, node, tracker, "extensions"),
     warn: (_node, message) => reportCheckerFailure(rule, message),
   };
+}
+
+/**
+ * Which operators of `sourceFile` a typeclass has, going by the types that `program` has
+ * ({@link operandsOfTypeclass}). Undefined if the file activates none.
+ */
+export function operatorTypeclassesIn(
+  program: ts.Program,
+  sourceFile: ts.SourceFile
+):
+  | ((operation: ts.BinaryExpression | ts.PrefixUnaryExpression) => TypeclassOperator | undefined)
+  | undefined {
+  const { activated, tracker } = operatorActivation(program, sourceFile);
+  if (activated.size === 0) return undefined;
+  const ctx = askingContext(program, sourceFile);
+  const hooks = filterChainHooks(sourceFile, tracker, "OperatorOverload");
+  return (operation) => operandsOfTypeclass(ctx, operation, activated, hooks);
 }
 
 /**
@@ -3640,7 +3346,9 @@ export function createOperatorOverloadRule(): DiagnosticSuppressionRule {
     // type 'any', 'number', 'bigint' or an enum type"), reported at the
     // operand -- suppressed exactly when the operator is rewritten
     // (operatorRewriteResult, the rewrite's own decision).
-    errorCodes: [2365, 2362, 2363],
+    // 2367: `card === cash`, two variants of a union, of which the union's
+    // instance can say whether they are equal.
+    errorCodes: [2365, 2362, 2363, NO_OVERLAP],
 
     shouldSuppress(
       diagnostic: ts.Diagnostic,
@@ -3702,16 +3410,9 @@ export function createOperatorOverloadRule(): DiagnosticSuppressionRule {
       // types for a narrowed operand, and a right operand that fits.
       const { tracker } = operatorActivation(program, sourceFile);
       const ctx = askingContext(program, sourceFile);
-      if (
-        operatorRewriteResult(
-          ctx,
-          binary,
-          activated,
-          filterChainHooks(sourceFile, tracker, "OperatorOverload")
-        ) !== undefined
-      ) {
-        return true;
-      }
+      const hooks = filterChainHooks(sourceFile, tracker, "OperatorOverload");
+      if (operatorRewriteResult(ctx, binary, activated, hooks) !== undefined) return true;
+      if (diagnostic.code === NO_OVERLAP || hooks.optedOut(binary)) return false;
 
       // Not rewritten, but the left operand's type DECLARES `@derive(TC)` for
       // a candidate: the rewrite reports TS9001 at the operator instead
@@ -3723,13 +3424,9 @@ export function createOperatorOverloadRule(): DiagnosticSuppressionRule {
         if ((leftType.flags & nullish) !== 0 || (rightType.flags & nullish) !== 0) return false;
         // Primitive by the type's flags, not its printed name (CLAUDE.md).
         if (isPrimitiveByFlags(leftType) || !(leftType.flags & ts.TypeFlags.Object)) return false;
-        // The derived typeclasses by declaration (PEP-060 item 13).
-        const declared = new TypeclassRefSet();
-        const symbol = leftType.getSymbol() ?? leftType.aliasSymbol;
-        for (const decl of symbol?.getDeclarations() ?? []) {
-          for (const d of derivedTypeclassesAt(checker, decl, program)) declared.add(d.typeclass);
-        }
-        return candidates.some((c) => declared.has(c.typeclass));
+        return isDerivedFor(ctx, leftType, candidates, (e) =>
+          reportCheckerFailure("DeriveAnnotation", e)
+        );
       } catch (e) {
         reportCheckerFailure("OperatorOverload", e);
         return false;
