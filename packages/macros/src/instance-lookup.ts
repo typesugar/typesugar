@@ -51,7 +51,6 @@ import {
   instanceScanner,
   isAutomatic,
   isExportedAsType,
-  isTypeDeclaration,
   type ScannedInstance,
 } from "./instance-scanner.js";
 import type { InstanceType, OtherTypes } from "./generic-instance.js";
@@ -559,16 +558,6 @@ function isMoreSpecific(a: Match, b: Match): boolean {
 }
 
 /**
- * `match`, to compare it with those of other typeclasses. The `Eq` and the `Ord` that a type
- * derives stand for its one declaration: they are two instances here.
- */
-export function matchAmongTypeclasses(typeclass: TypeclassRef, match: Match): Match {
-  const { identity } = match;
-  const isDerived = typeof identity === "object" && isTypeDeclaration(identity);
-  return isDerived ? { ...match, identity: typeclassCacheKey(typeclass) } : match;
-}
-
-/**
  * The best match, then the nearest. One is a better match if it is at least as
  * good for every type that the typeclass is applied to, and better for one.
  * Several where none is, and those are equally near. The one rule, also for
@@ -1065,9 +1054,7 @@ export function extendingInstances(
   const all = getTypeclassesExtending(ctx.program, typeclass).flatMap((extending) =>
     fittingInstances(ctx, extending, goalOf(type), where).map((fitting) => ({ extending, fitting }))
   );
-  const best = bestOf(all, (one) =>
-    matchAmongTypeclasses(one.extending, matchOf(ctx, one.fitting))
-  );
+  const best = bestOf(all, ({ fitting }) => matchOf(ctx, fitting));
   return best.flatMap(({ extending, fitting }) => {
     const found = withNeeds(ctx, { typeclass: extending, type }, fitting, newSearch({ at }));
     return isFound(found) ? [found] : [];

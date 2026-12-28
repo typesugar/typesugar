@@ -92,7 +92,10 @@ interface DerivedInPlace {
 }
 
 // remove-in 1.0.0: this, with TS9805
-/** `fix`, which a person has to choose if `extending` names an instance that may be meant instead. */
+/**
+ * `fix`, which a person has to choose if `extending` names an instance that may be meant instead: the
+ * derived one can give another answer.
+ */
 export function undecided(
   fix: DiagnosticFix | undefined,
   extending: readonly string[]

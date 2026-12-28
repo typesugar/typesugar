@@ -210,7 +210,10 @@ export function typeclassRefFromTypeName(
   return unresolvedImportRef(checker, start) ?? { name: written };
 }
 
-/** What `typeclass` extends for the same type (`Monoid<A> extends Semigroup<A>`), directly or not. */
+/**
+ * What `typeclass` extends for the same type (`Monoid<A> extends Semigroup<A>`), directly or not. Not
+ * `Codec<A> extends Eq<A[]>`: a `Codec<P>` is no `Eq<P>`.
+ */
 export function extendedTypeclasses(
   checker: ts.TypeChecker,
   { symbol }: TypeclassRef

@@ -593,7 +593,8 @@ export function getTypeclassesDeclaringMethod(
 // remove-in 1.0.0: this, with TS9805
 /**
  * The typeclasses of the program that extend `typeclass`, directly or not, where each is applied
- * to one type. By the `extends` clauses of the declarations.
+ * to one type: of two, one type of a use doesn't say what the other is. By the `extends` clauses of
+ * the declarations.
  */
 export function getTypeclassesExtending(
   program: ts.Program,

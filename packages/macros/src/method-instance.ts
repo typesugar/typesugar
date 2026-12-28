@@ -10,6 +10,7 @@
  */
 
 import * as ts from "typescript";
+import { isTypeDeclaration } from "./instance-scanner.js";
 import { EXACT, typesToTry } from "./type-matching.js";
 import type { AskingContext } from "./instance-resolver.js";
 import {
@@ -33,7 +34,6 @@ import {
   foundText,
   instancesForWhole,
   isOnlyMissing,
-  matchAmongTypeclasses,
   matchOf,
   type Failure,
   type ForArguments,
@@ -51,7 +51,7 @@ import { chainStart, partsOf, reportOtherMethod, type MethodNow } from "./previo
 import { activatedCandidates, activatedMethodTypeclasses } from "./syntax-activation.js";
 import { derivationForFix } from "./auto-derive.js";
 import type { WantedArgument } from "./type-arguments.js";
-import { extendedTypeclasses, type TypeclassRef } from "./typeclass-identity.js";
+import { extendedTypeclasses, typeclassCacheKey, type TypeclassRef } from "./typeclass-identity.js";
 import { getTypeclassesDeclaringMethod } from "./typeclass-index.js";
 
 /** What a call of a method gets: an instance, or an error that says why it can't have one. */
@@ -119,12 +119,19 @@ function bestMethods(
 ): readonly MethodInstance[] {
   const fitting = all.filter((one) => one.match);
   if (fitting.length > 0) {
-    const best = bestOf(fitting, (one) => matchAmongTypeclasses(one.typeclass, one.match!));
+    const best = bestOf(fitting, matchAmongTypeclasses);
     return best.length > 1 ? withoutOverrides(ctx, withoutOutOfReach(ctx, best), method) : best;
   }
   // Instances that only a tag says the type of. Of errors about no instance, one is enough.
   const loose = all.filter(hasMethodInstance);
   return loose.length > 0 ? loose : all.slice(0, 1);
+}
+
+/** The `Eq` and the `Ord` that a type derives stand for its one declaration: they are two instances here. */
+function matchAmongTypeclasses({ typeclass, match }: MethodInstance): Match {
+  const { identity } = match!;
+  const isDerived = typeof identity === "object" && isTypeDeclaration(identity);
+  return isDerived ? { ...match!, identity: typeclassCacheKey(typeclass) } : match!;
 }
 
 /**

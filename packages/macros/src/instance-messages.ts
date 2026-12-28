@@ -896,7 +896,8 @@ export function reportFailure(
   }
   const text = failureText(ctx, failure, { at, askedIn });
   const { typeclass } = sought;
-  const isMissing = failure.why === "missing" && !text.help;
+  // Each other reason has a help of its own.
+  const isMissing = !text.help;
   const extending = isMissing ? extendingHelp(ctx, sought, at) : [];
   const tryDerive = derive(typeclass);
   const builder = ctx
