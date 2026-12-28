@@ -26,7 +26,7 @@ const FENCE = "```";
 
 describe("JSDoc macro tags only dispatch at a real tag position", () => {
   it("prose mention mid-line does not dispatch", () => {
-    const code = `/**\n * Parsed null-representation map from @opaque tag.\n */\ntype M = Map<string, string>;\n`;
+    const code = `/**\n * Parsed null-representation map from @tailrec tag.\n */\ntype M = Map<string, string>;\n`;
     expect(hasJSDocMacroTags(firstStatement(code))).toBe(false);
     const out = transformCode(code, { fileName: "/virtual/prose.ts" });
     expect(out.diagnostics.filter((d) => d.severity === "error")).toEqual([]);

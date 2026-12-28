@@ -279,6 +279,7 @@ export function survivingMemberDiagnostics(params: SurvivingMemberParams): ts.Di
           if (member && isMissing(candidate, member, name, t, sf)) {
             found = candidate;
           }
+          // An alias without functions of its own has none: look at what it stands for.
           return candidate.members.size > 0;
         });
       } catch (error) {
@@ -479,15 +480,11 @@ function erasedTypesOf(A: ts.Program): {
     const symbol = checker.getSymbolAtLocation(declaration.name);
     const declarations = symbol?.declarations ?? [declaration];
     const members = new Map<string, Member>();
-    if (ts.isInterfaceDeclaration(declaration)) {
-      if (symbol) for (const name of memberNames(symbol)) members.set(name, "unmapped");
-      for (const name of entry.accessors?.keys() ?? []) members.set(name, "rewritten");
-      for (const name of entry.methods?.keys() ?? []) members.set(name, "rewritten");
-      add(declarations, { entry, declaration, members });
-      continue;
+    if (symbol && ts.isInterfaceDeclaration(declaration)) {
+      for (const name of memberNames(symbol)) members.set(name, "unmapped");
     }
-    for (const name of entry.methods?.keys() ?? []) members.set(name, "rewritten");
     for (const name of entry.accessors?.keys() ?? []) members.set(name, "rewritten");
+    for (const name of entry.methods?.keys() ?? []) members.set(name, "rewritten");
     add(declarations, { entry, declaration, members });
   }
   return { byDeclaration, names };

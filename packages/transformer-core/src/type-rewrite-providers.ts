@@ -70,22 +70,18 @@ function scopeFor(sourceFile: ts.SourceFile, program: ts.Program): ResolutionSco
 }
 
 /**
- * Would the attribute macro `macroName` run on `declaration`: its tag starts a
- * line, the file's imports make the tag that macro, and the declaration is not
- * in an opted-out scope.
+ * Would the `@opaque` macro run on `declaration`: its tag starts a line, the
+ * file's imports make the tag that macro, and the declaration is not in an
+ * opted-out scope.
  */
-function macroWouldRun(
-  declaration: TypeRewriteDeclaration,
-  macroName: string,
-  program: ts.Program
-): boolean {
+function opaqueMacroWouldRun(declaration: TypeRewriteDeclaration, program: ts.Program): boolean {
   const triggers = ts
     .getJSDocTags(declaration)
     .some(
       (tag) =>
-        tag.tagName.text === macroName &&
+        tag.tagName.text === "opaque" &&
         isJSDocTagAtLineStart(tag) &&
-        jsDocTagMacroName(tag, declaration) === macroName
+        jsDocTagMacroName(tag, declaration) === "opaque"
     );
   if (!triggers) return false;
   const sourceFile = declaration.getSourceFile();
@@ -99,11 +95,11 @@ const sourceOpaqueProvider: TypeRewriteProvider = {
     isProjectSource(program, sourceFile) && mentions(sourceFile, "@opaque"),
   derive(declaration, program) {
     if (!ts.isInterfaceDeclaration(declaration)) return undefined;
-    if (!macroWouldRun(declaration, "opaque", program)) return undefined;
+    if (!opaqueMacroWouldRun(declaration, program)) return undefined;
     return deriveOpaqueInterfaceRewrite(declaration, declaration.getSourceFile(), program);
   },
   representation: (declaration, program) =>
-    macroWouldRun(declaration, "opaque", program) ? opaqueTagType(declaration) : undefined,
+    opaqueMacroWouldRun(declaration, program) ? opaqueTagType(declaration) : undefined,
 };
 
 // ---------------------------------------------------------------------------

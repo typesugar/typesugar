@@ -165,7 +165,7 @@ export {
 } from "./data/validated.js";
 
 // ============================================================================
-// RemoteData — Async data state (PEP-014 Wave 4 example)
+// RemoteData — Async data state
 // ============================================================================
 
 export type { RemoteDataF, NotAsked, Loading, Failure, Success } from "./data/remote-data.js";
