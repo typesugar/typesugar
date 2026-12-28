@@ -14,3 +14,10 @@ export const macroEntries = fs.readdirSync(packages).flatMap((name): [string, st
   const entry = exports[typesugar.macros];
   return [[name, path.join(dir, entry.import?.default ?? entry)]];
 });
+
+/** The file that `import module` runs. */
+export function runtimeOf(module: string): string {
+  const dir = path.join(packages, module.replace("@typesugar/", ""));
+  const { exports } = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf-8"));
+  return path.join(dir, exports["."].import.default);
+}

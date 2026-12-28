@@ -8,14 +8,7 @@
 
 import { describe, expect, it } from "vitest";
 import { globalRegistry } from "@typesugar/core";
-import { macroEntries as entries } from "./helpers/macro-entries.js";
-
-/** The file that `import module` runs. */
-function runtimeOf(module: string): string {
-  const dir = path.join(packages, module.replace("@typesugar/", ""));
-  const { exports } = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf-8"));
-  return path.join(dir, exports["."].import.default);
-}
+import { macroEntries as entries, runtimeOf } from "./helpers/macro-entries.js";
 
 /** The macros that can also be used as a value: the function does the same job when it runs. */
 const WORK_AT_RUN_TIME = [
