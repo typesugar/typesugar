@@ -111,6 +111,7 @@ import {
   importSelfReceiver,
   kindOfBind,
   isNamesake,
+  isStaticStyle,
   reportBindsNotTaken,
   warnParCombinePassedOver,
   warnParCombineWithoutAll,
@@ -311,7 +312,7 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     const flatMap = { ...scoped, doMeta };
     // Without a `yield:`, one bind alone is the result as it is.
     const effects = steps.filter((s) => s.kind === "bind" || s.kind === "parallel-group");
-    if (doMeta.style === "static" && (continuation || effects.length > 1)) {
+    if (isStaticStyle(doMeta) && (continuation || effects.length > 1)) {
       reportBindsNotTaken(ctx, "FlatMap", flatMap, steps);
     }
 

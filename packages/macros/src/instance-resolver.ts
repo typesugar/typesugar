@@ -2423,8 +2423,6 @@ export interface ResolvedDoNotationInstance {
   exportName: string;
   /** Its name where it is declared: `box` for `export { box as boxFlatMap }`, `export default box` and `Boxes.box`. */
   declaredName?: string;
-  /** The file it is declared in, also when it was found in another module that exports it. */
-  declaredIn?: ts.SourceFile;
   /** Resolved file path for an imported instance; undefined for local-file hits. */
   modulePath?: string;
   /**
@@ -2635,7 +2633,6 @@ function resolveDoNotationInstanceUncached(
   return {
     exportName,
     declaredName: isNamed ? origin.name.text : undefined,
-    declaredIn: origin?.getSourceFile(),
     modulePath: hit.modulePath,
     specifier: hit.exported ? hit.specifier : undefined,
     doMeta: hit.instance.doMeta,

@@ -925,8 +925,9 @@ export function warnParCombineWithoutAll(
   ctx: MacroContext,
   at: ts.Node,
   steps: readonly (BindStep | MapStep)[],
-  { exportName, declaredIn }: ResolvedDoNotationInstance
+  { exportName, resolved }: ResolvedDoNotationInstance
 ): void {
+  const declaredIn = resolved.origin?.getSourceFile();
   if (!combines(steps) || !declaredIn) return;
   // The user's own, also in a file of std's package, such as its tests.
   const isLocal = declaredIn === ctx.sourceFile;
@@ -1113,7 +1114,7 @@ export function createStyleAwareCall(
   fa: ts.Expression,
   arg: ts.Expression
 ): ts.CallExpression {
-  if (doMeta.style === "static" && doMeta.receiver) {
+  if (isStaticStyle(doMeta)) {
     return createStaticCall(factory, doMeta.receiver, method, fa, arg);
   }
   return createMethodCall(factory, fa, method, arg);
