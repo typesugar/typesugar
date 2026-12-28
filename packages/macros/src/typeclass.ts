@@ -1331,17 +1331,6 @@ function getOrCreateCompanionSet(ctx: MacroContext): Map<string, EmittedCompanio
   return m;
 }
 
-/** Does a type-argument list have more than one argument (`A, B<C, D>`)? */
-function hasTopLevelComma(text: string): boolean {
-  let depth = 0;
-  for (const ch of text) {
-    if (ch === "<" || ch === "(" || ch === "[" || ch === "{") depth++;
-    else if (ch === ">" || ch === ")" || ch === "]" || ch === "}") depth--;
-    else if (ch === "," && depth === 0) return true;
-  }
-  return false;
-}
-
 /**
  * Decide whether `@impl TC<typeName>` may emit a `namespace typeName { export
  * const TC = ... }` companion. Only a plain identifier naming an interface,
@@ -1724,9 +1713,9 @@ export const implAttribute = defineAttributeMacro({
     let updatedTarget: ts.Node = target;
     let annotation = decl?.type;
     if (isHKTInstance && decl) {
-      // Tier 1 implicit resolution: if typeName isn't a known type function,
-      // try to resolve it via TypeChecker and auto-register
-      // Of `MonadError<OptionF, string>`, only the first argument is a type constructor.
+      // Tier 1 implicit resolution: if the type constructor (the first argument, `OptionF` of
+      // `MonadError<OptionF, string>`) isn't a known type function, try to resolve it via
+      // TypeChecker and auto-register
       const [typeConstructor, ...otherArguments] = splitTopLevelTypeArgs(typeName);
       const { base: resolvedBase, fixedArgs } = parseTypeConstructor(typeConstructor);
       const expansions = hktExpansionsFor(ctx.program);
@@ -1865,16 +1854,13 @@ export const implAttribute = defineAttributeMacro({
       "any",
       "object",
     ];
-    // A multi-parameter typeclass (`@impl Destructure<typeof Some, Option<A>, A>`)
-    // has no single type to hang a companion on; the instance is found by its
-    // own resolver (std match-extractors.ts), so there is nothing to warn about.
-    // Nor is there one for an instance in a function: a namespace isn't allowed
+    // There is none for an instance in a function: a namespace isn't allowed
     // there (TS1235), and it would hide the type's own value (`new Point()`).
     const isLocal =
       ts.isVariableDeclaration(target) &&
       ts.isVariableStatement(target.parent?.parent ?? target) &&
       isInFunctionOrBlock(target.parent.parent);
-    if (!primitives.includes(typeName) && !hasTopLevelComma(typeName) && !isLocal) {
+    if (!primitives.includes(typeName) && !isLocal) {
       const host = findCompanionHost(ctx.sourceFile, typeName);
       const emitted = getOrCreateCompanionSet(ctx);
       const key = `${typeName}.${companionName}`;
@@ -1885,8 +1871,9 @@ export const implAttribute = defineAttributeMacro({
         !isSyntheticNode(target) &&
         host.pos > target.pos;
       if (host === undefined) {
-        // `Set<string>`, a type not declared in this file, or an enum: no
-        // companion, and nothing to warn about (see findCompanionHost).
+        // `Set<string>`, several types (`typeof Some, Option<A>, A`), a type not
+        // declared in this file, or an enum: no companion, and nothing to warn
+        // about (see findCompanionHost).
       } else if (hostAfterImpl) {
         ctx.reportWarning(
           target,

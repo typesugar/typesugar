@@ -93,6 +93,13 @@ export interface FlatMap<F> extends Functor<F> {
 }
 `;
 
+const RAISE = `
+/** @typeclass */
+export interface Raise<F, E> {
+  raise<A>(error: E): Kind<F, A>;
+}
+`;
+
 describe("@impl on an unannotated HKT instance", () => {
   it.skipIf(!fs.existsSync(cliPath))(
     "keeps members the typeclass doesn't declare: check --strict is clean, the .d.ts has them",
@@ -177,8 +184,8 @@ export const some: Option<number> = null;
     "refuses a type that takes no parameter and is no type-level function",
     () => {
       const dir = project({
-        "src/tc.ts": TYPECLASSES,
-        "src/instances.ts": `import type { Functor } from "./tc.js";
+        "src/tc.ts": TYPECLASSES + RAISE,
+        "src/instances.ts": `import type { Functor, Raise } from "./tc.js";
 export interface Plain { readonly value: number }
 /** @impl Functor<Plain> */
 export const functorPlain = { map: (fa: any, f: any): any => f(fa) };
@@ -186,11 +193,15 @@ export const functorPlain = { map: (fa: any, f: any): any => f(fa) };
 export interface HalfF { readonly __kind__: unknown; readonly result: number }
 /** @impl Functor<HalfF> */
 export const functorHalf = { map: (fa: any, f: any): any => f(fa) };
+export interface Fixed { readonly value: string }
+/** @impl Raise<Fixed, string> */
+export const raiseFixed = { raise: (value: string): any => ({ value }) };
 `,
       });
       const check = cli(dir, "check");
       expect(check.out).toContain("Cannot resolve type constructor `Plain`");
       expect(check.out).toContain("Cannot resolve type constructor `HalfF`");
+      expect(check.out).toContain("Cannot resolve type constructor `Fixed`");
       expect(check.status).not.toBe(0);
     }
   );
@@ -199,26 +210,17 @@ export const functorHalf = { map: (fa: any, f: any): any => f(fa) };
     "takes only the first type of a typeclass of two for a type constructor",
     () => {
       const dir = project({
-        "src/tc.ts": `${TYPECLASSES}
-/** @typeclass */
-export interface Raise<F, E> {
-  raise<A>(error: E): Kind<F, A>;
-}
-`,
+        "src/tc.ts": TYPECLASSES + RAISE,
         "src/instances.ts": `import type { Option, OptionF, Raise } from "./tc.js";
 /** @impl Raise<OptionF, undefined> */
 export const raiseOption = { raise: <A>(_e: undefined): Option<A> => null };
 /** @impl */
 export const raiseString: Raise<OptionF, string> = { raise: () => null };
-export interface Plain { readonly value: number }
-/** @impl Raise<Plain, string> */
-export const raisePlain = { raise: (_e: string): Plain => ({ value: 0 }) };
 `,
       });
-      const check = cli(dir, "check");
-      expect(check.out.match(/Cannot resolve type constructor `.*?`/g)).toEqual([
-        "Cannot resolve type constructor `Plain`",
-      ]);
+      const check = cli(dir, "check", "--strict");
+      expect(check.out).toBe("");
+      expect(check.status).toBe(0);
     }
   );
 
