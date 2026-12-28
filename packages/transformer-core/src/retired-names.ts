@@ -13,6 +13,7 @@ import {
   globalResolutionScope,
   isInOptedOutScope,
   isProgramFile,
+  isTypesugarModule,
   removeStatementEdits,
   renameImportEdits,
   replaceNodeEdit,
@@ -118,7 +119,7 @@ function importsNamed(
     if (!ts.isImportDeclaration(statement)) return [];
     const bindings = statement.importClause?.namedBindings;
     if (!bindings || !ts.isNamedImports(bindings)) return [];
-    if (!/^(typesugar|@typesugar\/.*)$/.test(moduleName(statement))) return [];
+    if (!isTypesugarModule(moduleName(statement))) return [];
     const module = typeChecker.getSymbolAtLocation(statement.moduleSpecifier);
     const specifier = bindings.elements.find((e) => (e.propertyName ?? e.name).text === name);
     return module && specifier ? [{ specifier, module }] : [];

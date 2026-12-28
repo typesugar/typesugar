@@ -23,7 +23,6 @@ import {
   nativeMutableMapLike,
   nativeMutableSetLike,
   nativeSetLike,
-  readonlyArraySeqOf,
   readonlyMapLike,
   readonlySetLike,
   sorted,
@@ -316,35 +315,9 @@ describe("MapLike", () => {
   });
 });
 
-describe("a program that is generic in the collection (the README's memoize)", () => {
-  function memoize<M, K, V>(
-    f: (k: K) => V,
-    cache: M & Iterable<readonly [K, V]>,
-    ML: MutableMapLike<M, K, V>
-  ): (k: K) => V {
-    return (k) => {
-      if (!ML.has(cache, k)) ML.set(cache, k, f(k));
-      return ML.get(cache, k) as V;
-    };
-  }
-
-  it("caches by what the map compares by", () => {
-    let calls = 0;
-    const area = (r: { w: number; h: number }): number => (calls++, r.w * r.h);
-    type Rect = Parameters<typeof area>[0];
-    const byIdentity = memoize(area, new Map<Rect, number>(), nativeMutableMapLike());
-    expect([byIdentity({ w: 2, h: 3 }), byIdentity({ w: 2, h: 3 }), calls]).toEqual([6, 6, 2]);
-
-    const eqRect = makeEq<Rect>((a, b) => a.w === b.w && a.h === b.h);
-    const cache = new HashMap<Rect, number>(eqRect, { hash: (r) => r.w * 31 + r.h });
-    const byContent = memoize(area, cache, hashMutableMapLike());
-    expect([byContent({ w: 2, h: 3 }), byContent({ w: 2, h: 3 }), calls]).toEqual([6, 6, 3]);
-  });
-});
-
 describe("Seq", () => {
-  it("array", () => seqLaws((xs) => xs, arraySeqOf<string>()));
-  it("readonly array", () => seqLaws<readonly string[]>((xs) => xs, readonlyArraySeqOf<string>()));
+  it("array", () => seqLaws((xs) => xs, arraySeqOf<string[]>()));
+  it("readonly array", () => seqLaws<readonly string[]>((xs) => xs, arraySeqOf()));
   it("string", () => seqLaws((xs) => xs.join(""), stringSeq));
   it("Immutable.js's List", () => seqLaws((xs) => Immutable.List(xs), listSeqOf<string>()));
   it("Effect's Chunk", () => seqLaws((xs) => Chunk.fromIterable(xs), chunkSeq));

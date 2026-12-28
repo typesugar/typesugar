@@ -1,4 +1,5 @@
 import type { Eq, Hash } from "@typesugar/std";
+import { implicit, type Implicit } from "@typesugar/typeclass";
 
 interface Entry<K, V> {
   readonly key: K;
@@ -13,6 +14,9 @@ interface Entry<K, V> {
  * unequal to itself, as `eqNumber` does for NaN. A key's hash must not change
  * while the key is in the map, and `Hash` must give NaN a single hash (std's
  * `hashNumber` does).
+ *
+ * To compare in another way, pass both an `Eq` and its `Hash`: keys that `Eq` calls
+ * equal have to have the same hash, or they are two keys.
  */
 export class HashMap<K, V> {
   private readonly _eq: Eq<K>;
@@ -21,7 +25,7 @@ export class HashMap<K, V> {
   /** Every entry in insertion order. Iterating a native Set stays valid while it changes. */
   private readonly _entries = new Set<Entry<K, V>>();
 
-  constructor(eq: Eq<K>, hash: Hash<K>) {
+  constructor(eq: Implicit<Eq<K>> = implicit(), hash: Implicit<Hash<K>> = implicit()) {
     this._eq = eq;
     this._hash = hash;
   }
@@ -106,6 +110,8 @@ export class HashMap<K, V> {
     return result;
   }
 
+  // remove-in 0.7.0: this
+  /** @deprecated Write `getOrElse(map, k, fallback)`, or `map.get(k) ?? fallback` if no value is `undefined` or `null`. */
   getOrElse(k: K, fallback: V): V {
     const entry = this._find(k);
     return entry ? entry.value : fallback;

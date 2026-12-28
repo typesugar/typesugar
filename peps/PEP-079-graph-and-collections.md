@@ -3,7 +3,7 @@
 **Status:** Accepted. Dean [decided](#needing-the-transformer) the one open question on 2026-12-27
 **Date:** 2026-12-27
 **Author:** Claude (with Dean Povey)
-**Related:** [PEP-073](PEP-073-generic-instances.md) (generic instances), PEP-076 (finding instances), PEP-077 and PEP-078 (the same question for `sql` and `validate`), [PEP-070](PEP-070-one-form-per-feature.md) (one spelling per job)
+**Related:** [PEP-073](PEP-073-generic-instances.md) (generic instances), [PEP-076](PEP-076-finding-instances.md) (finding instances), [PEP-077](PEP-077-sql-connection.md) and [PEP-078](PEP-078-schemas-of-other-libraries.md) (the same question for `sql` and `validate`), [PEP-070](PEP-070-one-form-per-feature.md) (one spelling per job)
 **Diagram:** [flow](PEP-079-graph-and-collections-flow.html) (open in a browser; click a step)
 **Evidence:** [programs and measurements](reviews/2026-12-graph-collections/README.md)
 
@@ -156,12 +156,13 @@ It also means that `hashSetLike<K>()` needs no `Eq` and `Hash`, and that `union`
 
 `mapValues` keeps the type of the values. Its old signature allowed another type and still returned `M`, which was wrong.
 
-| Removed                                    | Write instead                                                                        |
-| ------------------------------------------ | ------------------------------------------------------------------------------------ |
-| `forEach(xs, f)`                           | `for (const x of xs)`                                                                |
-| `toArray(xs)`, `mapEntries(m)`             | `[...xs]`, `[...m]`                                                                  |
-| `find`, `exists`, `forAll`, `count`, `sum` | `[...xs].find(p)`, `.some(p)`, `.every(p)`, `.length`, `.reduce((a, b) => a + b, 0)` |
-| `mutableSetFor(eq, hash)`, `mutableMapFor` | `hashMutableSetLike()`, `hashMutableMapLike()`                                       |
+| Removed                                                       | Write instead                                                                        |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `forEach(xs, f)`                                              | `for (const x of xs)`                                                                |
+| `toArray(xs)`, `mapEntries(m)`                                | `[...xs]`, `[...m]`                                                                  |
+| `find`, `exists`, `forAll`, `count`, `sum`                    | `[...xs].find(p)`, `.some(p)`, `.every(p)`, `.length`, `.reduce((a, b) => a + b, 0)` |
+| `HashSet`'s `toArray()`, `HashMap`'s `getOrElse(k, fallback)` | `[...set]`, `getOrElse(map, k, fallback)`                                            |
+| `mutableSetFor(eq, hash)`, `mutableMapFor`                    | `hashMutableSetLike()`, `hashMutableMapLike()`                                       |
 
 ### Who uses the typeclasses
 
@@ -250,7 +251,7 @@ Four things. Its Waves 1 to 3 have all of them ([#353](https://github.com/typesu
 | **3. Instances found by themselves** | S    | `= implicit()` in collections, `HashSet` and `HashMap`; the guides rewritten around the short calls                                                                                  | PEP-076         |
 | **4. Effect's collections**          | S    | Instances in `@typesugar/effect`, with its owner                                                                                                                                     | Wave 1          |
 
-Names whose old calls can still work stay for one release, marked `@deprecated` and `remove-in 0.7.0`: the nine `…G` functions, `numberMonoid`, `seqContains`, and the removed functions on iterables. An instance that a user wrote for the old `GraphLike` or `SetLike` has to be changed by hand, and the changelog shows how.
+Names whose old calls can still work stay for one release, marked `@deprecated` and `remove-in 0.7.0`: the nine `…G` functions, `numberMonoid`, `seqContains`, `HashSet`'s `toArray()`, `HashMap`'s `getOrElse()`, and the removed functions on iterables. An instance that a user wrote for the old `GraphLike` or `SetLike` has to be changed by hand, and the changelog shows how.
 
 ## Checks
 

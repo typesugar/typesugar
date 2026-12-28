@@ -34,6 +34,7 @@ import { TS9217, TS9219 } from "@typesugar/core";
 export const staticAssertMacro = defineExpressionMacro({
   name: "staticAssert",
   module: "typesugar",
+  mustExpand: true,
   description:
     "Assert a condition at compile time. Fails compilation with a message if the condition is false.",
 
@@ -128,6 +129,7 @@ export const staticAssertMacro = defineExpressionMacro({
 export const compileErrorMacro = defineExpressionMacro({
   name: "compileError",
   module: "typesugar",
+  mustExpand: true,
   description:
     "Unconditionally emit a compile-time error. Useful for marking unreachable code or deprecated APIs.",
 
@@ -155,6 +157,7 @@ export const compileErrorMacro = defineExpressionMacro({
 export const compileWarningMacro = defineExpressionMacro({
   name: "compileWarning",
   module: "typesugar",
+  mustExpand: true,
   description:
     "Unconditionally emit a compile-time warning. Useful for deprecation notices or performance hints.",
 

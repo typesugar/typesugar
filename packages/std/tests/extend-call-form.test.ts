@@ -112,6 +112,8 @@ interface Note { text: string; own(): string; maybe?: () => string }
 const note: Note = { text: "note", own: () => "own" };
 const untyped: any = "untyped";
 const missing = undefined as string | undefined;
+const named = undefined as { name: string } | undefined;
+const noNumber = undefined as number | undefined;
 const byName: Record<string, () => string> = { first: () => "first" };
 const noNames = undefined as Record<string, () => string> | undefined;
 const counts: Record<string, number> = { first: 1 };
@@ -129,10 +131,16 @@ export const call = () => ${call};`);
       ["extend(counts).first()", "'Record<string, number>' has no method 'first'"],
       ["extend(dashed).first()", "has no method 'first'"],
       ["extend(part).toUpperCase()", "'string | number' has no method 'toUpperCase'"],
-      ["extend(missing).trim()", "check the value first"],
-      ["extend(noNames).first()", "check the value first"],
+      ["extend(noNumber).label()", "check the value first"],
+      ["extend(missing).trim()", "write `missing?.trim()` for the value's own"],
+      ["extend(noNames).first()", "write `noNames?.first()` for the value's own"],
+      ['extend(missing ?? undefined).padStart(3, " ")', "`(missing ?? undefined)?.padStart(…)`"],
+      ["extend(missing as string | null).trim()", "`(missing as string | null)?.trim()`"],
+      // A property that can't be called is no method.
+      ["extend(named).name()", "has no method 'name'"],
+      ['extend(missing).padStart(3, " ")', "or `padStart(missing, …)` for a function"],
       // An entry of the type may be a method, and `undefined` has none.
-      ["extend(nothing).first()", "check the value first"],
+      ["extend(nothing).first()", "or `first(nothing)` for a function 'first'"],
       ["extend(new Date()).stub()", "'Date' has no method 'stub'"],
       ["extend(untyped).label()", "typesugar can't tell the type of the value"],
       ["extend(untyped).shout()", "typesugar can't tell the type of the value"],
