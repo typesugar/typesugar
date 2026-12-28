@@ -133,6 +133,7 @@ import {
   type JSDocExpansionOut,
 } from "./macro-helpers.js";
 import { expandAttributeSources, type AttributeSource } from "./attribute-dispatch.js";
+import { withCompanionExports } from "./companion-exports.js";
 import { reportDecoratorForms } from "./retired-decorators.js";
 
 import {
@@ -162,6 +163,8 @@ import {
 } from "./method-sugar.js";
 import { generatedScopesOf } from "./generated-scope.js";
 import { tagMacroOutput } from "./origin-tags.js";
+import { isAccess } from "./chain-start.js";
+import { reportOnlyDeclared } from "./std-globals.js";
 
 /**
  * A short name for the macro invocation `node`, for messages about errors in
@@ -1537,6 +1540,11 @@ class MacroTransformer {
         this.inlinedInstanceNames,
         this.verbose
       );
+      cleanedStatements = withCompanionExports(
+        this.ctx.transformContext,
+        this.ctx.program,
+        cleanedStatements
+      );
     }
 
     // PEP-064: an `@extension` tag on an import that no rewrite in this file
@@ -1961,6 +1969,7 @@ class MacroTransformer {
         return accessorResult;
       }
     }
+    if (isAccess(node)) reportOnlyDeclared(this.ctx, node);
 
     if (ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node)) {
       const result = tryTransformHKTDeclarationFn(

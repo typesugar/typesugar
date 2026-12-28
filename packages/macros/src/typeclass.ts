@@ -308,39 +308,6 @@ interface InstanceInfo {
 }
 
 // ============================================================================
-// Operator Syntax Lookup — operator → typeclass method mappings
-// ============================================================================
-
-interface SyntaxEntry {
-  typeclass: string;
-  method: string;
-}
-
-/**
- * Get all typeclasses that declare a method with the given name.
- *
- * This is the method-name analogue of operator lookup: it powers
- * the instance-method sugar (`x.method(args)` → `Companion.method(x, args)`) by
- * mapping a called method name back to the typeclass(es) that define it.
- * Multiple typeclasses may declare the same method name — ambiguity is resolved
- * at the call site by checking which one has an instance for the receiver type.
- */
-function getTypeclassesForMethod(methodName: string): SyntaxEntry[] | undefined {
-  // Registry-free (PEP-052): the diagnostic suppression filter that calls this runs at
-  // check-time (`noEmit`), where no transformer has populated user typeclasses — so
-  // the static standard definitions are the authoritative method→typeclass source.
-  const entries: SyntaxEntry[] = [];
-
-  for (const def of STANDARD_TYPECLASS_DEFS) {
-    if (def.methods.some((m) => m.name === methodName)) {
-      entries.push({ typeclass: def.name, method: methodName });
-    }
-  }
-
-  return entries.length > 0 ? entries : undefined;
-}
-
-// ============================================================================
 // Standard Typeclass Definitions — Registered at Load Time (Zero-Cost)
 // ============================================================================
 // These are registered when @typesugar/macros loads (at transform time).
@@ -1300,7 +1267,7 @@ function libTypeName(
   if (sym && sym.flags & ts.SymbolFlags.Alias) sym = checker.getAliasedSymbol(sym);
   // The lib's `Date`: declared in a default library (or a file marked
   // no-default-lib, when the host loaded the lib itself). A `declare global`
-  // augmentation (std's extension methods) merges into the same symbol.
+  // augmentation (`@typesugar/std/globals`) merges into the same symbol.
   const files = (sym?.declarations ?? []).map((d) => d.getSourceFile());
   return files.some((sf) => program.isSourceFileDefaultLibrary(sf) || sf.hasNoDefaultLib)
     ? "Date"
@@ -4014,6 +3981,6 @@ function relativeModuleSpecifier(from: string, to: string): string {
 // Exports
 // ============================================================================
 
-export type { TypeclassInfo, TypeclassMethod, InstanceInfo, SyntaxEntry };
+export type { TypeclassInfo, TypeclassMethod, InstanceInfo };
 
-export { instanceVarName, getTypeclassesForMethod };
+export { instanceVarName };

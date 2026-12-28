@@ -740,51 +740,6 @@ describe("imported typeclass instance as an extension provider", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Method sugar reads a `@derive` tag's list, not its prose: a typeclass named
-// in the description after the tag is not derived (the regex over the whole
-// tag comment made `p.show()` a call on a `Point.Show` that never exists).
-// ---------------------------------------------------------------------------
-describe("method sugar and a @derive tag followed by prose", () => {
-  it("does not treat a typeclass named in the prose as derived", () => {
-    const r = run(
-      {
-        "/main.ts": `
-          /** @typeclass */
-          export interface Show<A> { show(a: A): string; }
-          /**
-           * @derive(Eq)
-           * Points compare by value; Show them with toString.
-           */
-          export interface Point { x: number; }
-          export function f(p: Point) { return p.show(); }
-        `,
-      },
-      "/main.ts"
-    );
-    expect(r.code).not.toContain("Point.Show");
-  });
-
-  it("still treats a typeclass in the list as derived", () => {
-    const r = run(
-      {
-        "/main.ts": `
-          /** @typeclass */
-          export interface Show<A> { show(a: A): string; }
-          /**
-           * @derive Eq, Show
-           * Points compare by value.
-           */
-          export interface Point { x: number; }
-          export function f(p: Point) { return p.show(); }
-        `,
-      },
-      "/main.ts"
-    );
-    expect(r.code).toContain("Point.Show.show(p)");
-  });
-});
-
-// ---------------------------------------------------------------------------
 // A d.ts bundler renames a clashing declaration (`interface Read$1`,
 // `export { Read$1 as Read }`, as in @typesugar/sql's dist): the typeclass
 // is still `Read`, so `summon<Read<User>>()` finds the `@impl Read<User>`.

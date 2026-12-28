@@ -21,7 +21,7 @@ export const arrayIterable: unknown = undefined;
 export const stringIterable: unknown = undefined;
 // remove-in 0.7.0: this
 /** @deprecated Write `arraySeqOf()`. */
-export const arraySeq: Seq<unknown[], unknown> = arraySeqOf<unknown>();
+export const arraySeq: Seq<unknown[], unknown> = arraySeqOf();
 
 // remove-in 0.7.0: this
 /** @deprecated Write `for (const x of xs)`. */

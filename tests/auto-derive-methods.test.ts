@@ -169,7 +169,7 @@ describe("auto-derive Show with methods", () => {
     expect(r.code).toContain("label");
 
     // Extract the derived Show expression (the part after "const show = ")
-    const showExpr = r.code.match(/const show = \(([^;]+)\);/)?.[1] ?? "";
+    const showExpr = r.code.match(/const show = \((.*)\);/s)?.[1] ?? "";
 
     // The derived Show should reference value and label but NOT methods
     expect(showExpr).toContain("value");

@@ -10,7 +10,6 @@ import { describe, it, expect, vi } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath } from "url";
-import * as ts from "typescript";
 import {
   sql,
   Query,
@@ -24,7 +23,7 @@ import {
   deriveRead,
   type DbConnection,
 } from "../src/index.js";
-import { expand, expandAndRun } from "./expand-helper.js";
+import { expand, expandAndRun, typecheck } from "./expand-helper.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -39,43 +38,6 @@ function mockConn(rows: Record<string, unknown>[] = [], affected = 0) {
     query: ReturnType<typeof vi.fn>;
     execute: ReturnType<typeof vi.fn>;
   };
-}
-
-// Shared by every typecheck() call, so library files are parsed and bound once.
-let lastProgram: ts.Program | undefined;
-const sources = new Map<string, ts.SourceFile | undefined>();
-
-/**
- * Type-check `code` as a module in this tests directory and return the
- * diagnostics for that file only (as "TSxxxx: message" strings).
- */
-function typecheck(code: string): string[] {
-  const file = path.join(here, "__typecheck_input__.ts");
-  const options: ts.CompilerOptions = {
-    target: ts.ScriptTarget.ES2022,
-    module: ts.ModuleKind.ESNext,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
-    strict: true,
-    noEmit: true,
-    skipLibCheck: true,
-    types: [],
-  };
-  const host = ts.createCompilerHost(options);
-  const origGet = host.getSourceFile.bind(host);
-  host.getSourceFile = (f, lang, ...rest) =>
-    f === file
-      ? ts.createSourceFile(f, code, lang, true)
-      : (sources.get(f) ?? sources.set(f, origGet(f, lang, ...rest)).get(f));
-  const origExists = host.fileExists.bind(host);
-  host.fileExists = (f) => f === file || origExists(f);
-  const origRead = host.readFile.bind(host);
-  host.readFile = (f) => (f === file ? code : origRead(f));
-  const program = ts.createProgram([file], options, host, lastProgram);
-  lastProgram = program;
-  const sf = program.getSourceFile(file)!;
-  return [...program.getSyntacticDiagnostics(sf), ...program.getSemanticDiagnostics(sf)].map(
-    (d) => `TS${d.code}: ${ts.flattenDiagnosticMessageText(d.messageText, "\n")}`
-  );
 }
 
 // ============================================================================

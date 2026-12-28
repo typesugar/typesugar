@@ -92,9 +92,9 @@ export const is = [
     expect(errors.map((d) => d.line)).toEqual([9, 10]);
     for (const { message } of errors) {
       expect(message).toContain(
-        "export 'Point' as a type only, so its companion can't be imported"
+        "Point.Show (point.ts:3) is Show<Point>, and this file can't import Point"
       );
-      expect(message).toContain("Export it with 'export { Point }', not 'export type'");
+      expect(message).toContain("Export Point from its module, and not as a type only");
     }
     // `summon` derives a copy, and says so.
     expect(located["main.ts"].some((d) => d.message.includes("TS9009"))).toBe(true);

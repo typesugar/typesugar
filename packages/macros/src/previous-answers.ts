@@ -44,7 +44,6 @@ import {
   foundText,
   instanceDeclaredAt,
   isNearest,
-  isReadable,
   nameOf,
   othersOf,
   placedAs,
@@ -65,6 +64,7 @@ import {
   doInstanceWithoutTags,
   findInstanceForArguments,
   hasUntagged,
+  isReadable,
   isSameTypeIdentity,
   resolveDoNotationInstance,
   resolveInModules,
@@ -343,8 +343,6 @@ function foundOf(
 /** What a call of a method gets: an instance, the value's own method, or an error. */
 export type MethodNow =
   | Pick<MethodInstance, "typeclass" | "type" | "result">
-  /** The companion of a type that has no name here (method-sugar.ts). */
-  | { readonly companion: PlacedInstance["identity"]; readonly name: string }
   | { readonly extension: CalledExtension }
   | "own"
   | "error";
@@ -455,7 +453,6 @@ function nowNamed(
     }
   | undefined {
   if (typeof now !== "object" || "result" in now) return undefined;
-  if ("companion" in now) return { text: `uses ${now.name}`, identity: now.companion };
   const { name, instance } = now.extension;
   if (!instance) return { text: `calls the function ${name}`, called: name };
   const placed = placedConstant(ctx, instance.typeclass, instance, type);
