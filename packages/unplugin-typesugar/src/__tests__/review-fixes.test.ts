@@ -157,7 +157,8 @@ describe("built dist/*.js of workspace packages are left alone", () => {
     const { plugin, ctx } = makePlugin();
     plugin.buildStart.call(ctx);
     const file = path.join(dir, "dist/index.js");
-    expect(plugin.transform.call(ctx, fs.readFileSync(file, "utf8"), file)).toBeNull();
+    const result = plugin.transform.call(ctx, fs.readFileSync(file, "utf8"), file);
+    expect(result?.code).toBeUndefined();
     expect(ctx.error).not.toHaveBeenCalled();
   });
 
@@ -166,7 +167,8 @@ describe("built dist/*.js of workspace packages are left alone", () => {
     const { plugin, ctx } = makePlugin();
     plugin.buildStart.call(ctx);
     const file = path.resolve(__dirname, "../../../macros/dist/index.js");
-    expect(plugin.transform.call(ctx, fs.readFileSync(file, "utf8"), file)).toBeNull();
+    const result = plugin.transform.call(ctx, fs.readFileSync(file, "utf8"), file);
+    expect(result?.code).toBeUndefined();
     expect(ctx.error).not.toHaveBeenCalled();
   });
 });

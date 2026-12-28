@@ -64,6 +64,34 @@ export const x = comptime(() => { throw new Error("boom"); });
 export const y = comptime(() => { throw new Error("bang"); });
 `;
 
+/** `src/index.ts` calls a method whose function it can only import while `src/b.ts` imports it. */
+function usesImportOfAnother() {
+  const money = "node_modules/money";
+  const entry = (name: string) => ({ types: `./${name}.d.ts`, default: `./${name}.js` });
+  const exports = { ".": entry("index"), "./extra": entry("extra") };
+  const others = `export const one = 1;\n`;
+  const { write, file, dir } = project({
+    "src/index.ts": `import { load } from "money";\nexport { one } from "./b.ts";\nexport const all = load.doubled();\n`,
+    "src/b.ts": `export type {} from "money/extra";\n${others}`,
+    [`${money}/package.json`]: JSON.stringify({ name: "money", type: "module", exports }),
+    [`${money}/index.js`]: `export const load = 1;\n`,
+    [`${money}/index.d.ts`]: `import type { Weight } from "./weight.js";\nexport declare const load: Weight;\n`,
+    [`${money}/extra.js`]: `export const doubled = (self) => self * 2;\n`,
+    [`${money}/extra.d.ts`]: `export { doubled } from "./weight.js";\n`,
+    [`${money}/weight.d.ts`]: `/** @opaque number */
+export interface Weight { doubled(): number }
+export declare function doubled(self: Weight): number;\n`,
+  });
+  const isMoney = /^money(?:\/extra)?$/;
+  const resolveId = (id: string) =>
+    isMoney.test(id) ? file(`${money}/${id === "money" ? "index" : "extra"}.js`) : null;
+  return { dir, file, write, resolveId, dropImport: () => write("src/b.ts", others) };
+}
+
+// Vite 7 is the one of Vitest 3, which other packages here use.
+const vitest3 = createRequire(path.join(__dirname, "../../../collections/package.json"));
+const vite7 = createRequire(vitest3.resolve("vitest/package.json"));
+
 /** The exports of a bundle, by running it. */
 async function run(code: string): Promise<Record<string, unknown>> {
   return import(/* @vite-ignore */ `data:text/javascript,${encodeURIComponent(code)}`);
@@ -264,6 +292,7 @@ describe("Rollup", () => {
   type Warning = { message: string };
   type Rollup = {
     rollup(options: Record<string, unknown>): Promise<{
+      cache?: unknown;
       generate(o: Record<string, unknown>): Promise<{ output: Array<{ code: string; map: any }> }>;
     }>;
   };
@@ -302,6 +331,97 @@ describe("Rollup", () => {
     expect((add as (a: number, b: number) => number)(2, 3)).toBe(5);
     const source = output[0].map.sources.findIndex((s: string) => s.endsWith("add.ts"));
     expect(output[0].map.sourcesContent[source]).toBe(fs.readFileSync(file("src/add.ts"), "utf8"));
+  });
+
+  /** Builds as Rollup's watch does: it says which file changed, and gives what the last build kept. */
+  function watching(dir: string, earlier: unknown[] = []) {
+    const input = path.join(dir, "src/index.ts");
+    const tsconfig = path.join(dir, "tsconfig.json");
+    const typesugar = unplugin.rollup({ tsconfig }) as unknown as {
+      watchChange(id: string): void;
+    };
+    const transformed: string[] = [];
+    const last = {
+      name: "last",
+      transform: (_: string, id: string) => void transformed.push(path.basename(id)),
+    };
+    const plugins = [...earlier, typesugar, last];
+    let cache: unknown;
+    return async (changed?: string): Promise<Record<string, unknown>> => {
+      if (changed) typesugar.watchChange(changed);
+      transformed.length = 0;
+      const built = await rollup({ input, plugins, cache, onwarn: () => {} });
+      cache = built.cache;
+      const { output } = await built.generate({ format: "es" });
+      return { ...(await run(output[0].code)), transformed: [...transformed] };
+    };
+  }
+
+  it("a watch expands again after an edit to another file's import that it rests on", async () => {
+    const { dir, file, resolveId, dropImport } = usesImportOfAnother();
+    const build = watching(dir, [{ name: "money", resolveId }]);
+    expect(await build()).toMatchObject({ all: 2 });
+    expect(await build()).toMatchObject({ all: 2, transformed: [] });
+    dropImport();
+    await expect(build(file("src/b.ts"))).rejects.toThrow(/TS9228/);
+  });
+
+  it("a watch expands again once a package is there that a type comes from", async () => {
+    const { dir, write } = project({
+      "src/index.ts": NAMES,
+      "src/user.ts": `import type { Id } from "ids";\nexport interface User extends Id { name: string }\nexport const version = 1;\n`,
+    });
+    const build = watching(dir);
+    expect(await build()).toMatchObject({ names: ["name"] });
+    expect(await build()).toMatchObject({ names: ["name"], transformed: [] });
+    write("node_modules/ids/package.json", `{ "name": "ids", "types": "index.d.ts" }`);
+    write("node_modules/ids/index.d.ts", `export interface Id { id: number }\n`);
+    expect((await build()).names).toContain("id");
+  });
+
+  it("a watch expands again what only a build that failed had expanded", async () => {
+    const { dir, write, file } = project({
+      "src/index.ts": `export { names } from "./names.ts";\nexport { other } from "./other.ts";\n`,
+      "src/names.ts": NAMES,
+      "src/user.ts": `import type { Id } from "ids";\nexport interface User extends Id { name: string }\nexport const version = 1;\n`,
+      "src/other.ts": "export const other = 1;\n",
+    });
+    const build = watching(dir);
+    expect(await build()).toMatchObject({ names: ["name"] });
+    write("node_modules/ids/package.json", `{ "name": "ids", "types": "index.d.ts" }`);
+    write("node_modules/ids/index.d.ts", `export interface Id { id: number }\n`);
+    write("src/other.ts", "export const other = ;\n");
+    await expect(build(file("src/other.ts"))).rejects.toThrow();
+    write("src/other.ts", "export const other = 2;\n");
+    expect((await build(file("src/other.ts"))).names).toContain("id");
+    expect((await build()).transformed).toEqual([]);
+  });
+
+  it("a watch keeps what it had of a JavaScript file, of one outside the tsconfig, and of many", async () => {
+    const many = Array.from({ length: 1000 }, (_, i) => i);
+    const { dir, write, file } = project({
+      "src/index.ts": `import "./plain.js";\nexport { names } from "../outside/names.ts";\n${many.map((i) => `import "./many/${i}.js";\n`).join("")}`,
+      "src/plain.js": "globalThis.isPlain = true;\n",
+      "outside/names.ts": NAMES,
+      "outside/user.ts": user("id: number"),
+      ...Object.fromEntries(many.map((i) => [`src/many/${i}.js`, `globalThis.last = ${i};\n`])),
+    });
+    write(
+      "tsconfig.json",
+      JSON.stringify({ ...TSCONFIG, include: ["src/none.ts"], files: ["src/none.ts"] })
+    );
+    write("src/none.ts", "export {};\n");
+    const build = watching(dir);
+    expect(await build()).toMatchObject({ names: ["id"] });
+    write("src/plain.js", "globalThis.isPlain = 1;\n");
+    // A file rests on those that it imports.
+    expect((await build(file("src/plain.js"))).transformed).toEqual(["index.ts", "plain.js"]);
+    write("outside/user.ts", user("id: number; name: string"));
+    const { names, transformed } = await build(file("outside/user.ts"));
+    expect(names).toEqual(["id", "name"]);
+    expect(transformed).not.toContain("plain.js");
+    expect(transformed).not.toContain("0.js");
+    expect(transformed).not.toContain("999.js");
   });
 
   it("gives later plugins a file's types, and Rollup the import paths as written", async () => {
@@ -391,6 +511,7 @@ describe("Vite", () => {
   type Vite = {
     createServer(options: Record<string, unknown>): Promise<{
       transformRequest(url: string): Promise<{ code: string } | null>;
+      watcher: { getWatched(): Record<string, string[]> };
       close(): Promise<void>;
     }>;
   };
@@ -468,6 +589,192 @@ describe("Vite", () => {
         },
         { timeout: 20_000, interval: 200 }
       );
+    } finally {
+      await server.close();
+    }
+  });
+
+  it.each([
+    { version: "5", from: viteRequire, change: "edit" },
+    { version: "7", from: vite7, change: "edit" },
+    { version: "7", from: vite7, change: "deletion" },
+  ])(
+    "$version's dev server expands again after a file's $change takes an import away that it rests on",
+    async ({ version, from, change }) => {
+      const { createServer } = (await import(pathToFileURL(from.resolve("vite")).href)) as Vite;
+      const { dir, write, file, resolveId, dropImport } = usesImportOfAnother();
+      expect(from("vite/package.json").version).toMatch(new RegExp(`^${version}\\.`));
+      write(
+        "src/index.ts",
+        fs.readFileSync(file("src/index.ts"), "utf8").replace(/export \{.*\n/, "")
+      );
+      const server = await createServer({
+        root: dir,
+        configFile: false,
+        logLevel: "silent",
+        server: { middlewareMode: true, ws: false },
+        optimizeDeps: { noDiscovery: true },
+        plugins: [{ name: "money", enforce: "pre", resolveId }, unplugin.vite()],
+      });
+      const all = async () => (await server.transformRequest("/src/index.ts"))?.code;
+      try {
+        expect(await all()).toContain("doubled(load)");
+        // The watcher misses an edit made before it has the file.
+        const watched = () => server.watcher.getWatched()[path.dirname(file("src/b.ts"))];
+        await vi.waitFor(() => expect(watched()).toContain("b.ts"), { timeout: 10_000 });
+        if (change === "edit") dropImport();
+        else fs.rmSync(file("src/b.ts"));
+        await vi.waitFor(() => expect(all()).rejects.toThrow(/TS9228/), { timeout: 10_000 });
+      } finally {
+        await server.close();
+      }
+    }
+  );
+});
+
+describe("Vite's hot updates", () => {
+  const PART = (n: number) =>
+    `export const part: number = ${n};\nif (import.meta.hot) import.meta.hot.accept();\n`;
+
+  interface Environment {
+    transformRequest(url: string): Promise<{ code: string } | null>;
+    hot: { send(payload: { type: string }): void };
+    moduleGraph: { invalidateAll(): void };
+  }
+  async function createServer(
+    root: string,
+    resolveId: (id: string) => string | null,
+    plugin: object = unplugin.vite(),
+    server = {}
+  ) {
+    const vite = (await import(pathToFileURL(vite7.resolve("vite")).href)) as {
+      createServer(options: Record<string, unknown>): Promise<{
+        transformRequest(url: string): Promise<{ code: string } | null>;
+        watcher: { getWatched(): Record<string, string[]> };
+        environments: { client: Environment; ssr: Environment };
+        close(): Promise<void>;
+      }>;
+    };
+    return vite.createServer({
+      root,
+      configFile: false,
+      logLevel: "silent",
+      server: { middlewareMode: true, ws: false, ...server },
+      optimizeDeps: { noDiscovery: true },
+      plugins: [{ name: "money", enforce: "pre", resolveId }, plugin],
+    });
+  }
+
+  interface ViteHooks {
+    hotUpdate(
+      this: { environment: object },
+      edit: { file: string; timestamp: number; modules: object[] }
+    ): Array<{ id: string }> | undefined;
+  }
+  /** The files whose modules the plugin adds to those of `file`, which was edited at `timestamp`. */
+  const namedAfter = (plugin: ViteHooks, environment: object, file: string, timestamp: number) =>
+    plugin.hotUpdate
+      .call({ environment }, { file, timestamp, modules: [] })
+      ?.map(({ id }) => path.normalize(id));
+
+  /** A server for a page that `main.ts` loads, and one that isn't open: `index.ts`. Gives what an edit sends. */
+  async function serve(tsconfig: "listed" | "only references") {
+    const { dir, file, write, resolveId } = usesImportOfAnother();
+    write(
+      "src/main.ts",
+      `import { part } from "./part.ts";\nimport "./s.css";\nconsole.log(part);\n`
+    );
+    write("src/part.ts", PART(1));
+    write("src/s.css", "a { width: 1px }\n");
+    write("src/vite.d.ts", "interface ImportMeta { hot?: { accept(): void } }\n");
+    if (tsconfig === "only references") {
+      write("tsconfig.app.json", fs.readFileSync(file("tsconfig.json"), "utf8"));
+      const { compilerOptions } = TSCONFIG;
+      const references = [{ path: "./tsconfig.app.json" }];
+      write("tsconfig.json", JSON.stringify({ files: [], references, compilerOptions }));
+    }
+    const server = await createServer(dir, resolveId);
+    const { hot } = server.environments.client;
+    const sent: string[] = [];
+    hot.send = (payload) => void sent.push(payload.type);
+    const open = async (...files: string[]) => {
+      for (const f of files) await server.transformRequest(`/src/${f}`);
+    };
+    const page = ["main.ts", "part.ts", "s.css"];
+    await open("b.ts", "index.ts", ...page);
+    const watched = () => server.watcher.getWatched()[path.dirname(file("src/b.ts"))] ?? [];
+    await vi.waitFor(() => expect(watched()).toEqual(expect.arrayContaining(["b.ts", "part.ts"])), {
+      timeout: 10_000,
+    });
+    const edit = async (rel: string, text: string) => {
+      sent.length = 0;
+      write(rel, text);
+      await vi.waitFor(() => expect(sent).not.toEqual([]), { timeout: 10_000 });
+      await open(...page);
+      return [...sent];
+    };
+    return { server, edit };
+  }
+
+  it.each(["listed", "only references"] as const)(
+    "load the page again only for a file whose output changed, with a tsconfig with its files %s",
+    async (tsconfig) => {
+      const { server, edit } = await serve(tsconfig);
+      try {
+        // `main.ts` imports it, and doesn't accept updates itself.
+        expect(await edit("src/part.ts", PART(2))).toEqual(["update"]);
+        // `index.ts` loses the import that it rests on.
+        expect(await edit("src/b.ts", `export const one = 1;\n`)).toEqual(["full-reload"]);
+        // Nothing has asked for `index.ts` since.
+        expect(await edit("src/s.css", "a { width: 2px }\n")).toEqual(["update"]);
+        expect(await edit("src/part.ts", PART(3))).toEqual(["update"]);
+      } finally {
+        await server.close();
+      }
+    }
+  );
+
+  const RESTING = `import { load } from "money";\nexport const all = load.doubled();\n`;
+
+  it("tell a page whose file fails that an edit elsewhere mends it", async () => {
+    const { dir, file, write, resolveId, dropImport } = usesImportOfAnother();
+    write("src/a.ts", RESTING);
+    const before = fs.readFileSync(file("src/b.ts"), "utf8");
+    const plugin = unplugin.vite() as object as ViteHooks;
+    const server = await createServer(dir, resolveId, plugin, { watch: null });
+    try {
+      const { client } = server.environments;
+      const named = (timestamp: number) => namedAfter(plugin, client, file("src/b.ts"), timestamp);
+      const open = () => {
+        client.moduleGraph.invalidateAll(); // As Vite does with the modules that a hook names.
+        return client.transformRequest("/src/a.ts");
+      };
+      await open();
+      dropImport();
+      expect(named(1)).toEqual([file("src/a.ts")]);
+      await expect(open()).rejects.toThrow("TS9228");
+      write("src/b.ts", before);
+      expect(named(2)).toEqual([file("src/a.ts")]);
+      expect((await open())?.code).toContain("doubled(load)");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("name a file for each environment, when two edits are asked about in turns", async () => {
+    const { dir, file, write, resolveId, dropImport } = usesImportOfAnother();
+    write("src/a.ts", RESTING);
+    write("src/c.ts", `export const c = 1;\n`);
+    const plugin = unplugin.vite() as object as ViteHooks;
+    const server = await createServer(dir, resolveId, plugin, { watch: null });
+    try {
+      const { client, ssr } = server.environments;
+      for (const environment of [client, ssr]) await environment.transformRequest("/src/a.ts");
+      dropImport();
+      write("src/c.ts", `export const c = 2;\n`);
+      expect(namedAfter(plugin, client, file("src/b.ts"), 1)).toEqual([file("src/a.ts")]);
+      namedAfter(plugin, client, file("src/c.ts"), 1);
+      expect(namedAfter(plugin, ssr, file("src/b.ts"), 1)).toEqual([file("src/a.ts")]);
     } finally {
       await server.close();
     }

@@ -124,6 +124,7 @@ import {
   isInstallList,
   leadToTheSame,
   manifestOf,
+  restsOnEveryFile,
   shortHash,
   apartFromDependencies,
   type CurrentState,
@@ -152,6 +153,7 @@ import {
  * files, and decoding turns every invalid UTF-8 byte into the same U+FFFD.
  */
 const READ_FILE_HASH_PREFIX = "read:";
+const isHashOfRead = (hash: string): boolean => hash.startsWith(READ_FILE_HASH_PREFIX);
 
 /** A file that can be a source file of the program as well as read by a macro. */
 export function isScriptFile(fileName: string): boolean {
@@ -1504,7 +1506,7 @@ export class TransformationPipeline {
           dependencies: new Set(Object.keys(record.dependencies)),
           readFiles: new Set(
             Object.entries(record.dependencies)
-              .filter(([, hash]) => hash.startsWith(READ_FILE_HASH_PREFIX))
+              .filter(([, hash]) => isHashOfRead(hash))
               .map(([file]) => file)
           ),
           ...apartFromDependencies(record),
@@ -1630,7 +1632,7 @@ export class TransformationPipeline {
         );
       }
       profiler.end("transform");
-      return {
+      const result: TransformResult = {
         original,
         code: original,
         sourceMap: null,
@@ -1639,6 +1641,12 @@ export class TransformationPipeline {
         diagnostics: [],
         dependencies: new Set(),
       };
+      const { key, project } = this.held!;
+      const { forAll, installed } = project;
+      const nothing = { dependencies: {}, imports: [], answers: [], notCacheable: [] };
+      const record: ResultRecord = { contentHash, key, forAll, installed, ...nothing };
+      this.cache.setTransformed(normalizedFileName, { result, record });
+      return result;
     }
 
     // Get or create source file
@@ -1672,6 +1680,7 @@ export class TransformationPipeline {
       answers,
       imports: askedImports,
       ofWholeProject,
+      ofProjectImports,
       notCacheable,
     } = collectFileDependencies(
       () => this.runMacroTransformer(sourceFile, codeForTransform),
@@ -1725,7 +1734,8 @@ export class TransformationPipeline {
       imports,
       forAll: this.held!.project.forAll,
       installed: this.held!.project.installed,
-      ...(ofWholeProject || isBroughtIn ? { projectTexts: this.held!.project.texts } : {}),
+      ...(ofWholeProject ? { projectTexts: this.held!.project.texts } : {}),
+      ...(ofProjectImports || isBroughtIn ? { projectImports: this.held!.project.imports } : {}),
       // A macro package is loaded once, so its files are hashed as they were then.
       answers: [
         ...answers,
@@ -1909,11 +1919,42 @@ export class TransformationPipeline {
   }
 
   /**
+   * The kept result of each file that {@link transform} would give again. For a host that keeps a
+   * result until its files change, such as Rollup's watch: it can rest on more, such as what is
+   * installed. Asked for all at once, as most of what they are compared with is the same.
+   */
+  currentResults(): Map<string, TransformResult> {
+    // A file that has joined the project since has a result in both: the project's counts.
+    const results = this.outOfProject?.currentResults() ?? new Map<string, TransformResult>();
+    this.withProjectConfig(() => {
+      const now = this.now();
+      for (const [file] of this.cache.entries()) {
+        const hash = this.getContentHash(file, true);
+        const result = hash !== undefined && this.checkCache(file, hash, now);
+        if (result) results.set(file, result);
+      }
+    });
+    return results;
+  }
+
+  /**
    * Files whose cached transform depends (transitively) on `fileName` -- the
-   * ones a host must re-request after `fileName` changes (e.g. Vite HMR).
+   * ones that may give something else after `fileName` changes (for Vite's HMR). After {@link invalidate},
+   * also those that rest on what the project's files import, if that is no longer the same: the
+   * function of a method can be imported by a name that only another file has.
    */
   getDependents(fileName: string): Set<string> {
-    return this.cache.getTransitiveDependents(path.normalize(fileName));
+    const dependents = new Set([
+      ...this.cache.getTransitiveDependents(path.normalize(fileName)),
+      ...(this.outOfProject?.getDependents(fileName) ?? []),
+    ]);
+    let now: string | undefined;
+    for (const [file, { record }] of this.cache.entries()) {
+      if (record.projectImports === undefined) continue;
+      now ??= this.withProjectConfig(() => this.project().imports);
+      if (record.projectImports !== now) dependents.add(file);
+    }
+    return dependents;
   }
 
   /**
@@ -2803,8 +2844,7 @@ export class TransformationPipeline {
     const { key, project, manifests } = this.held;
     const record = this.cache.getTransformed(fileName)?.record;
     const dependencies = record?.dependencies ?? {};
-    const ofWholeProject = record?.projectTexts !== undefined;
-    const { forAll, installed, texts } = now.project(ofWholeProject);
+    const { forAll, installed, texts, imports } = now.project(!!record && restsOnEveryFile(record));
     for (const [dep, was] of Object.entries(dependencies)) {
       if ((isManifest(dep) || isInstallList(dep)) && this.currentDependencyHash(dep, was) !== was)
         this.changedManifests.add(dep);
@@ -2813,7 +2853,8 @@ export class TransformationPipeline {
       key !== now.key || project.installed !== installed || manifests !== this.manifestsNow();
     // Nobody may have reported an edit of these with invalidate().
     const isOldText =
-      (ofWholeProject && project.texts !== texts) ||
+      (record?.projectTexts !== undefined && project.texts !== texts) ||
+      (record?.projectImports !== undefined && project.imports !== imports) ||
       [fileName, ...Object.keys(dependencies)].some((file) => this.isOldInProgram(file));
     if (isOtherSetup || project.forAll !== forAll || isOldText) this.resetProgram();
     // TypeScript would take over where a package's import led.
@@ -2821,16 +2862,20 @@ export class TransformationPipeline {
   }
 
   /**
-   * How things are now, for a record to be compared with. Its key is taken once, and the project
-   * looked at again once.
+   * How things are now, for records to be compared with. Its key is taken once, each file is hashed
+   * and each import looked up once, as many records have the same ones, and the project looked at
+   * again once.
    */
   private now(): CurrentState {
     let loaded: ReadonlyMap<string, string> | undefined;
     let hasLookedAgain = false;
     return this.withProjectConfig(() => ({
       key: this.currentKey(),
-      hashOf: (dep, stored) => this.currentDependencyHash(dep, stored),
-      leadsTo: this.leadsTo,
+      hashOf: askedOnce(
+        (dep, stored) => `${isHashOfRead(stored)} ${dep}`,
+        (dep, stored) => this.currentDependencyHash(dep, stored)
+      ),
+      leadsTo: askedOnce(placeOf, this.leadsTo),
       project: (lookAgain) => {
         if (lookAgain && !hasLookedAgain) {
           this.projectFiles?.forget();
@@ -2890,13 +2935,7 @@ export class TransformationPipeline {
   private countArrivals(): number {
     const latest = this.program ? this.untypedImports(this.program).all : this.untyped.of;
     const { of, now } = this.untyped;
-    const led = new Map<string, string | null>();
-    const leadsTo: LeadsTo = (file, spec, mode) => {
-      const place = placeOf(file, spec, mode);
-      let to = led.get(place);
-      if (to === undefined) led.set(place, (to = this.leadsTo(file, spec, mode)));
-      return to;
-    };
+    const leadsTo: LeadsTo = askedOnce(placeOf, this.leadsTo);
     const isMoved =
       !leadToTheSame(now, leadsTo) || (latest !== of && !leadToTheSame(latest, leadsTo));
     if (isMoved) this.arrivals++;
@@ -3079,7 +3118,7 @@ export class TransformationPipeline {
    * also works for a disk-cache entry written by an earlier process.
    */
   private currentDependencyHash(fileName: string, stored: string): string | undefined {
-    return stored.startsWith(READ_FILE_HASH_PREFIX)
+    return isHashOfRead(stored)
       ? this.readFileHash(fileName, true)
       : this.getContentHash(fileName, true);
   }
@@ -3593,6 +3632,19 @@ const relativeTarget = (file: string, spec: string): string | undefined =>
  */
 const placeOf = (file: string, spec: string, mode: ts.ResolutionMode): string =>
   relativeTarget(file, spec) ?? packagePlace(file, spec, mode);
+
+/** `look`, asked once for each `keyOf` what it is given. */
+function askedOnce<A extends unknown[], T>(
+  keyOf: (...asked: A) => string,
+  look: (...asked: A) => T
+): (...asked: A) => T {
+  const found = new Map<string, T>();
+  return (...asked) => {
+    const key = keyOf(...asked);
+    if (!found.has(key)) found.set(key, look(...asked));
+    return found.get(key) as T;
+  };
+}
 
 /** A module specifier, and what it names if it is a relative one. */
 interface Specifier {

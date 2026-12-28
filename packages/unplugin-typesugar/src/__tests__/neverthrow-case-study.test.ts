@@ -67,7 +67,8 @@ describe("neverthrow F3: one Program per build, not one per module", () => {
       plugin.buildStart.call(ctx);
       for (const rel of Object.keys(files)) {
         const file = path.join(dir, rel);
-        expect(plugin.transform.call(ctx, fs.readFileSync(file, "utf8"), file)).toBeNull();
+        const result = plugin.transform.call(ctx, fs.readFileSync(file, "utf8"), file);
+        expect(result?.code).toBeUndefined();
       }
       const creations = log.mock.calls.filter((c) =>
         String(c[0]).includes("Creating TypeScript program")
