@@ -118,10 +118,11 @@ let lastProgram: ts.Program | undefined;
 const sources = new Map<string, ts.SourceFile | undefined>();
 
 /**
- * Type-check `code` as a module in this tests directory and return the
- * diagnostics for that file only (as "TSxxxx: message" strings).
+ * Type-check `code` as a module in this tests directory, against this package's
+ * src, and return the diagnostics for that file only (as "TSxxxx: message" strings).
  */
-export function typecheck(code: string): string[] {
+export function typecheck(input: string): string[] {
+  const code = input.replaceAll('"@typesugar/sql"', '"../src/index.js"');
   const file = path.join(path.dirname(VIRTUAL_FILE), "__typecheck_input__.ts");
   const options: ts.CompilerOptions = {
     target: ts.ScriptTarget.ES2022,

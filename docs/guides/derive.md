@@ -645,7 +645,7 @@ summon<Eq<Person>>().equals(p1, p2); // true
 p2.address === p1.address; // false — the Address is cloned through Address.Clone
 ```
 
-## Types You Don't Own: `derived<TC<T>>()`
+## Types You Don't Own: `derived<TC<T>>()` {#types-you-dont-own}
 
 `@derive` goes on a declaration, so it can't be used on a type from a library (`Feature` from `@types/geojson`). `derived<TC<T>>()` runs the same derivation for such a type, once, in a module of your own; the `const` it initializes is the instance, which `summon`, `= implicit()` and method syntax find in every file that imports the module:
 

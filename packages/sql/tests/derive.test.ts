@@ -44,15 +44,17 @@ describe("@derive(Read, Write, Codec)", () => {
     expect(Account.Codec.read(row)).toEqual({ id: 1, ownerName: "a" });
     expect(Account.Codec.write({ id: 3, ownerName: "c" })).toEqual([3, "c"]);
     expect(Account.Codec.fields).toEqual(["id", "ownerName"]);
-    expect(typecheck(code.replaceAll('"@typesugar/sql"', '"../src/index.js"'))).toEqual([]);
+    expect(typecheck(code)).toEqual([]);
   });
 
   it.each([
-    ["type User = { id: number }", ""],
-    ["class User { constructor(readonly id: number) {} greet() { return 1; } }", ""],
-    ["interface User { id: number }", "as values, "],
-  ])("takes %s, imported %sor by another name", async (declaration, values) => {
-    const names = values ? "Read as R, Write as W" : "type Read as R, type Write as W";
+    ["type User = { id: number }", "type Read as R, type Write as W"],
+    [
+      "class User { constructor(readonly id: number) {} greet() { return 1; } }",
+      "type Read as R, type Write as W",
+    ],
+    ["interface User { id: number }", "Read as R, Write as W"],
+  ])("takes %s, with { %s } imported", async (declaration, names) => {
     const { exports } = await run(`
       import { ${names} } from "@typesugar/sql";
       /** @derive(R, W) */
@@ -71,6 +73,17 @@ describe("@derive(Read, Write, Codec)", () => {
     `);
     expect(errors).toEqual([]);
     expect(code).not.toContain("namespace");
+  });
+
+  it("leaves a constant with the name of its own alone", async () => {
+    const { exports } = await run(`
+      import { Read } from "@typesugar/sql";
+      export const _UserRead = 1;
+      /** @derive(Read) */
+      export interface User { id: number }
+    `);
+    expect(exports._UserRead).toBe(1);
+    expect(exports.User.Read.read({ id: 1 })).toEqual({ id: 1 });
   });
 
   it("takes the column from a @column tag", async () => {
@@ -148,11 +161,53 @@ describe("a field", () => {
          id: UserId;
          others: readonly UserId[];
          levels?: readonly (1 | 2)[];
+         at?: Date | null;
+         data: Buffer<ArrayBuffer> | null;
        }`,
       strict
     );
     expect(errors).toEqual([]);
-    expect(typecheck(code.replaceAll('"@typesugar/sql"', '"../src/index.js"'))).toEqual([]);
+    expect(typecheck(code)).toEqual([]);
+  });
+
+  it("of the type that `Buffer.from` gives goes through the instance for `Buffer`", async () => {
+    const { exports } = await run(`
+      ${IMPORTS}
+      /** @derive(Read, Write) */
+      export class File { data = Buffer.from("a"); }
+      /** @impl */
+      export const getBuffer: Get<Buffer> = Get.map(Get.string, (s) => Buffer.from(s));
+      /** @derive(Read) */
+      export interface Text { data: Buffer<ArrayBuffer> }
+    `);
+    const { File, Text } = exports;
+    const data = Buffer.from("b");
+    expect(File.Write.write({ data })).toEqual([data]);
+    expect(Text.Read.read({ data: "b" })).toEqual({ data });
+  });
+
+  it("that holds a function needs an instance too", async () => {
+    const fields = "{ id: number; go: (s: string) => number }";
+    const { errors } = expand(
+      `${IMPORTS}
+       /** @derive(Read) */
+       export interface Row ${fields}`,
+      strict
+    );
+    expect(errors).toEqual([expect.stringMatching(/Get<\(s: string\) => number>/)]);
+    const { exports } = await run(`
+      ${IMPORTS}
+      type Go = (s: string) => number;
+      /** @impl */
+      export const getGo: Get<Go> = Get.map(Get.number, (n) => () => n);
+      /** @impl */
+      export const putGo: Put<Go> = Put.contramap(Put.number, (go: Go) => go(""));
+      /** @derive(Read, Write) */
+      export interface Row ${fields}
+    `);
+    const row = exports.Row.Read.read({ id: 1, go: 5 }) as { go: () => number };
+    expect(row.go()).toBe(5);
+    expect(exports.Row.Write.write(row)).toEqual([1, 5]);
   });
 
   it("omitted from a `Date | null` is written as NULL", async () => {
@@ -234,7 +289,36 @@ describe("a field", () => {
        export interface Place { at: Point | null }`,
       strict
     );
-    expect(errors).toEqual([expect.stringMatching(/Read.*Place/)]);
+    expect(errors).toEqual([expect.stringMatching(/Read<Place>[^]*Get<Point>/)]);
+  });
+
+  it("with an instance that an import for something else brought is TS9053", () => {
+    const files = {
+      [path.join(here, "names.ts")]: `
+        ${IMPORTS}
+        export const helper = 1;
+        /** @impl */
+        export const getName: Get<string> = Get.map(Get.string, (s) => s.trim());
+        /** @impl */
+        export const getNames: Get<string[]> = Get.map(Get.string, (s) => s.split(","));`,
+    };
+    const derive = (names: string) =>
+      expand(
+        `${IMPORTS}
+         import { ${names} } from "./names.js";
+         export const one = helper;
+         /** @derive(Read) */
+         export interface Post { id: number; name: string | null; tags: string[] }`,
+        { strict: true, files }
+      );
+    const { errors, warnings } = derive("helper");
+    expect(errors).toEqual([]);
+    expect(warnings).toEqual([
+      expect.stringMatching(/`name` is handled by getName,.*names.js.*, not by Get.string/),
+      expect.stringMatching(/`tags` is handled by getNames,.*names.js.*, not by the derive itself/),
+    ]);
+    expect(warnings[0]).toContain("import { getName }");
+    expect(derive("getName, getNames, helper").warnings).toEqual([]);
   });
 
   it("with two instances that fit equally well is TS9052, also if a Meta fits", () => {
@@ -334,7 +418,7 @@ describe.each([
   });
 });
 
-describe("what isn't derived", () => {
+describe("the limits", () => {
   it("`Meta` is an error: `Codec` is for a row", () => {
     const { errors, code } = expand(
       `import { Meta } from "@typesugar/sql";

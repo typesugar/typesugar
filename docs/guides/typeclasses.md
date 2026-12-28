@@ -345,7 +345,7 @@ interface Order {
 
 The output keeps each instance that is built in a variable, and fills it on first use: `(eqSet_Money ??= eqSet(Money.Eq)).equals(…)`. A file builds each one once.
 
-`summon`, `= implicit()`, an instance's method and the fields of a derived `Eq`, `Clone`, or sql's `Read` and `Write` use them. An operator doesn't yet, and nor do the fields of other derives.
+`summon`, `= implicit()`, an instance's method and the fields of a derived `Eq` or `Clone`, and of sql's `Read`, `Write` and `Codec`, use them. An operator doesn't yet, and nor do the fields of other derives.
 
 **What can be one.** Each parameter is a typeclass applied to one of the function's own type parameters, the return type is written, and each type parameter is part of the type that it makes an instance for. One that asks for a value, such as `eqBy<A>(key: (a: A) => string)`, can't: typesugar can only pass instances. A tag on a function that can't work is an error, [TS9012](/errors/TS9012), which says why. A generic instance can always be called by hand, `showSet(showNumber)`.
 

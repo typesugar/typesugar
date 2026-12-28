@@ -266,7 +266,7 @@ describe("C#27: sql$ infers widened parameter types", () => {
       export const both = andTyped(a, b);
     `);
     expect(errors).toEqual([]);
-    const diags = typecheck(code.replace(/"@typesugar\/sql"/g, '"../src/index.js"'));
+    const diags = typecheck(code);
     expect(diags).toEqual([]);
   });
 });
@@ -293,7 +293,7 @@ describe("r3: andTyped/orTyped/whereAndTyped/commasTyped concatenate parameter t
     `;
     const { code, errors } = expand(src);
     expect(errors).toEqual([]);
-    expect(typecheck(code.replace(/"@typesugar\/sql"/g, '"../src/index.js"'))).toEqual([]);
+    expect(typecheck(code)).toEqual([]);
     const { exports } = await expandAndRun(src.replace(/^\s*(const|\/\/|void).*$/gm, ""));
     expect((exports.both as TypedFragment<unknown[], void>).query).toEqual({
       text: "(name = $1) AND (age > $2)",

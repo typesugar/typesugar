@@ -490,7 +490,7 @@ export function valuesManyTyped<A>(
  * @example
  * ```typescript
  * const updates = { name: "Bob", email: "bob@example.com" };
- * const setClause = setTyped(UserWrite, updates);
+ * const setClause = setTyped(User.Write, updates);
  * // SQL: "name = $1, email = $2"
  * ```
  */

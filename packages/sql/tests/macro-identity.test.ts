@@ -2,7 +2,7 @@
 import * as path from "path";
 import { fileURLToPath } from "url";
 import { describe, it, expect } from "vitest";
-import { type Read, Transactor, ConnectionIO, type Write } from "../src/index.js";
+import { Transactor, ConnectionIO } from "../src/index.js";
 import { expand, expandAndRun } from "./expand-helper.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));

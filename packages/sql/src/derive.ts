@@ -11,12 +11,13 @@
 import * as ts from "typescript";
 import type { MacroContext } from "@typesugar/core";
 import {
-  instanceForField,
+  functionProperties,
   primitiveKindOf,
   registerGenericDerivation,
-  type TypeForCode,
+  writeFieldInstance,
   type FieldInstances,
   type GenericMeta,
+  type TypeForCode,
 } from "@typesugar/macros";
 import { runtimeRef } from "./runtime-ref.js";
 import { toSnakeCase } from "./typeclasses.js";
@@ -47,26 +48,31 @@ function fieldInstances(ctx: MacroContext, name: "Get" | "Put"): FieldInstances 
   const made = (member: string) => (instance: ts.Expression) => call(ctx, name, member, [instance]);
   return {
     typeclass: { module: SQL, name },
-    // An instance is to count for each typeclass that its own extends (PEP-073, Wave 5). Then this goes.
-    orElse: { module: SQL, name: "Meta" },
-    otherwise: ({ type, typeNode }) => {
-      if (canBe(type, Null | Undefined)) {
-        const make = made(canBe(type, Null) ? "nullable" : "optional");
-        return { type: checker.getNonNullableType(type), make };
+    alsoFrom: { module: SQL, name: "Meta" },
+    makeFrom: ({ type, typeNode }) => {
+      // For what TypeScript doesn't take for a `Get` of the type.
+      const asserted =
+        (make = (instance: ts.Expression) => instance) =>
+        (instance: ts.Expression) =>
+          f.createAsExpression(
+            make(instance),
+            f.createTypeReferenceNode(runtimeRef(ctx, name), [typeNode()])
+          );
+      const [isNull, isUndefined] = [canBe(type, Null), canBe(type, Undefined)];
+      if (isNull || isUndefined) {
+        const make = made(isNull ? "nullable" : "optional");
+        return {
+          type: checker.getNonNullableType(type),
+          make: isNull && isUndefined ? asserted(make) : make,
+        };
       }
-      // TypeScript doesn't take what is left for a `Get` of the type.
-      const asserted = (instance: ts.Expression) =>
-        f.createAsExpression(
-          instance,
-          f.createTypeReferenceNode(runtimeRef(ctx, name), [typeNode()])
-        );
       if (checker.isArrayType(type)) {
         // A `readonly` one: `Get.array` is an instance for the others.
         const [element] = checker.getTypeArguments(type as ts.TypeReference);
-        return { type: element, make: (instance) => asserted(made("array")(instance)) };
+        return { type: element, make: asserted(made("array")) };
       }
-      const primitive = primitiveOf(checker, type);
-      return primitive && primitive !== type ? { type: primitive, make: asserted } : undefined;
+      const whole = primitiveOf(checker, type) ?? bufferOf(checker, type);
+      return whole && whole !== type ? { type: whole, make: asserted() } : undefined;
     },
   };
 }
@@ -88,6 +94,19 @@ function primitiveOf(checker: ts.TypeChecker, type: ts.Type): ts.Type | undefine
   }
 }
 
+/**
+ * The type `Buffer`, for a `Buffer<ArrayBuffer>`: that is what `Buffer.from` gives, and another type
+ * for `summon`. Only for the global one, by its symbol.
+ */
+function bufferOf(checker: ts.TypeChecker, type: ts.Type): ts.Type | undefined {
+  const buffer = checker.resolveName("Buffer", undefined, ts.SymbolFlags.Type, false);
+  if (!buffer || type.symbol !== buffer) return undefined;
+  // The checker can't be asked for a type with its default arguments: `isBuffer(obj: any): obj is Buffer`.
+  const isBuffer = checker.getTypeOfSymbol(buffer).getProperty("isBuffer");
+  const [signature] = isBuffer ? checker.getTypeOfSymbol(isBuffer).getCallSignatures() : [];
+  return signature && checker.getTypePredicateOfSignature(signature)?.type;
+}
+
 interface Field {
   readonly name: string;
   readonly column: string;
@@ -95,7 +114,9 @@ interface Field {
 }
 
 function fieldsOf(ctx: MacroContext, meta: GenericMeta, { type }: TypeForCode): Field[] {
-  return (meta.fieldNames ?? []).map((name) => {
+  // One that holds a function needs an instance as any other does.
+  const functions = functionProperties(ctx, type).map((field) => field.name);
+  return [...(meta.fieldNames ?? []), ...functions].map((name) => {
     const symbol = type.getProperty(name)!;
     return { name, column: columnOf(ctx, symbol), type: ctx.typeChecker.getTypeOfSymbol(symbol) };
   });
@@ -131,7 +152,7 @@ function readOf(ctx: MacroContext, fields: readonly Field[], { typeNode }: TypeF
     return f.createObjectLiteralExpression([
       f.createPropertyAssignment("field", f.createStringLiteral(name)),
       f.createPropertyAssignment("column", f.createStringLiteral(column)),
-      f.createPropertyAssignment("get", instanceForField(ctx, get, name, type)),
+      f.createPropertyAssignment("get", writeFieldInstance(ctx, get, name, type)),
       f.createPropertyAssignment("nullable", isNullable ? f.createTrue() : f.createFalse()),
     ]);
   });
@@ -165,7 +186,7 @@ function writeOf(ctx: MacroContext, fields: readonly Field[], { typeNode }: Type
       undefined,
       undefined,
       f.createCallExpression(
-        f.createPropertyAccessExpression(instanceForField(ctx, put, name, type), "put"),
+        f.createPropertyAccessExpression(writeFieldInstance(ctx, put, name, type), "put"),
         undefined,
         [
           /^[\p{ID_Start}$_][\p{ID_Continue}$]*$/u.test(name)
@@ -196,7 +217,7 @@ function registerRowDerivation(
     { module: SQL, name },
     {
       typeclassName: name,
-      // `instanceForField` looks for each field's, and says which it lacks.
+      // `writeFieldInstance` looks for each field's, and says which it lacks.
       fieldTypeclass: null,
       hasFieldInstance: () => true,
       deriveProduct: (ctx, _typeName, meta, derived) =>

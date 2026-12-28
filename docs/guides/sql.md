@@ -609,7 +609,7 @@ Derive only what you use. `User.Codec` reads and writes, and can be passed where
 
 A field's column is its name in snake case, or what its `@column` tag says.
 
-**Each field needs a `Get` to be read and a `Put` to be written.** sql has them for `string`, `number`, `bigint`, `boolean`, `Date` and `Buffer`, which covers literals, enums and brands of these. `T | null`, `T | undefined` and `T[]` use the instance for `T`. For a type of your own, declare them with an `@impl` tag, above the type that is derived or in a file that it imports:
+**Each field needs a `Get` to be read and a `Put` to be written.** sql has them for `string`, `number`, `bigint` and `boolean`, which covers literals, enums and brands of these, and for `Date` and `Buffer`. `T | null`, `T | undefined` and `T[]` use the instance for `T`. For a type of your own, declare them with an `@impl` tag, above the type that is derived or in a file that it imports:
 
 ```typescript
 class Money {
@@ -636,7 +636,7 @@ A field without an instance is an error (TS9106) that names the type. A `Meta` i
 - **A `Date`, or another type that sql reads itself.** For your own format, declare a `Get<Date>` and a `Put<Date>` in the file with the `@derive`.
 - **An array.** `Get.array` is used for a `Tag[]`, and needs a `Get<Tag>` or a `Meta<Tag>`. To store the whole list as JSON, declare a `Get<Tag[]>` and a `Put<Tag[]>`.
 
-`@derive` is for a type with fields, and not for a generic one. For one use of a generic type, declare the instance: `/** @impl */ export const readPage: Read<Page<string>> = derived<Read<Page<string>>>();`.
+`@derive` is for a type with fields, and not for a generic one. For one use of a generic type, declare the instance, with [`derived`](/guides/derive#types-you-dont-own) from `typesugar`: `/** @impl */ export const readPage: Read<Page<string>> = derived<Read<Page<string>>>();`.
 
 ### Without the transformer
 
@@ -655,7 +655,7 @@ const userCodec = deriveCodec<User>({
 
 ### Meta for Column Types (newtypes)
 
-For newtype/branded column types, build a single-column `Meta` with `imap`:
+A `@derive` reads and writes a branded type as the primitive that it is made of. To check or convert the value, or to use the type without a `@derive`, build a `Meta` for it with `imap`:
 
 ```typescript
 type UserId = string & { readonly _brand: "UserId" };
@@ -738,20 +738,20 @@ const async = ConnectionIO.async(() => fetchFromExternalAPI());
 // one, the query's own decoder (from .to()/.map()) is used, or the raw rows are returned.
 const findOne = ConnectionIO.query(
   sql$<User>`SELECT * FROM users WHERE id = ${id}`.toQuery(),
-  UserRead
+  User.Read
 );
 // ConnectionIO<User | null>
 
 // Untyped fragments work too
 const findOne2 = ConnectionIO.query(
   sql`SELECT * FROM users WHERE id = ${id}`.toQuery<User>(),
-  UserRead
+  User.Read
 );
 
 // Query returning multiple results
 const findAll = ConnectionIO.queryMany(
   sql$<User>`SELECT * FROM users WHERE active = ${true}`.toQuery(),
-  UserRead
+  User.Read
 );
 // ConnectionIO<User[]>
 
@@ -777,17 +777,17 @@ const raw = ConnectionIO.raw("SELECT * FROM users WHERE id = $1", [userId]);
 
 ```typescript
 // map — Transform the result
-const program = ConnectionIO.query(findUserQuery, UserRead).map(
+const program = ConnectionIO.query(findUserQuery, User.Read).map(
   (user) => user?.name ?? "Anonymous"
 );
 // ConnectionIO<string>
 
 // flatMap — Chain operations
-const program = ConnectionIO.query(findUserQuery, UserRead).flatMap((user) =>
+const program = ConnectionIO.query(findUserQuery, User.Read).flatMap((user) =>
   user
     ? ConnectionIO.pure(user)
     : ConnectionIO.execute(createDefaultUser).flatMap(() =>
-        ConnectionIO.query(findUserQuery, UserRead)
+        ConnectionIO.query(findUserQuery, User.Read)
       )
 );
 // ConnectionIO<User | null>

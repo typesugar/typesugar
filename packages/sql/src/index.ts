@@ -101,7 +101,7 @@ export type {
 } from "./typeclasses.js";
 
 // Use @derive(Read), @derive(Write), @derive(Codec) to generate
-// instances. What derives them imports `typescript` and live in the
+// instances. What derives them imports `typescript` and lives in the
 // `./macros` entry (PEP-050), not in this runtime `.` entry.
 
 // ============================================================================
