@@ -1426,7 +1426,7 @@ export function tryRewriteTypeclassOperator(
   // Checked before printing the type, which only messages need.
   if (isPrimitiveByFlags(leftType)) {
     try {
-      const unknown = operandsToState(ctx, node, candidates, activatedForOps);
+      const unknown = operandsToState(ctx, node, leftType, candidates, activatedForOps);
       if (unknown.length > 0) reportUnknownOperands(ctx, node, opString, unknown);
     } catch (error) {
       return operandTypeFailed(error);
@@ -1453,7 +1453,7 @@ export function tryRewriteTypeclassOperator(
   let nullableRight: boolean;
   try {
     // One whose type isn't known can be nullish too.
-    nullableRight = admitsNullish(rightType) || isOperandUnknown(ctx, node.right);
+    nullableRight = admitsNullish(rightType) || isOperandUnknown(ctx, node.right, rightType);
     if (nullableRight) rightType = ctx.typeChecker.getNonNullableType(rightType);
   } catch (error) {
     return operandTypeFailed(error);
@@ -1644,10 +1644,11 @@ export function tryRewriteTypeclassOperator(
 function operandsToState(
   ctx: MacroContextImpl,
   node: ts.BinaryExpression,
+  leftType: ts.Type,
   candidates: ReadonlyArray<{ typeclass: TypeclassRef }>,
   activated: TypeclassRefSet
 ): ts.Expression[] {
-  if (candidates.length === 0 || !isOperandUnknown(ctx, node.left)) return [];
+  if (candidates.length === 0 || !isOperandUnknown(ctx, node.left, leftType)) return [];
   const right = ctx.typeChecker.getNonNullableType(
     rewrittenTypeOf(ctx, node.right, activated, chainHooks(ctx))
   );
@@ -2014,7 +2015,7 @@ export function tryRewriteTypeclassUnaryOperator(
   // primitive too, which the printed name of its base type only matched
   // for some primitives.
   if (isPrimitiveByFlags(operandType)) {
-    if (candidates.length > 0 && isOperandUnknown(ctx, node.operand)) {
+    if (candidates.length > 0 && isOperandUnknown(ctx, node.operand, operandType)) {
       reportUnknownOperands(ctx, node, opString, [node.operand]);
     }
     return undefined;

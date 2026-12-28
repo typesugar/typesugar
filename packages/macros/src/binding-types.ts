@@ -38,6 +38,8 @@ export class BindingTypes {
   private readonly checker: ts.TypeChecker;
   /** The types of names, by what they are declared or bound with. Undefined while one is read. */
   private readonly names = new Map<ts.Node, ts.Type | undefined>();
+  /** Which operators, and `const`s made with them, are rewritten. Not one that is still being read. */
+  private readonly rewritten = new Map<ts.Node, boolean>();
 
   /** Is it enough to know which type constructor a value has? `Box<any>` says, and `Box.of(x)`, whatever `x` is. */
   private readonly constructorOnly: boolean;
@@ -156,9 +158,9 @@ export class BindingTypes {
    */
   private boundNameIn(node: ts.Node, isHiding = false): ts.Identifier | undefined {
     return this.inTypeOf(node, (name) => {
-      const bound = ts.isIdentifier(name) && boundByComprehension(name, this.program);
-      if (!bound || !ts.isIdentifier(name)) return undefined;
-      if (!isHiding) return name;
+      if (!ts.isIdentifier(name)) return undefined;
+      const bound = boundByComprehension(name, this.program);
+      if (!bound || !isHiding) return bound && name;
       if (!bound.hides) return undefined;
       const [own, outer] = [this.typeOfName(name), this.declaredTypeOf(name)];
       return own && outer && isSameLiteral(own, outer) ? undefined : name;
@@ -166,9 +168,12 @@ export class BindingTypes {
   }
 
   /** The first answer of `find` for a part of `node`, or itself, that the checker's type of `node` rests on. */
-  private inTypeOf<T>(node: ts.Node, find: (part: ts.Node) => T | undefined): T | undefined {
+  private inTypeOf<T extends ts.Node | true>(
+    node: ts.Node,
+    find: (part: ts.Node) => T | false | undefined
+  ): T | undefined {
     const found = find(node);
-    if (found !== undefined) return found;
+    if (found) return found;
     const search = (n: ts.Node) => this.inTypeOf(n, find);
     if (ts.isTypeNode(node)) return undefined;
     if (ts.isAssertionExpression(node) && !ts.isConstTypeReference(node.type)) return undefined;
@@ -193,29 +198,41 @@ export class BindingTypes {
    * that is rewritten to a typeclass's method? To the checker, `v * w` of two vectors is a number.
    * That `v === w` is a boolean is right.
    */
-  private usesRewrittenOperator(node: ts.Node, seen = new Set<ts.Node>()): boolean {
+  private usesRewrittenOperator(node: ts.Node): boolean {
     const isRewritten = this.inTypeOf(node, (part) => {
-      if (seen.has(part)) return undefined;
-      seen.add(part);
       if (ts.isBinaryExpression(part) || ts.isPrefixUnaryExpression(part)) {
-        const isBoolean = this.checker.getTypeAtLocation(part).flags & ts.TypeFlags.BooleanLike;
-        try {
-          return (!isBoolean && operatorInstance(this.program, part) !== undefined) || undefined;
-        } catch {
-          return true; // It may be: the rewrite of the operator itself says what failed.
-        }
+        return this.isRewritten(part, () => this.givesInstanceType(part));
       }
       const from =
         ts.isIdentifier(part) && this.checker.getSymbolAtLocation(part)?.valueDeclaration;
-      return from &&
-        ts.isVariableDeclaration(from) &&
-        !from.type &&
-        from.initializer &&
-        isConst(from)
-        ? this.usesRewrittenOperator(from.initializer, seen) || undefined
-        : undefined;
+      if (!from || !ts.isVariableDeclaration(from) || from.type || !isConst(from)) return false;
+      const { initializer } = from;
+      return (
+        initializer !== undefined &&
+        this.isRewritten(from, () => this.usesRewrittenOperator(initializer))
+      );
     });
     return isRewritten === true;
+  }
+
+  /** What `find` says of `node`, asked once: its answer may rest on `node`, as in `const s = create(() => s.port + 1)`. */
+  private isRewritten(node: ts.Node, find: () => boolean): boolean {
+    let found = this.rewritten.get(node);
+    if (found === undefined) {
+      this.rewritten.set(node, false);
+      found = find();
+      this.rewritten.set(node, found);
+    }
+    return found;
+  }
+
+  private givesInstanceType(operator: ts.BinaryExpression | ts.PrefixUnaryExpression): boolean {
+    if (this.checker.getTypeAtLocation(operator).flags & ts.TypeFlags.BooleanLike) return false;
+    try {
+      return operatorInstance(this.program, operator) !== undefined;
+    } catch {
+      return true; // It may be: the rewrite of the operator itself says what failed.
+    }
   }
 
   /** The type of `e`, or undefined when it isn't {@link isKnown}. */
@@ -228,11 +245,11 @@ export class BindingTypes {
       return type && checker.getNonNullableType(type);
     }
     const type = checker.getTypeAtLocation(e);
-    const isWrong =
-      this.boundNameIn(e, true) !== undefined ||
-      (this.withoutGuesses && this.guessesOverload(e)) ||
-      this.usesRewrittenOperator(e);
-    if (this.isKnown(type) && !isWrong) return type;
+    const isRight = () =>
+      !this.boundNameIn(e, true) &&
+      !(this.withoutGuesses && this.guessesOverload(e)) &&
+      !this.usesRewrittenOperator(e);
+    if (this.isKnown(type) && isRight()) return type;
     const followed = this.followed(e);
     return followed && this.isKnown(followed) ? followed : undefined;
   }
@@ -241,7 +258,7 @@ export class BindingTypes {
    * Has the checker chosen between overloads in `node` by a bound name, whose type it doesn't
    * know? It takes the first: `Failed` for `load(t)`, with `load(x: string): Failed` and then
    * `load(x: number): Task<User>`. Not when all of them return one type, or one type constructor
-   where that is enough.
+   * where that is enough.
    */
   private guessesOverload(node: ts.Node): boolean {
     if (ts.isTypeNode(node)) return false;

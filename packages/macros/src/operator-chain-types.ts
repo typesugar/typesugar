@@ -46,6 +46,16 @@ export function chainBinary(e: ts.Expression): ts.BinaryExpression | undefined {
     : undefined;
 }
 
+/** One for a program: what it has found out about a name is used for each operand made from that name. */
+const operandTypes = new WeakMap<ts.Program, BindingTypes>();
+
+function operandTypesIn(program: ts.Program): BindingTypes {
+  let types = operandTypes.get(program);
+  if (!types)
+    operandTypes.set(program, (types = new BindingTypes(program, { withoutGuesses: true })));
+  return types;
+}
+
 /**
  * The type of `operand`, as it is written: what a comprehension binds, for a name that one around it
  * binds (`a` in `seq: { a << f(); } yield: a === b`). The checker says `any` there, or the type of an
@@ -56,7 +66,7 @@ export function operandTypeOf(
   { typeChecker, program }: Pick<AskingContext, "typeChecker" | "program">,
   operand: ts.Expression
 ): ts.Type {
-  const types = new BindingTypes(program, { withoutGuesses: true });
+  const types = operandTypesIn(program);
   const type = types.typeHere(operand);
   const isAny = !type || (type.flags & ts.TypeFlags.Any) !== 0;
   return (isAny ? types.typeOf(operand) : type) ?? typeChecker.getAnyType();
@@ -74,17 +84,18 @@ export function rewrittenTypeOf(
 
 /**
  * Does `operand` come from a macro, with a type that isn't known: what a comprehension gives, or a
- * name that one binds? One that is just declared `any` doesn't count.
+ * name that one binds? One that is just declared `any` doesn't count. `type` is what {@link operandTypeOf} says.
  */
 export function isOperandUnknown(
   ctx: Pick<AskingContext, "typeChecker" | "program">,
-  operand: ts.Expression
+  operand: ts.Expression,
+  type: ts.Type
 ): boolean {
-  if (isSyntheticNode(operand) || isPrimitiveTypedBinary(operand)) return false;
-  const isAny = (operandTypeOf(ctx, operand).flags & ts.TypeFlags.Any) !== 0;
+  if (!(type.flags & ts.TypeFlags.Any)) return false;
   return (
-    isAny &&
-    (isUntypedUntilExpanded(operand, ctx.program) || new BindingTypes(ctx.program).isBound(operand))
+    !isSyntheticNode(operand) &&
+    !isPrimitiveTypedBinary(operand) &&
+    (isUntypedUntilExpanded(operand, ctx.program) || operandTypesIn(ctx.program).isBound(operand))
   );
 }
 
@@ -94,7 +105,8 @@ function mayBeNullish(
   operand: ts.Expression
 ): boolean {
   if (isPrimitiveTypedBinary(operand)) return false;
-  return admitsNullish(operandTypeOf(ctx, operand)) || isOperandUnknown(ctx, operand);
+  const type = operandTypeOf(ctx, operand);
+  return admitsNullish(type) || isOperandUnknown(ctx, operand, type);
 }
 
 /** `e` (parentheses aside) is a binary expression whose TypeScript type is primitive or any. */
@@ -236,7 +248,7 @@ function rewrittenConstInitializer(
     while (ts.isParenthesizedExpression(e)) e = e.expression;
     if (chainBinary(e)) return e;
     if (!ts.isIdentifier(e) || isSyntheticNode(e)) return undefined;
-    if (new BindingTypes(ctx.program).isBound(e)) return undefined; // Not the outer `const` of that name.
+    if (operandTypesIn(ctx.program).isBound(e)) return undefined; // Not the outer `const` of that name.
     // `{ total }` reads the variable: the name's own symbol is the property's.
     const sym = ts.isShorthandPropertyAssignment(e.parent)
       ? ctx.typeChecker.getShorthandAssignmentValueSymbol(e.parent)
@@ -352,8 +364,7 @@ function declaredTypeOf(
   let e = operand;
   while (ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e)) e = e.expression;
   const named = ts.isIdentifier(e) ? e : ts.isPropertyAccessExpression(e) ? e.name : undefined;
-  if (!named || isSyntheticNode(named) || new BindingTypes(ctx.program).isBound(e))
-    return undefined;
+  if (!named || isSyntheticNode(named) || operandTypesIn(ctx.program).isBound(e)) return undefined;
   const checker = ctx.typeChecker;
   try {
     let sym = checker.getSymbolAtLocation(named);

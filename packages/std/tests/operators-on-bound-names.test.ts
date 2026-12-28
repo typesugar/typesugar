@@ -1,7 +1,8 @@
 /**
  * An operator uses the instance for a value whose type a macro decides, although the checker says
  * `any` for it: a name that a comprehension or a `match` arm binds, what a comprehension gives, or
- * what a derived constructor makes. Where no operand's type is known, it is a warning.
+ * what a derived constructor makes. Where the left operand's type isn't known and an instance may be
+ * meant, it is a warning.
  */
 import { describe, it, expect } from "vitest";
 import type * as ts from "typescript";
@@ -97,6 +98,25 @@ describe("an operator on a name that a comprehension binds", () => {
     });
     expect(errors).toEqual([]);
     expect(code).toMatch(/l === r \|\| \(?l != null && eqPt\.equals\(l, r\)/);
+  });
+
+  it("follows a long row of steps, each made from the one before", () => {
+    const steps = Array.from({ length: 14 }, (_, i) => `d${i + 1} = d${i} * d${i};`).join(" ");
+    const { code, errors } = inYield(`d0 << vs; ${steps}`, "d14 + d0");
+    expect(errors).toEqual([]);
+    expect(code).toContain("numV.add(d14, d0)");
+  });
+
+  it("stops at a value whose own type rests on it", () => {
+    const { code, errors } = expand(`
+interface Server { port: number }
+declare function create(handler: () => unknown): Server;
+declare const lib: any;
+export const known: Server = create(() => known.port + 1);
+export const server = create(() => server.port + 1);
+export const untyped = lib.create(() => untyped.port + 1);`);
+    expect(errors).toEqual([]);
+    expect(code).toContain("server.port + 1");
   });
 
   it("leaves primitives alone", () => {
