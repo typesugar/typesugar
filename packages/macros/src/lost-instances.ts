@@ -251,7 +251,7 @@ function record(
 }
 
 /** A string or an `unknown` has none, and what a type parameter stands for isn't known. */
-function canHoldFunctions({ flags }: ts.Type): boolean {
+export function canHoldFunctions({ flags }: ts.Type): boolean {
   const { Object: Obj, Union, Intersection } = ts.TypeFlags;
   return !!(flags & (Obj | Union | Intersection));
 }

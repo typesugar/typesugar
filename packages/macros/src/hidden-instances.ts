@@ -21,7 +21,12 @@ import { programHasImplicits } from "./implicit-files.js";
 import { isFillableCall, valueParameters } from "./implicit-params.js";
 import { writtenType } from "./instance-emission.js";
 import { lineOf } from "./instance-messages.js";
-import { findLostInstance, type LostInstance, type Step } from "./lost-instances.js";
+import {
+  canHoldFunctions,
+  findLostInstance,
+  type LostInstance,
+  type Step,
+} from "./lost-instances.js";
 
 type Asking = Pick<MacroContext, "program" | "typeChecker">;
 
@@ -30,9 +35,10 @@ export function hiddenInstance(ctx: Asking, value: ts.Node): LostInstance | unde
   if (!canHoldInstance(value) || isSyntheticNode(value) || !isPassedOn(value)) return undefined;
   if (!programHasImplicits(ctx)) return undefined;
   const { typeChecker: checker } = ctx;
-  const place = placeTypeOf(checker, value);
-  if (!place) return undefined;
+  // Its place is one more question, which most values don't need: they are no functions.
   const own = checker.getTypeAtLocation(value);
+  const place = canHoldFunctions(own) ? placeTypeOf(checker, value) : undefined;
+  if (!place) return undefined;
   const wanted = checker.getNonNullableType(place);
   const lost = findLostInstance(ctx, value, own, wanted, membersAfter(checker, value));
   // Else the two don't fit for another reason, which TypeScript reports.

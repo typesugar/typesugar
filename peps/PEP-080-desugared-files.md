@@ -3,7 +3,7 @@
 **Status:** Accepted (D1 and D2 decided by Dean, 28 December 2026); Wave 1 is built
 **Date:** 2026-12-27
 **Author:** Claude (with Dean Povey)
-**Related:** [PEP-050](PEP-050-shipping-typesugar-libraries.md) (shipping a library), [PEP-076](https://github.com/typesugar/typesugar/pull/348) (finds instances, and reports lost ones), [PEP-079](PEP-079-graph-and-collections.md) (the first user)
+**Related:** [PEP-050](PEP-050-shipping-typesugar-libraries.md) (shipping a library), [PEP-076](PEP-076-finding-instances.md) (finds instances, and reports lost ones), [PEP-079](PEP-079-graph-and-collections.md) (the first user)
 **Diagram:** [flow](PEP-080-desugared-files-flow.html) (open in a browser; click a step)
 **Evidence:** [what was tried](reviews/2026-12-desugared-files/README.md)
 
