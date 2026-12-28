@@ -72,7 +72,6 @@ import {
   doInstanceWithoutTags,
   findNearInstances,
   nearInstanceAdvice,
-  resolveOperatorInstance,
   type ResolvedInstance,
 } from "./instance-resolver.js";
 import type { ScannedInstance } from "./instance-scanner.js";
@@ -639,13 +638,13 @@ export function oldPackageOf(
 export function extendingHelp(
   ctx: MacroContext,
   sought: InstanceType,
-  at: ts.Node,
-  gets: Use["gets"] = (target) => {
-    const found = findInstance(ctx, sought, { at });
-    return !!target && isFound(found) && isSameTarget(found, target);
-  }
+  at: ts.Node
 ): readonly string[] {
   const { typeclass, type } = sought;
+  const gets: Use["gets"] = (target) => {
+    const found = findInstance(ctx, sought, { at });
+    return !!target && isFound(found) && isSameTarget(found, target);
+  };
   return extendingInstances(ctx, sought, at).map((found) => {
     const what = soughtText(ctx, found.sought);
     const fact =
@@ -690,11 +689,6 @@ export function reportOnlyExtending(
       if (fits && !passedOver.some((one) => fits(i, one.instance.resolved))) continue;
       // One that an operator doesn't look for: std's `Eq<string>`, for a branded string.
       if (fittingInstances(ctx, typeclass, goalOf(type), { at: node }).length > 0) continue;
-      const gets: Use["gets"] = (target) => {
-        const answer = resolveOperatorInstance(ctx, typeclass, type, node);
-        const used = answer?.kind === "resolved" && placedAs(ctx, typeclass, answer);
-        return !!used && used.identity === target?.instance.identity;
-      };
       ctx
         .diagnostic(TS9805)
         .at(at)
@@ -704,7 +698,7 @@ export function reportOnlyExtending(
           typeclass: typeclass.name,
           type: typesText(ctx, sought),
         })
-        .help(...extendingHelp(ctx, sought, node, gets), ...(keep ? [keep] : []))
+        .help(...extendingHelp(ctx, sought, node), ...(keep ? [keep] : []))
         .emit();
       return;
     }

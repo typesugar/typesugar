@@ -78,6 +78,25 @@ ${ord("ordVersion")}/** @derive(Eq) */ export interface App { version: Version }
     expect(text).toContain("/** @impl */ const eqVersion: Eq<Version> = ordVersion;");
   });
 
+  const UNTAGGED = `const eqVersion: Eq<Version> = { equals: () => true, notEquals: () => false };
+`;
+  it.each([
+    ["summon", "export const s = summon<Eq<Version>>();"],
+    [
+      "implicit()",
+      `const same = (x: Version, E: Eq<Version> = implicit()): boolean => E.equals(x, x);
+export const s = same(new Version(1));`,
+    ],
+    ["a derive", "/** @derive(Eq) */ export interface App { version: Version }"],
+  ])("one of the typeclass itself that only lacks a tag comes first, %s", (_name, use) => {
+    const text = said(`import { implicit, summon, type Eq, type Ord } from "typesugar";
+void [implicit, summon];
+class Version { #build = 0; constructor(public major: number) {} }
+${UNTAGGED}${ord("ordVersion")}${use}`);
+    expect(text).toContain("eqVersion");
+    expect(text).not.toContain("which extends");
+  });
+
   it("nothing where the typeclass has an instance of its own", () => {
     const text = said(`${HEAD}${MAX_P}
 /** @impl */ const own: Semigroup<P> = { combine: (x) => x };
@@ -136,6 +155,17 @@ interface F { run: () => void }
 export const s = summon<Eq<F>>();`);
     expect(text).toContain("TS9001");
     expect(text).not.toContain("convF");
+  });
+
+  it("nor one for one of the two types that are asked for", () => {
+    const text = said(`import { summon } from "typesugar";
+/** @typeclass */ interface Conv<A, B> { conv(a: A): B }
+/** @typeclass */ interface Text<A> extends Conv<A, string> { text(a: A): string }
+interface F { run: () => void }
+/** @impl */ const textF: Text<F> = { conv: () => "", text: () => "" };
+export const s = summon<Conv<F, number>>();`);
+    expect(text).toContain("TS9001");
+    expect(text).not.toContain("textF");
   });
 
   it("nor an instance that the file imports in no way", () => {
@@ -202,15 +232,45 @@ describe("TS9805: an operator that stays JavaScript's", () => {
     expect(text).toContain(`${op.startsWith("!") ? "!" : ""}Object.is(v, w)`);
   });
 
-  it("only the import that is missing, where another typeclass has an instance", () => {
+  it("once, where two typeclasses have the operator", () => {
     const text = said(`import "@typesugar/std/syntax/eq/ops";
 import type { Ord } from "typesugar";
 /** @typeclass */ interface Same<A> {
   /** @op === */
   same(a: A, b: A): boolean;
 }
+/** @typeclass */ interface Twin<A> extends Same<A> { twin(a: A): A }
+/** @impl */ const twinVersion: Twin<Version> = { same: () => true, twin: (a) => a };
 ${VERSION}${ord("ordVersion")}export const is = v === w;`);
     expect(text.match(/TS9805/g)).toHaveLength(1);
+  });
+
+  it.each(["v === w", "~v"])("not where an import would do (TS9804): %s", (use) => {
+    const eqs = `import type { Eq } from "typesugar";
+/** @typeclass */ export interface Size<A> {
+  /** @op ~ */
+  size(a: A): number;
+}
+export interface Version { major: number; build: number }
+/** @impl */ export const eqVersion: Eq<Version> = ${EQ_BODY};
+/** @impl */ export const sizeVersion: Size<Version> = { size: () => 1 };`;
+    const text = said(
+      `import { eqVersion, sizeVersion, type Version } from "./eqs.js";
+/** @typeclass */ interface Same<A> {
+  /** @op === */
+  same(a: A, b: A): boolean;
+  /** @op ~ */
+  turn(a: A): A;
+}
+/** @typeclass */ interface Twin<A> extends Same<A> { twin(a: A): A }
+/** @impl */ const twinVersion: Twin<Version> = { same: () => true, turn: (a) => a, twin: (a) => a };
+void [eqVersion, sizeVersion];
+declare const v: Version, w: Version;
+export const is = ${use};`,
+      { "eqs.ts": eqs }
+    );
+    expect(text).toContain("TS9804");
+    expect(text).not.toContain("TS9805");
   });
 
   it("not another operator of the typeclass that has the instance", () => {
@@ -301,6 +361,41 @@ console.log(JSON.stringify([s[0].combine({ a: 1 }, { a: 2 }), is]));
       expect(output).not.toContain("TS9706");
       expect(output).toContain(IS_MAX_P + SEMIGROUP_P);
       expect(output).toContain("This === compares references: no instance for `Eq<Version>`");
+    },
+    CLI_TIMEOUT
+  );
+
+  it(
+    "not one that only the package of its typeclass has, which another file brings in",
+    async () => {
+      const near = `import type { Eq } from "typesugar";
+/** @typeclass */ export interface Near<A> extends Eq<A> { near(a: A, b: A): boolean }
+/** @impl */ export declare const nearRegExp: Near<RegExp>;
+`;
+      const main = (imports: string): string => `import "typesugar/required";
+import { summon, type Eq } from "typesugar";
+${imports}export const s = summon<Eq<RegExp>>();
+`;
+      const dir = project(
+        "package",
+        {
+          "main.ts": main(""),
+          "beside.ts": main('import "near";\n'),
+          "node_modules/near/package.json": JSON.stringify({ name: "near", types: "index.d.ts" }),
+          "node_modules/near/index.d.ts": near,
+        },
+        { files: ["main.ts", "beside.ts"] }
+      );
+      const { output } = await dir.cli("check");
+      const [beside, own] = ["beside", "main"].map((file) =>
+        output
+          .split(/^(?=\S*\.ts\()/m)
+          .filter((said) => said.includes(`${file}.ts(`))
+          .join("")
+      );
+      expect(beside).toContain("`nearRegExp` is a `Near<RegExp>`");
+      expect(own).toContain("TS9001");
+      expect(own).not.toContain("nearRegExp");
     },
     CLI_TIMEOUT
   );
