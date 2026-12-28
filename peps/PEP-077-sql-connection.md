@@ -1,6 +1,6 @@
 # PEP-077: sql Runs on the Driver's Own Client
 
-**Status:** Accepted. Waves 1 to 5 are built
+**Status:** Implemented (Waves 1–5)
 **Date:** 2026-12-27
 **Author:** Claude (with Dean Povey)
 **Related:** [PEP-073](PEP-073-generic-instances.md) (generic instances), PEP-076 (finding instances), PEP-078 and PEP-079 (the same question for `validate`, `graph` and `collections`)
@@ -256,6 +256,8 @@ Before Wave 4, `summon<Get<string>>()` was TS9001. The documented instances (`Ge
 - A field of a type like `Money` was an error, "unsupported type", whatever instances were in scope.
 
 **A field takes the instance that `summon` would find for its type**: a `Get` for a `Read`, a `Put` for a `Write`. A `Meta` is used where there is none. That second question goes when PEP-073's Wave 5 lets an instance count for each typeclass that its own extends, and a `Meta<Date>` then competes with sql's `Get<Date>`. Until then `summon<Read<User>>()` doesn't take a `User.Codec`, and the guide says to derive `Read` too.
+
+**A literal, an enum or a brand uses the `Get` of its primitive**, as before. `summon<Get<"on" | "off">>()` finds none, and rightly: `Get.string` can give any string. A row is trusted to hold what its type says, so the derive makes that step itself, and writes it down: `Get.string as Get<"on" | "off">`.
 
 **`@derive(Meta)` goes, without a deprecation.** It wrote what `@derive(Codec)` writes, under the name `UserMeta`, and a `Meta` is for one column, not for a row. `@derive(Meta)` is now the error for a typeclass that can't be derived.
 
