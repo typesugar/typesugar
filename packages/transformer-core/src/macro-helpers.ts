@@ -95,7 +95,7 @@ interface TagUse {
   readonly declares?: (text: string) => boolean;
   /**
    * Its package is optional, and the tag is an ordinary word of documentation too
-   * (`@schema https://...`): someone else's while no macro of that name is registered.
+   * (`@contract see docs/contracts.md`): someone else's while no macro of that name is registered.
    */
   readonly isOptional?: true;
 }
@@ -128,7 +128,6 @@ export const TYPESUGAR_TAGS: ReadonlyMap<string, TagUse> = new Map<string, TagUs
   ["reflect", { runs: true }],
   ["hkt", { runs: true }],
   ["tailrec", { runs: true }],
-  ["schema", { runs: true, isOptional: true }],
   ["contract", { runs: true, isOptional: true }],
 
   ["opaque", { declares: always }],

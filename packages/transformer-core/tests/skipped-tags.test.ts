@@ -41,7 +41,7 @@ describe("skippedTags", () => {
     ["another tool's tag", "/** @remarks x\n * @internal */\nexport const a = 1;"],
     ["a tag in prose", "/** Like @derive(Eq). */\ninterface P {}"],
     ["a string", 'export const a = "/** @derive(Eq) */";'],
-    ["a tag of a package that isn't loaded", '/** @schema("x") */\ninterface P {}'],
+    ["a tag of a package that isn't loaded", "/** @contract */\nfunction f() {}"],
     ["a comment that isn't the last one", "/** @derive(Eq) */\n/** P */\ninterface P {}"],
     ["a file that opts out", `"use no typesugar";\n${DERIVE}`],
     ["a file that opts out of macros", `"use no typesugar macros";\n${DERIVE}`],
