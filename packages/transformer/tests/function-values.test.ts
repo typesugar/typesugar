@@ -83,6 +83,11 @@ describe("a function used as a value", () => {
       "(arg2, arg2_) => pat(arg2, arg2_)",
     ],
     [
+      "a place with overloads, one of which passes more",
+      'declare const two: (a: number, b?: number, L?: Implicit<Label<number>>) => string; import type { Implicit } from "typesugar"; import type { Label } from "./lib.js"; const f: { (a: number): string; (a: number, b: number): string } = two; void f;',
+      "(a, b) => two(a, b)",
+    ],
+    [
       "a place that passes less than the function takes",
       'declare function two(a: number, b?: number, L?: Implicit<Label<number>>): string; import type { Implicit } from "typesugar"; import type { Label } from "./lib.js"; const f: F = two; void f;',
       "(a) => two(a)",
@@ -187,6 +192,29 @@ describe("a function in a value", () => {
   ])("%s", (_, use, help) => {
     expect(helpOf(use)).toBe(help);
   });
+});
+
+it("names what a file exports by default as code gets at it", () => {
+  const files = {
+    "lib.ts": `${LIB}export default fmtNum;`,
+    "main.ts": `import * as lib from "./lib.js"; export const api: { default: lib.F } = lib;`,
+  };
+  const [error] = transformAll(files, ["main.ts"]).located["main.ts"];
+  expect(error.message).toContain("`lib.default` loses its instance");
+  expect(error.message).toContain("(a) => lib.default(a)");
+});
+
+it("finds a loss after a use of the same types where nothing is lost", () => {
+  const either = `${IMPORTS}import type { Label } from "./lib.js";
+declare function set(f: string | F | ((a: number, L: Label<number>) => string)): void; set(fmtNum);
+`;
+  const { located } = transformAll(
+    { "lib.ts": LIB, "main.ts": `${either}export const f: F = fmtNum;` },
+    ["main.ts"]
+  );
+  expect(located["main.ts"].map(({ message }) => message.split("\n")[0])).toEqual([
+    expect.stringContaining("[TS9018] `fmtNum`"),
+  ]);
 });
 
 describe("a function that is used in", () => {

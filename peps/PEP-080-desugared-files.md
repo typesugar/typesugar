@@ -127,7 +127,7 @@ error TS9018: `table.label` loses its instance `L` here. A call of it would thro
   = help: Write a function where it is put in (main.ts:3): label: (a: number) => labelOf(a)
 ```
 
-**What it can't see:** a value that goes to `any`, `unknown`, `object` or `Function`, or to a type parameter. Its type says nothing any more. Nor does it report an overloaded function of which only some overloads have an instance, as the place may call one of the others, or what `yield*` gives on. In a file or function with `"use no typesugar"` it reports nothing, and TypeScript's own errors stay.
+**What it can't see:** a value that goes to `any`, `unknown`, `object` or `Function`, or to a type parameter. Its type says nothing any more. Nor does it report an overloaded function of which only some overloads have an instance, as the place may call one of the others. The guide on typeclasses lists the rarer cases, such as what `yield*` gives on. In a file or function with `"use no typesugar"` it reports nothing, and TypeScript's own errors stay.
 
 **Which function you have.** It isn't `labelOf` itself: `Set<unknown>.has(labelOf)` is false for one that was added as an `F`. Two uses in one file share a function if they call the same function, with as many arguments, and pass the same constants, also constants that are made from others (`labelArray(labelNumber)`). Another name for it (`import { labelOf as show }`) or another type of the place (a `MouseEvent` in one, an `Event` in the other) makes no difference. They don't share one:
 

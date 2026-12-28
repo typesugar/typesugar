@@ -9,6 +9,7 @@
 
 import * as ts from "typescript";
 import {
+  argumentType,
   declaringFiles,
   getOrCreateWeak,
   hasRestParameter,
@@ -76,7 +77,11 @@ export function findLostInstance(
   if (replaced.size === 0 && asked.get(source)?.has(target)) return asked.get(source)!.get(target);
   const found: Results = new Map();
   /** The two types that are being compared, and those around them. */
-  const around: { readonly from: ts.Type; readonly to: ts.Type; readonly isNew: boolean }[] = [];
+  const around: {
+    readonly from: ts.Type;
+    readonly to: ts.Type;
+    readonly isThroughMember: boolean;
+  }[] = [];
   let pairs = 0;
   let isCutShort = false;
 
@@ -128,17 +133,18 @@ export function findLostInstance(
 
   const inStructure = (from: ts.Type, to: ts.Type, without?: ReadonlySet<string>) => {
     const outer = around.at(-1);
-    const isNew =
+    // What a type is made with, or what a list holds, isn't inside it for {@link MAX_NESTED}.
+    const isThroughMember =
       !checker.isArrayType(from) &&
       !checker.isTupleType(from) &&
       !(outer && argumentsOf(checker, outer.from).includes(from));
     const isLike = (one: (typeof around)[number]): boolean =>
-      one.isNew && one.from.symbol === from.symbol && one.to.symbol === to.symbol;
-    if ((isNew && around.filter(isLike).length === MAX_NESTED) || ++pairs > MAX_PAIRS) {
+      one.isThroughMember && one.from.symbol === from.symbol && one.to.symbol === to.symbol;
+    if ((isThroughMember && around.filter(isLike).length === MAX_NESTED) || ++pairs > MAX_PAIRS) {
       isCutShort = true;
       return undefined;
     }
-    around.push({ from, to, isNew });
+    around.push({ from, to, isThroughMember });
     const lost = isMadeAlike(from, to)
       ? undefined
       : (inSignatures(from, to, false) ??
@@ -216,7 +222,7 @@ export function findLostInstance(
         if (member.flags & ts.SymbolFlags.Prototype || without?.has(member.name)) return undefined;
         const symbol = memberLike(checker, from, member);
         const other = symbol && memberLike(checker, to, member);
-        const wanted = other ? typeOf(other) : indexedType(checker, to, member.name);
+        const wanted = other ? typeOf(other) : indexedType(checker, to, member);
         return symbol && wanted && behind({ to: "member", symbol }, inType(typeOf(symbol), wanted));
       })
     );
@@ -246,7 +252,7 @@ export function findLostInstance(
       const optional = decl && ts.isParameter(decl) && (decl.questionToken || decl.initializer);
       const given = optional ? undefined : passedAt(checker, place, index);
       const isKept = given
-        ? given === "anything" || hasMembersOf(given, typeOf(own.parameters[index]))
+        ? hasMembersOf(given, typeOf(own.parameters[index]))
         : // One that a call in the place gets an instance for.
           !!optional && isImplicitParameter(decl, checker);
       if (!isKept) return { signature: own, index, param, passesOther: !!given };
@@ -267,42 +273,46 @@ export function findLostInstance(
   const lost = inType(source, target, replaced.size > 0 ? replaced : undefined);
   if (replaced.size > 0) return lost;
   if (found.size > 0) record(asked, source, target, lost);
-  // Where something is lost, what was compared on the way can rest on that.
-  if (!lost && !isCutShort)
-    for (const [from, all] of found)
-      for (const to of all.keys()) record(whole, from, to, undefined);
+  // Where two types lose something, others that lose nothing can rest on that. So can all of it: a
+  // union can have another type that fits.
+  const pairsFound = [...found].flatMap(([from, all]) =>
+    [...all].map(([to, l]) => ({ from, to, l }))
+  );
+  if (!isCutShort && pairsFound.every(({ l }) => !l)) {
+    for (const { from, to } of pairsFound) record(whole, from, to, undefined);
+  }
   return lost;
 }
 
 /**
- * What a call of `place` passes at `i`, if anything. It is "anything" where that isn't known:
- * `...args: any[]`, or a type parameter. What a tuple or an array may leave out counts as passed.
+ * What a call of `place` passes at `i`, if anything: `any` where that isn't known, for `...args: any[]`
+ * or a type parameter. What a tuple or an array may leave out counts as passed.
  */
 export function passedAt(
   checker: ts.TypeChecker,
   place: ts.Signature,
   i: number
-): ts.Type | "anything" | undefined {
-  const { parameters } = place;
-  if (!isRest(place, i)) return parameters[i] && checker.getTypeOfSymbol(parameters[i]);
-  const last = parameters.length - 1;
-  const rest = checker.getTypeOfSymbol(parameters[last]);
-  if (!(rest.flags & ts.TypeFlags.Object)) return "anything";
-  const member = checker.getPropertyOfType(rest, String(i - last));
-  if (member) return checker.getTypeOfSymbol(member);
-  // The length of a tuple is a number that is known, unless it ends in `...F[]`.
-  const length = checker.getPropertyOfType(rest, "length");
-  const hasEnd = length && !(checker.getTypeOfSymbol(length).flags & ts.TypeFlags.Number);
-  return hasEnd ? undefined : checker.getIndexTypeOfType(rest, ts.IndexKind.Number);
+): ts.Type | undefined {
+  if (isRest(place, i)) {
+    const last = place.parameters.length - 1;
+    const rest = checker.getTypeOfSymbol(place.parameters[last]);
+    if (!(rest.flags & ts.TypeFlags.Object)) return checker.getAnyType();
+    // The length of a tuple is a number that is known, unless it ends in `...F[]`.
+    const length = checker.getPropertyOfType(rest, "length");
+    const hasEnd = length && !(checker.getTypeOfSymbol(length).flags & ts.TypeFlags.Number);
+    if (hasEnd && !checker.getPropertyOfType(rest, String(i - last))) return undefined;
+  }
+  return argumentType(checker, place, i);
 }
 
 /** What `type` says of a member that it only has by an index: `{ [key: string]: F }`, `` Record<`on${string}`, F> ``. */
 export function indexedType(
   checker: ts.TypeChecker,
   type: ts.Type,
-  name: string
+  member: ts.Symbol
 ): ts.Type | undefined {
-  if (isSymbolKey(name)) return undefined;
+  if (isSymbolKey(member)) return undefined;
+  const { name } = member;
   const { String: Text, Number: Numeric } = ts.TypeFlags;
   const isFor = ({ keyType }: ts.IndexInfo): boolean => {
     if (keyType.flags & Text) return true;
@@ -316,14 +326,18 @@ export function indexedType(
 const memberLike = (
   checker: ts.TypeChecker,
   type: ts.Type,
-  { name, escapedName }: ts.Symbol
+  member: ts.Symbol
 ): ts.Symbol | undefined =>
-  isSymbolKey(name)
-    ? checker.getPropertiesOfType(type).find((p) => p.escapedName === escapedName)
-    : checker.getPropertyOfType(type, name);
+  isSymbolKey(member)
+    ? checker.getPropertiesOfType(type).find((p) => p.escapedName === member.escapedName)
+    : checker.getPropertyOfType(type, member.name);
 
-/** The checker's name for a member with the key `[Symbol.iterator]`, which can't be asked for by that. */
-const isSymbolKey = (name: string): boolean => /^(__|\xfe)@/.test(name);
+/**
+ * Is it a member with the key `[Symbol.iterator]`? It can't be asked for by the name that the checker
+ * has for it: `__@iterator@12`, and `\xfe@iterator@12` in TypeScript 7.
+ */
+const isSymbolKey = ({ escapedName }: ts.Symbol): boolean =>
+  /^(__|\xfe)@/.test(String(escapedName));
 
 function record(
   results: Results,
