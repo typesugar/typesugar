@@ -243,7 +243,7 @@ console.log(summon<Eq<Box<number>>>().equals(new Box(1), new Box(1)));
   );
 
   it(
-    "in watch, one that stops being used is",
+    "in watch, one that stops being used by an edit of another file is",
     async () => {
       const files = { "main.ts": USES, "point.ts": POINT };
       const settings = { options: { noUnusedLocals: true }, pkg: UNGUARDED };
@@ -251,7 +251,9 @@ console.log(summon<Eq<Box<number>>>().equals(new Box(1), new Box(1)));
       const watch = dir.watch();
       try {
         await watch.finds(["main.ts(4,1) TS6133"]);
-        dir.write("main.ts", USES.replace("p === q", "p.x === q.x"));
+        // `main.ts` stays as it is, and is expanded again.
+        const other = "export class Other { readonly x = 1 }\n";
+        dir.write("point.ts", other + POINT.replace("Eq<Point>", "Eq<Other>"));
         await watch.finds(["main.ts(3,10) TS6133", "main.ts(4,1) TS6133"]);
       } finally {
         watch.stop();
