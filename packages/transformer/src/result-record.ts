@@ -57,6 +57,8 @@ export interface ResultRecord {
   readonly installed: string;
   /** {@link ProjectState.texts}, if a macro looked at every file of the project. */
   readonly projectTexts?: string;
+  /** Whether that was, also, for the modules that the files import. */
+  readonly restsOnProjectImports?: boolean;
   /** What macros asked apart from files. */
   readonly answers: readonly RecordedAnswer[];
   /** What was read that can't be asked again: the result isn't used in another process. */
@@ -129,8 +131,9 @@ export function apartFromDependencies(record: ResultRecord): {
  * rejects in the source. "8": a diagnostic can be information (TS9602), which was
  * a warning. "9": entries carry one record of everything they rest on (PEP-075).
  * "10": generic instances are used, and built once per block or file (PEP-073).
+ * "11": a record says whether it rests on what the project's files import.
  */
-const FORMAT_VERSION = "10";
+const FORMAT_VERSION = "11";
 
 let cachedTypesugarVersion: string | undefined;
 

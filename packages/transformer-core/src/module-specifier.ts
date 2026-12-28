@@ -503,7 +503,7 @@ function specifierExporting(
     return [main, ...others].find(isExportedFrom);
   };
   const named = (): string | undefined => {
-    recordProjectRead(); // Any file can have the import, and lose it.
+    recordProjectRead("imports"); // Any file can have the import, and lose it.
     const root = packageOf(program, target.fileName)?.root;
     for (const [specifier, files] of packageImportsIn(program)) {
       for (const file of files) {
@@ -662,7 +662,7 @@ export function moduleSpecifierFor(
   }
 
   if (projectSource) return relativeSpecifier(program, consumer, declaringFile, style);
-  recordProjectRead(); // Any file can have the import that leads to it, and lose it.
+  recordProjectRead("imports"); // Any file can have the one that leads to it, and lose it.
   if (!reachedByPath(program).has(declaringFile) || isInstalledApart(consumer, declaringFile)) {
     return undefined;
   }

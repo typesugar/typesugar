@@ -478,9 +478,10 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
       reset();
       return dependents;
     }
+    const now = ts.sys.readFile(file);
     for (const view of views) {
       view.code.delete(file);
-      for (const dep of view.pipeline.getDependents(file)) dependents.add(dep);
+      for (const dep of view.pipeline.getDependents(file, now)) dependents.add(dep);
       view.pipeline.invalidate(file);
     }
     return dependents;

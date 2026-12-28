@@ -472,6 +472,45 @@ describe("Vite", () => {
       await server.close();
     }
   });
+
+  it("the dev server expands again after an edit to another file's import that it rests on", async () => {
+    const { compilerOptions, include } = TSCONFIG;
+    const paths = { scale: ["./scale/index.d.ts"] };
+    // Only through b.ts does a relative import lead to `weight.d.ts`, which a.ts then imports `doubled` from.
+    const { dir, write, file } = project({
+      "tsconfig.json": JSON.stringify({ compilerOptions: { ...compilerOptions, paths }, include }),
+      "src/a.ts": `import { load } from "scale";\nexport const all = load.doubled();\n`,
+      "src/b.ts": `export type { Weight } from "../scale/weight.js";\n`,
+      "scale/index.js": `export const load = 1;\n`,
+      "scale/index.d.ts": `import type { Weight } from "./weight.js";\nexport declare const load: Weight;\n`,
+      "scale/weight.js": `export const doubled = (self) => self * 2;\n`,
+      "scale/weight.d.ts": `/** @opaque number */
+export interface Weight { doubled(): number }
+export declare function doubled(self: Weight): number;\n`,
+    });
+    const server = await vite.createServer({
+      root: dir,
+      configFile: false,
+      logLevel: "silent",
+      server: { middlewareMode: true, ws: false },
+      optimizeDeps: { noDiscovery: true },
+      resolve: { alias: { scale: file("scale/index.js") } },
+      plugins: [unplugin.vite()],
+    });
+    const all = async () => (await server.transformRequest("/src/a.ts"))?.code;
+    try {
+      expect(await all()).toContain("doubled(load)");
+      await vi.waitFor(
+        async () => {
+          write("src/b.ts", `export const one = 1;\n`);
+          await expect(all()).rejects.toThrow(/TS9228/);
+        },
+        { timeout: 20_000, interval: 200 }
+      );
+    } finally {
+      await server.close();
+    }
+  });
 });
 
 describe("webpack", () => {

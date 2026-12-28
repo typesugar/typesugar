@@ -92,6 +92,8 @@ export interface ExpansionReads {
   readonly imports: readonly ResolvedImport[];
   /** Every file of the project was looked at, such as for a list of its modules. */
   readonly ofWholeProject: boolean;
+  /** So did something that rests on which modules the project's files import. */
+  readonly ofProjectImports: boolean;
   /** What was read that can't be asked again, if anything. */
   readonly notCacheable: readonly string[];
 }
@@ -104,6 +106,7 @@ interface Collecting {
   readonly notCacheable?: Set<string>;
   readonly imports?: Map<string, ResolvedImport>;
   ofWholeProject?: boolean;
+  ofProjectImports?: boolean;
 }
 
 /**
@@ -143,10 +146,15 @@ export function recordImport(
   state[CURRENT_KEY]?.imports?.set(`${mode} ${specifier} ${file}`, [file, specifier, to, mode]);
 }
 
-/** Record that the expansion in progress looks at every file of the project. */
-export function recordProjectRead(): void {
+/**
+ * Record that the expansion in progress looks at every file of the project. "imports": at the
+ * modules that each imports, and nothing else of it.
+ */
+export function recordProjectRead(of: "texts" | "imports" = "texts"): void {
   const current = state[CURRENT_KEY];
-  if (current) current.ofWholeProject = true;
+  if (!current) return;
+  current.ofWholeProject = true;
+  if (of === "imports") current.ofProjectImports = true;
 }
 
 /**
@@ -180,6 +188,7 @@ export function collectFileDependencies<T>(
       answers: [...answers.values()],
       imports: [...imports.values()],
       ofWholeProject: !!current.ofWholeProject,
+      ofProjectImports: !!current.ofProjectImports,
       notCacheable: [...notCacheable],
     };
   } finally {

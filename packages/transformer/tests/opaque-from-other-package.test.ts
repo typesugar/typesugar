@@ -246,16 +246,21 @@ export declare const tip: Tip;
       { files: ["a.ts", "b.ts"], options: { paths: { scale: ["./scale.d.ts"] } } }
     );
     const pipeline = createPipeline(path.join(dir, "tsconfig.json"), {});
-    const expanded = (b: string) => {
-      write("b.ts", b);
-      pipeline.invalidate(path.join(dir, "b.ts"));
-      const { code, diagnostics } = pipeline.transform(path.join(dir, "a.ts"));
+    const [a, b] = [path.join(dir, "a.ts"), path.join(dir, "b.ts")];
+    const expanded = (text: string) => {
+      write("b.ts", text);
+      pipeline.invalidate(b);
+      const { code, diagnostics } = pipeline.transform(a);
       return [code.includes("doubled(load)"), ...diagnostics.map((d) => d.code)];
     };
+    const restsOn = (text: string) => pipeline.getDependents(b, text).has(a);
     const plain = "export const one = 1;\n";
     expect(expanded(plain)).toEqual([false, 9228]);
     const leads = `import type { Weight } from "./weight.js";\nexport type W = Weight;\n`;
+    expect(restsOn(leads + plain)).toBe(true);
     expect(expanded(leads + plain)).toEqual([true]);
+    expect(restsOn(`${leads}export const two = 2;\n`)).toBe(false);
+    expect(restsOn(plain)).toBe(true);
     expect(expanded(plain)).toEqual([false, 9228]);
   });
 

@@ -1705,6 +1705,7 @@ export class TransformationPipeline {
       answers,
       imports: askedImports,
       ofWholeProject,
+      ofProjectImports,
       notCacheable,
     } = collectFileDependencies(
       () => this.runMacroTransformer(sourceFile, codeForTransform),
@@ -1751,6 +1752,7 @@ export class TransformationPipeline {
       forAll: this.held!.project.forAll,
       installed: this.held!.project.installed,
       ...(ofWholeProject || isBroughtIn ? { projectTexts: this.held!.project.texts } : {}),
+      ...(ofProjectImports || isBroughtIn ? { restsOnProjectImports: true } : {}),
       // A macro package is loaded once, so its files are hashed as they were then.
       answers: [
         ...answers,
@@ -1935,10 +1937,30 @@ export class TransformationPipeline {
 
   /**
    * Files whose cached transform depends (transitively) on `fileName` -- the
-   * ones a host must re-request after `fileName` changes (e.g. Vite HMR).
+   * ones a host must re-request after `fileName` changes (e.g. Vite HMR). Call it before
+   * {@link invalidate}. With its new text, `now`, an edit of its imports also gives the files that
+   * rest on what other files import, such as for the package that a method's function is imported from.
    */
-  getDependents(fileName: string): Set<string> {
-    return this.cache.getTransitiveDependents(path.normalize(fileName));
+  getDependents(fileName: string, now?: string): Set<string> {
+    const file = path.normalize(fileName);
+    const dependents = new Set(this.cache.getTransitiveDependents(file));
+    if (now !== undefined && this.hasOtherImports(file, now)) {
+      for (const other of this.cache.restingOnProjectImports()) dependents.add(other);
+    }
+    return dependents;
+  }
+
+  /** Does `file` of the Program, or of the last one, import other modules with the text `now`? */
+  private hasOtherImports(file: string, now: string): boolean {
+    const held = (this.program ?? this.oldProgram)?.getSourceFile(file);
+    if (!held) return false;
+    const importedBy = (text: string): string =>
+      JSON.stringify(
+        [
+          ...new Set(ts.preProcessFile(text, true, true).importedFiles.map((i) => i.fileName)),
+        ].sort()
+      );
+    return importedBy(this.host.writtenTextOf(held)) !== importedBy(now);
   }
 
   /**

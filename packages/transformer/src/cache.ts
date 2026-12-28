@@ -254,6 +254,13 @@ export class TransformCache {
     return this.depGraph.getTransitiveDependents(fileName);
   }
 
+  /** The files whose expansion rests on which modules other files import. */
+  restingOnProjectImports(): string[] {
+    return [...this.transformed]
+      .filter(([, { record }]) => record.restsOnProjectImports)
+      .map(([fileName]) => fileName);
+  }
+
   // ---------------------------------------------------------------------------
   // Stats & Debugging
   // ---------------------------------------------------------------------------
