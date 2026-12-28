@@ -1692,7 +1692,9 @@ void label;
 const x = { label: () => "own" } as { label: any } | undefined;
 export const is = [() => extend(x)?.label()];`,
     };
-    expect(both(files).says).toEqual([expect.stringContaining("has no method 'label'")]);
+    expect(both(files).says).toEqual([
+      expect.stringContaining("write `x?.label()` for the value's own"),
+    ]);
   });
 
   describe("a value with a method of its own, that merely fits into the union of an instance", () => {

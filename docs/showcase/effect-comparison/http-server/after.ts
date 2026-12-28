@@ -76,7 +76,7 @@ interface Logger {
   debug(message: string, data?: unknown): Effect.Effect<void>;
 }
 // Generates:
-//   export class LoggerTag extends Context.Tag("Logger")<Logger, {...}>() {}
+//   export class LoggerTag extends Context.Tag("my-app/http-server/after/Logger")<Logger, {...}>() {}
 //   export namespace Logger {
 //     export const Tag = LoggerTag
 //     export const info = Effect.serviceFunctionEffect(LoggerTag, _ => _.info)

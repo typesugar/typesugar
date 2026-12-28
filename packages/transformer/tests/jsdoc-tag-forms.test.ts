@@ -102,7 +102,6 @@ const EFFECT = `import { Effect } from "effect";\nimport "@typesugar/effect";\n`
 const TYPES = `import "@typesugar/type-system";\n`;
 const SUGAR = `import "typesugar";\n`;
 const GEN = "Effect.gen(function* () { const x = yield* Effect.succeed(1); return x; })";
-const MAPS = "Effect.map(Effect.map(Effect.succeed(1), (x) => x + 1), (x) => x * 2)";
 
 /** [macro, declaration, imports, whether the output differs from no macro] */
 const forms: Array<[string, string, string, string, boolean]> = [
@@ -141,8 +140,6 @@ const forms: Array<[string, string, string, string, boolean]> = [
   ["pure", "a function", "export function f(n: number) { return n; }", TYPES, false],
   ["compiled", "a const", `export const p = ${GEN};`, EFFECT, true],
   ["compiled", "a function", `export function p() { return ${GEN}; }`, EFFECT, true],
-  ["fused", "a const", `export const p = ${MAPS};`, EFFECT, true],
-  ["fused", "a function", `export function p() { return ${MAPS}; }`, EFFECT, true],
   [`cfgAttr("debug")`, "a function", "export function f() {}", SUGAR, true],
   [`cfgAttr("debug")`, "a class", "export class C {}", SUGAR, true],
   [`cfgAttr("debug")`, "an interface", "export interface I { a: 1 }", SUGAR, true],

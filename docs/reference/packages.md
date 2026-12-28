@@ -652,7 +652,7 @@ npm install @typesugar/collections
 (getOrElse, mapValues, filterEntries);
 ```
 
-Instances for native collections, `HashSet` and `HashMap` are in the package. Those for [Immutable.js](https://immutable-js.com) are in `@typesugar/collections/immutable`. The [README](https://github.com/typesugar/typesugar/tree/main/packages/collections#instances) lists them.
+The functions and the constructors find their instances: `union(a, b)`, `new HashSet<Point>()`. The instances for native collections, `HashSet` and `HashMap` come with the package. For those of [Immutable.js](https://immutable-js.com), write `import "@typesugar/collections/immutable";`. The [README](https://github.com/typesugar/typesugar/tree/main/packages/collections#instances) lists them.
 
 **Inspired by:** Scala collections, Haskell Data.Set/Data.Map, Rust std::collections
 
@@ -726,7 +726,9 @@ resolveLayer<R>(); // implicit wiring from the layer consts in scope
 (EffectExt, OptionExt, EitherExt);
 
 // Typeclass instances
-(effectFunctor, effectMonad);
+(effectFunctor, effectMonad); // and more, for @typesugar/fp's typeclasses
+(numericEffectBigDecimal, ordEffectDuration, eqEffectDateTime); // and more, for std's operators
+// "@typesugar/effect/syntax/do": seq: and par: over Effect; seq: over Option, Either, Stream and STM
 ```
 
 **Inspired by:** Scala ZIO

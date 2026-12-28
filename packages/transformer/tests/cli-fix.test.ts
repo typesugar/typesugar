@@ -1206,8 +1206,16 @@ export const three = defineExpressionMacro({ name: "three", module: "app", cache
       "src/shorthand.ts": `${SHOW}${use}export const h = { summon };\n`,
     });
     const { document } = await cliJson<FixDocument>(dir, "fix");
-    expect(document).toMatchObject({ ok: true, rolledBack: [], remaining: [] });
-    expect(document.applied).toHaveLength(2);
+    // Using `summon` as a value is an error of its own, which the fix leaves.
+    const { rolledBack, remaining, applied } = document;
+    expect(rolledBack).toEqual([]);
+    expect(remaining.map(({ code, file }) => [code, file])).toEqual([
+      ["TS9236", "src/shorthand.ts"],
+    ]);
+    expect(applied).toHaveLength(2);
+    for (const file of ["src/exported.ts", "src/shorthand.ts"]) {
+      expect(read(dir, file)).toMatch(/import \{[^}]*\bsummon\b[^}]*\} from "typesugar"/);
+    }
   });
 
   describe("when a file can't be written", () => {

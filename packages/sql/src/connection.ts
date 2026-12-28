@@ -13,7 +13,7 @@
  * ```
  *
  * The transformer passes the instance. Without the transformer, pass it as the second
- * argument: `pgPool`.
+ * argument: `pgPool()`.
  *
  * The instances live in one entry per driver (`@typesugar/sql/pg`, `/mysql2`,
  * `/better-sqlite3`, `/node-sqlite`, `/pglite`), so that this one needs no driver.

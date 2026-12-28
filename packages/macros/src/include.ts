@@ -143,6 +143,7 @@ function extractPathArg(
 export const includeStrMacro = defineExpressionMacro({
   name: "includeStr",
   module: "typesugar",
+  mustExpand: true,
   description: "Read a file at compile time and embed its contents as a string literal.",
 
   expand(
@@ -184,6 +185,7 @@ export const includeStrMacro = defineExpressionMacro({
 export const includeBytesMacro = defineExpressionMacro({
   name: "includeBytes",
   module: "typesugar",
+  mustExpand: true,
   description: "Read a file at compile time and embed its contents as a Uint8Array literal.",
 
   expand(
@@ -234,6 +236,7 @@ export const includeBytesMacro = defineExpressionMacro({
 export const includeJsonMacro = defineExpressionMacro({
   name: "includeJson",
   module: "typesugar",
+  mustExpand: true,
   description:
     "Read and parse a JSON file at compile time, embedding the result as an object literal.",
 

@@ -78,7 +78,6 @@ Every optimization compiles away completely:
 | Feature              | Before (runtime)                    | After (compiled)       |
 | -------------------- | ----------------------------------- | ---------------------- |
 | `@compiled`          | Generator protocol, `.next()` calls | Direct `flatMap` chain |
-| `@fused`             | Intermediate Effect allocations     | Single fused operation |
 | `specializeSchema()` | Combinator tree walk                | Direct type checks     |
 | `@service`           | Same as plain Effect                | Same as plain Effect   |
 | `layer<…>(…)`        | Same as plain Effect                | Same as plain Effect   |
@@ -152,7 +151,6 @@ Shows:
 
 - `@compiled` eliminates generator object allocation
 - Nested generators become nested flatMap
-- `@fused` combines consecutive operations
 
 ---
 
@@ -180,7 +178,6 @@ The optimizations eliminate specific categories of overhead:
 | Optimization         | What's Eliminated                                      | Expected Impact                                |
 | -------------------- | ------------------------------------------------------ | ---------------------------------------------- |
 | `@compiled`          | Generator protocol (iterator objects, `.next()` calls) | Reduced allocation per `Effect.gen` call       |
-| `@fused`             | Intermediate Effect objects in pipeline chains         | Fewer allocations proportional to chain length |
 | `specializeSchema()` | Combinator tree walk for each validation               | Direct field checks instead of tree traversal  |
 
 Actual improvement depends on your workload. CPU-bound code with tight Effect loops benefits most; I/O-bound code where network latency dominates will see minimal difference.

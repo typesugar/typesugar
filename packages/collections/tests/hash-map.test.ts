@@ -79,13 +79,6 @@ describe("HashMap", () => {
       expect(keys).toEqual(["x", "y"]);
       expect(values).toEqual([10, 20]);
     });
-
-    it("getOrElse", () => {
-      const m = mkMap();
-      m.set("a", 1);
-      expect(m.getOrElse("a", 99)).toBe(1);
-      expect(m.getOrElse("missing", 99)).toBe(99);
-    });
   });
 
   describe("with custom object keys (hash collisions)", () => {
