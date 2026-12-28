@@ -62,6 +62,9 @@ function copyPackage(from, to) {
  * Fill `<funcDir>/node_modules` with the playground's packages, the `extra`
  * ones, and everything they depend on. A package is placed at the top level;
  * a second version of one goes under the package that needs it.
+ *
+ * Optional peers stay out, also when they are installed here for a package's
+ * own tests: one that playground code needs is named in `extra`.
  */
 export function copyFunctionPackages(root, funcDir, extra) {
   const top = join(funcDir, "node_modules");
@@ -93,11 +96,8 @@ export function copyFunctionPackages(root, funcDir, extra) {
       queue.push({ dir: resolvePackageDir(dep, dir), name: dep, parent: target });
     }
     for (const peer of Object.keys(peerDependencies)) {
-      const peerDir = resolvePackageDir(peer, dir);
-      // An optional peer that isn't installed is fine; any other gap is an error.
-      if (peerDir || !peerDependenciesMeta[peer]?.optional) {
-        queue.push({ dir: peerDir, name: peer, parent: target });
-      }
+      if (peerDependenciesMeta[peer]?.optional) continue;
+      queue.push({ dir: resolvePackageDir(peer, dir), name: peer, parent: target });
     }
   }
 }

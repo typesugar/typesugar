@@ -46,7 +46,12 @@ import "./adt.js"; // @adt macro for algebraic data types (PEP-014)
 export { builtinUnder } from "./derived-in-place.js";
 export { reportFieldUses } from "./field-warnings.js";
 // remove-in 0.7.0: this, with TS9054
-export { reportOtherInDo, reportOtherNamed, reportOtherUse } from "./previous-answers.js";
+export {
+  reportOtherInDo,
+  reportOtherNamed,
+  reportOtherUse,
+  type MethodNow,
+} from "./previous-answers.js";
 export { untaggedDoText } from "./instance-messages.js";
 export {
   comptimeMacro,
@@ -103,7 +108,6 @@ export {
   summonMacro,
   derivedMacro,
   extendMacro,
-  instanceExtended,
   isExtendFallbackCall,
   resolveFieldInstance,
   tryExpandGenericDerive,
@@ -129,6 +133,7 @@ export {
   // Internal: registerInstanceMethodsFromAST is used by @impl macro, not public API
   registerInstanceMethodsFromAST,
   getInstanceMethodsForDeclaration,
+  mayHaveInstanceMethods,
   extractMethodsFromObjectLiteral,
   getPrimitiveIntrinsicMethods,
   classifyInlineFailure,
@@ -163,6 +168,7 @@ export {
 // --- Source-based instance extraction for auto-specialization (PEP-053) ---
 export {
   tryExtractInstanceFromSource,
+  mayNameInstance,
   getInstanceName,
   hasImplAnnotation,
   hasTypeclassTypeAnnotation,
@@ -172,6 +178,7 @@ export {
 export { canChange } from "./can-change.js";
 export { rewrittenSyntax, type RewriteCheckHost } from "./rewritten-syntax.js";
 export {
+  activatedCandidates,
   activatedMethodTypeclasses,
   activatedOperatorTypeclasses,
   operatorActivation,
@@ -190,13 +197,17 @@ export {
   valueParameters,
   writtenArguments,
 } from "./implicit-params.js";
-export { recordAddedText } from "./added-text.js";
-export { mayRunImplicit, reportUnfilledDefaults } from "./unfilled-implicits.js";
+export { recordAddedInstances } from "./added-instances.js";
+export { mayDeclareImplicits } from "./implicit-files.js";
+export {
+  mayRunImplicit,
+  programHasImplicits,
+  reportUnfilledDefaults,
+} from "./unfilled-implicits.js";
 export { isSameType, isTypeReference } from "./same-type.js";
 export {
   summonAllMacro,
   hasImplicitParams,
-  getImplicitParamIndices,
   functionCallTarget,
   buildImplicitScopeFromDecl,
   transformImplicitsCall,
@@ -293,6 +304,8 @@ export {
   InstanceScanner,
   instanceScanner,
   derivedTypeclassesOf,
+  implTagOf,
+  implTextOf,
   parseDoMethodsTag,
   DEFAULT_DO_METHODS,
   isExportedAsType,
@@ -337,27 +350,28 @@ export {
 } from "./typeclass-identity.js";
 export { getDoInstanceModule } from "./do-instance-index.js";
 export {
-  bestMethods,
   constantOf,
   constantForMethod,
+  firstForMethod,
   hasMethodInstance,
   instanceForMethod,
   instancesForMethod,
   isBuiltinMethodReceiver,
   methodInstanceReference,
-  previousMethod,
   receiverTypes,
   reportAmbiguousMethod,
+  reportExtensionCall,
   reportMethodChange,
   reportOnlyForWhole,
-  typeclassesOfMethod,
+  typeclassesOfMethodFor,
   writtenInstance,
   type MethodInstance,
-  type MethodTypeclasses,
+  type MethodUse,
   type Receiver,
 } from "./method-instance.js";
+export { EXACT, typesToTry } from "./type-matching.js";
 export type { Match, Place } from "./instance-lookup.js";
-export { askingContext } from "./instance-resolver.js";
+export { askingContext, type AskingContext } from "./instance-resolver.js";
 // --- Import-scoped extension providers (shared by the rewrite and the ExtensionMethodCall rule) ---
 export {
   findImportedExtensionMatches,
@@ -365,6 +379,7 @@ export {
   findLocalExtensionMatches,
   localExtensionDeclarations,
   mayHaveLocalExtension,
+  mayHaveExtensionNamed,
   type LocalExtensionDeclaration,
   type LocalExtensionMatch,
   isImportExtensionInScopeAt,
@@ -375,6 +390,9 @@ export {
   type ExtensionCallSite,
   hasExtensionNamed,
   hasOwnMethod,
+  entriesNamed,
+  mayHaveMethod,
+  mayHoldMethod,
   isBuiltInMethod,
   extensionImportUses,
   chooseExtensionMatch,
@@ -390,9 +408,11 @@ export { sameExtensionTarget } from "./extension-target.js";
 export { isRead, type KnownType, type Value } from "./call-result.js";
 export {
   assignedType,
+  builtOn,
   extendedValue,
   isMadeWithSugar,
   isMethodCall,
+  untypedInitializer,
   sugaredReceiverType,
   sugaredType,
   type MethodCall,

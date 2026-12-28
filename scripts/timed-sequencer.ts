@@ -16,8 +16,8 @@ const times: Record<string, number> = JSON.parse(
   readFileSync(new URL("./test-times.json", import.meta.url), "utf8")
 );
 
-/** Seconds to start a worker and import one file, on a CI runner. */
-const START_UP = 1.1;
+/** Seconds to start a worker and import one file, on a CI runner: vitest's "collect" time per file. */
+const START_UP = 3;
 
 export default class TimedSequencer extends BaseSequencer {
   /** [path, seconds, spec] for each file, longest first. */

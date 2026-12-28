@@ -16,7 +16,7 @@ import * as path from "node:path";
 import * as ts from "typescript";
 import { createSharedSourceFile } from "../src/virtual-host.js";
 import { ROOT, transformAll, type Files } from "./external-types-harness.js";
-import { outputOf, saidOf, usesIn } from "./instance-goals.js";
+import { DERIVES, outputOf, saidOf, usesIn } from "./instance-goals.js";
 
 // ============================================================================
 // The types, and the instances for them
@@ -55,11 +55,10 @@ interface Taker<A> { take(a: A): void }
 /** @typeclass */ export interface Make<A, B = number> { make(a: A): B }
 `;
 /** Modules that declare a type and the instance for it, side by side. */
-const BESIDE: Record<string, string> = {
-  gem: "export interface Gem { g: number }",
-  suit: "export enum Suit { Spades, Hearts }",
+const BESIDE = {
+  gem: { type: "Gem", code: "export interface Gem { g: number }" },
+  suit: { type: "Suit", code: "export enum Suit { Spades, Hearts }" },
 };
-const HEAD_OF: Record<string, string> = { gem: "Gem", suit: "Suit" };
 /**
  * Types that derive their instances: the companion `Till.Eq` is as near as the
  * file's name for the type is. `Purse` is a type that is made of one that the
@@ -79,7 +78,7 @@ const typeModule = (isNamed: boolean): string =>
     })
     .join("\n") + OTHERS;
 
-export const GOALS = [
+const GOALS = [
   "string",
   "number",
   "boolean",
@@ -275,10 +274,8 @@ const home = (tc: string): Record<string, Shape> => ({
     : {}),
 });
 
-export const TYPECLASSES = ["Eq", "Clone", "Feed", "Both", "Near", "Conv", "Make"] as const;
-export type Typeclass = (typeof TYPECLASSES)[number];
-/** The typeclasses that a type can derive here. */
-const DERIVES: readonly string[] = ["Eq", "Clone"];
+const TYPECLASSES = ["Eq", "Clone", "Feed", "Both", "Near", "Conv", "Make"] as const;
+type Typeclass = (typeof TYPECLASSES)[number];
 /** The typeclasses that are applied to two types. */
 const OF_TWO: ReadonlySet<Typeclass> = new Set(["Conv", "Make"]);
 /** `Eq<Money>`. The programs ask for a `Conv` to a number. */
@@ -413,7 +410,12 @@ class TypeScriptsAnswers {
         );
       });
     });
-    const beside = [...Object.values(BESIDE), DERIVED, SHELF, "type Purse = Set<Till>;"];
+    const beside = [
+      ...Object.values(BESIDE).map((b) => b.code),
+      DERIVED,
+      SHELF,
+      "type Purse = Set<Till>;",
+    ];
     const world = (isNamed: boolean): string =>
       [typeModule(isNamed), RIGID, SAME, ...beside].join("\n");
     const answer = typesIn(this.options, {
@@ -486,7 +488,7 @@ function typesIn(given: ts.CompilerOptions, files: Files) {
 // ============================================================================
 
 /** An instance as a file has it. */
-export interface Placed {
+interface Placed {
   readonly id: string;
   readonly shape: string;
   /** 1: the file. 2: a name it imports. 3: another export of a module it imports. 4: the typeclass's package. */
@@ -548,10 +550,23 @@ const ALL_SHAPES: Record<string, Shape> = {
   ...SHAPES,
   ...HOME.Eq,
   ...HOME.Clone,
-  ...Object.fromEntries(Object.entries(HEAD_OF).map(([m, head]) => [m, { head }])),
+  ...Object.fromEntries(Object.entries(BESIDE).map(([m, { type }]) => [m, { head: type }])),
   derivedTill: { head: "Till" },
   derivedShelf: { head: "Shelf" },
 };
+
+/** "Which one wins", in the PEP: the best match, then the nearest of those. `what` is for the error. */
+function winnerOf(
+  candidates: readonly Placed[],
+  isBetter: (a: Placed, b: Placed) => boolean,
+  what: string
+): Placed | { readonly failed: string } {
+  const best = candidates.filter((a) => !candidates.some((b) => isBetter(b, a)));
+  const nearest = best.filter((a) => a.place === Math.min(...best.map((b) => b.place)));
+  const ids = [...new Set(nearest.map((n) => n.id))].sort();
+  if (ids.length === 0) return { failed: `no ${what}` };
+  return ids.length > 1 ? { failed: `${ids.join(" and ")} both fit ${what}` } : nearest[0];
+}
 
 export class Judge {
   private readonly shapes = ALL_SHAPES;
@@ -603,28 +618,15 @@ export class Judge {
     }));
     const own = fitting.filter((f) => f.how === "own");
     const candidates = (own.length > 0 ? own : fitting.filter((f) => f.how)).map((f) => f.by);
-    if (candidates.length === 0) {
-      const parts = inDerive ? partsOf(goal, tc) : undefined;
-      if (!parts) return { failed: `no ${applied(tc, goal)}` };
-      const needs: Part[] = [];
-      for (const [, part] of parts) {
-        const need = this.find(part, tc, all, true);
-        if ("failed" in need) return need;
-        needs.push(need);
-      }
-      return { goal, by: APART, isOwn: false, needs };
-    }
-    const best = candidates.filter(
-      (a) => !candidates.some((b) => this.beats(b.shape, a.shape, goal, tc))
-    );
-    const nearest = best.filter((a) => a.place === Math.min(...best.map((b) => b.place)));
-    const ids = [...new Set(nearest.map((n) => n.id))].sort();
-    if (ids.length > 1) return { failed: `${ids.join(" and ")} both fit ${applied(tc, goal)}` };
-    const [by] = nearest;
-    const bound = this.answers.of(goal, by.shape).own;
+    const parts =
+      candidates.length === 0 && inDerive ? partsOf(goal, tc)?.map(([, part]) => part) : undefined;
+    const by = parts
+      ? APART
+      : winnerOf(candidates, (a, b) => this.beats(a.shape, b.shape, goal, tc), applied(tc, goal));
+    if ("failed" in by) return by;
     const needs: Part[] = [];
-    for (const p of this.needsOf(by.shape)) {
-      const need = this.find(bound![p], tc, all, inDerive);
+    for (const type of parts ?? this.needsOf(goal, by.shape)) {
+      const need = this.find(type, tc, all, inDerive);
       if ("failed" in need) return need;
       needs.push(need);
     }
@@ -648,13 +650,8 @@ export class Judge {
       if (isBetterFor(b, a) || (b.to === to && a.to !== to)) return false;
       return isBetterFor(a, b) || (a.to === to && b.to !== to);
     };
-    const best = fitting.filter((a) => !fitting.some((b) => isBetter(b, a)));
-    const nearest = best.filter((a) => a.place === Math.min(...best.map((b) => b.place)));
-    const what = applied("Make", goal, to);
-    if (nearest.length === 0) return { failed: `no ${what}` };
-    const ids = [...new Set(nearest.map((n) => n.id))].sort();
-    if (ids.length > 1) return { failed: `${ids.join(" and ")} both fit ${what}` };
-    const [by] = nearest;
+    const by = winnerOf(fitting, isBetter, applied("Make", goal, to));
+    if ("failed" in by) return by;
     const isOwn = by.to === to && this.fits(goal, by.shape, "Make") === "own";
     return { goal, by, isOwn, needs: [] };
   }
@@ -669,8 +666,10 @@ export class Judge {
     return by.isBesideItsType && !other.isOwn ? [] : [`${by.id} not ${other.by.id}`];
   }
 
-  private needsOf(shape: string): readonly string[] {
-    return this.shapes[shape].needs ?? names(this.shapes[shape]);
+  /** The types that an instance of `shape` for `goal` takes instances for. */
+  private needsOf(goal: string, shape: string): string[] {
+    const { own } = this.answers.of(goal, shape);
+    return (this.shapes[shape].needs ?? names(this.shapes[shape])).map((p) => own![p]);
   }
 
   /** TS9053: the parts that would be others without what came with an import made for something else. */
@@ -772,135 +771,67 @@ const exported = (text: string): string => text.replace(/(\*\/ )?(declare|const)
 /** What a module needs to name the types of an instance. */
 const headFor = (text: string): string =>
   HEAD + (/\bTill\b/.test(text) ? `import type { Till } from "./till.js";\n` : "");
-const held = ({ id, tagged }: Written, more = "") => ({
-  [`${id}.ts`]: `${headFor(tagged)}${exported(tagged)}\nexport const helper_${id} = 1;\nexport type Helper_${id} = 1;\n${more}`,
+const held = ({ id, tagged }: Written): Files => ({
+  [`${id}.ts`]: `${headFor(tagged)}${exported(tagged)}\nexport const helper_${id} = 1;\nexport type Helper_${id} = 1;\n`,
 });
+/** The same as a library publishes it. */
+const published = (i: Written): Files => ({
+  [`${i.id}.d.ts`]: held(i)[`${i.id}.ts`].replace(/const (helper_\w+) = 1/, "declare const $1: 1"),
+});
+/** The same behind a module that exports all of it, and `more`. */
+const behindBarrel = (i: Written, more = ""): Files => ({
+  ...held(i),
+  [`barrel_${i.id}.ts`]: `export * from "./${i.id}.js";\n${more}`,
+});
+const behindMore = (i: Written): Files => behindBarrel(i, `export const more_${i.id} = 1;\n`);
+/** An instance in a module, and the import by which a file gets it. */
+const at = (
+  place: Placement["place"],
+  modules: (i: Written) => Files,
+  imports: (i: Written) => string
+): Placement => ({ place, write: (i) => ({ modules: modules(i), imports: imports(i) }) });
 
 /** Where an instance can be, and how a file gets it. */
-export const PLACEMENTS: Record<string, Placement> = {
+const PLACEMENTS: Record<string, Placement> = {
   above: { place: 1, write: (i) => ({ above: i.tagged }) },
   below: { place: 1, write: (i) => ({ below: i.tagged }) },
-  named: {
-    place: 2,
-    write: (i) => ({
-      modules: held(i),
-      imports: `import { ${i.id} } from "./${i.id}.js";`,
+  named: at(2, held, ({ id }) => `import { ${id} } from "./${id}.js";`),
+  renamed: at(2, held, ({ id }) => `import { ${id} as ${id}_as } from "./${id}.js";`),
+  default: at(
+    2,
+    (i) => ({
+      [`${i.id}.ts`]: `${headFor(i.tagged)}${i.tagged}\nexport { ${i.id} as default };\n`,
     }),
-  },
-  renamed: {
-    place: 2,
-    write: (i) => ({
-      modules: held(i),
-      imports: `import { ${i.id} as ${i.id}_as } from "./${i.id}.js";`,
-    }),
-  },
-  default: {
-    place: 2,
-    write: (i) => ({
-      modules: {
-        [`${i.id}.ts`]: `${headFor(i.tagged)}${i.tagged}\nexport { ${i.id} as default };\n`,
-      },
-      imports: `import ${i.id}_as from "./${i.id}.js";`,
-    }),
-  },
-  typeOnly: {
-    place: 2,
-    write: (i) => ({
-      modules: held(i),
-      imports: `import type { ${i.id} } from "./${i.id}.js";`,
-    }),
-  },
-  reexportedByName: {
-    place: 2,
-    write: (i) => ({
-      modules: {
-        ...held(i),
-        [`barrel_${i.id}.ts`]: `export * from "./${i.id}.js";\n`,
-      },
-      imports: `import { ${i.id} } from "./barrel_${i.id}.js";`,
-    }),
-  },
-  published: {
-    place: 2,
-    write: (i) => ({
-      modules: {
-        [`${i.id}.d.ts`]: Object.values(held(i))[0].replace(
-          /const (helper_\w+) = 1/,
-          "declare const $1: 1"
-        ),
-      },
-      imports: `import { ${i.id} } from "./${i.id}.js";`,
-    }),
-  },
-  beside: {
-    place: 3,
-    write: (i) => ({
-      modules: held(i),
-      imports: `import { helper_${i.id} } from "./${i.id}.js";`,
-    }),
-  },
-  besideType: {
-    place: 3,
-    write: (i) => ({
-      modules: held(i),
-      imports: `import type { Helper_${i.id} } from "./${i.id}.js";`,
-    }),
-  },
-  namespace: {
-    place: 3,
-    write: (i) => ({
-      modules: held(i),
-      imports: `import * as ns_${i.id} from "./${i.id}.js";`,
-    }),
-  },
-  sideEffect: {
-    place: 3,
-    write: (i) => ({ modules: held(i), imports: `import "./${i.id}.js";` }),
-  },
-  reexported: {
-    place: 3,
-    write: (i) => ({
-      modules: {
-        ...held(i),
-        [`barrel_${i.id}.ts`]: `export * from "./${i.id}.js";\nexport const more_${i.id} = 1;\n`,
-      },
-      imports: `import { more_${i.id} } from "./barrel_${i.id}.js";`,
-    }),
-  },
-  twoRoutes: {
-    place: 3,
-    write: (i) => ({
-      modules: {
-        ...held(i),
-        [`barrel_${i.id}.ts`]: `export * from "./${i.id}.js";\nexport const more_${i.id} = 1;\n`,
-      },
-      imports: `import { more_${i.id} } from "./barrel_${i.id}.js";\nimport { helper_${i.id} } from "./${i.id}.js";`,
-    }),
-  },
-  publishedBeside: {
-    place: 3,
-    write: (i) => ({
-      modules: {
-        [`${i.id}.d.ts`]: Object.values(held(i))[0].replace(
-          /const (helper_\w+) = 1/,
-          "declare const $1: 1"
-        ),
-      },
-      imports: `import { helper_${i.id} } from "./${i.id}.js";`,
-    }),
-  },
+    ({ id }) => `import ${id}_as from "./${id}.js";`
+  ),
+  typeOnly: at(2, held, ({ id }) => `import type { ${id} } from "./${id}.js";`),
+  reexportedByName: at(
+    2,
+    (i) => behindBarrel(i),
+    ({ id }) => `import { ${id} } from "./barrel_${id}.js";`
+  ),
+  published: at(2, published, ({ id }) => `import { ${id} } from "./${id}.js";`),
+  beside: at(3, held, ({ id }) => `import { helper_${id} } from "./${id}.js";`),
+  besideType: at(3, held, ({ id }) => `import type { Helper_${id} } from "./${id}.js";`),
+  namespace: at(3, held, ({ id }) => `import * as ns_${id} from "./${id}.js";`),
+  sideEffect: at(3, held, ({ id }) => `import "./${id}.js";`),
+  reexported: at(3, behindMore, ({ id }) => `import { more_${id} } from "./barrel_${id}.js";`),
+  twoRoutes: at(
+    3,
+    behindMore,
+    ({ id }) =>
+      `import { more_${id} } from "./barrel_${id}.js";\nimport { helper_${id} } from "./${id}.js";`
+  ),
+  publishedBeside: at(3, published, ({ id }) => `import { helper_${id} } from "./${id}.js";`),
   untagged: { write: (i) => ({ above: i.untagged }) },
-  untaggedByName: {
-    write: (i) => ({
-      modules: {
-        [`${i.id}.ts`]: `${headFor(i.untagged)}${exported(i.untagged)}\n`,
-      },
-      imports: `import { ${i.id} } from "./${i.id}.js";`,
-    }),
-  },
+  untaggedByName: at(
+    undefined,
+    (i) => ({ [`${i.id}.ts`]: `${headFor(i.untagged)}${exported(i.untagged)}\n` }),
+    ({ id }) => `import { ${id} } from "./${id}.js";`
+  ),
 };
 
-export interface Case {
+interface Case {
   readonly goal: string;
   readonly typeclass: Typeclass;
   readonly instances: readonly {
@@ -969,7 +900,7 @@ export function casesFor(judge: Judge, count: number, seed: number): Case[] {
   });
 }
 
-export interface Disagreement {
+interface Disagreement {
   readonly case: Case;
   readonly use: string;
   readonly judge: string;
@@ -987,10 +918,10 @@ export function disagreements(judge: Judge, cases: readonly Case[]): Disagreemen
     "purse.ts": PURSE,
   };
   for (const tc of TYPECLASSES) {
-    for (const [name, declared] of Object.entries(BESIDE)) {
+    for (const [name, { type, code }] of Object.entries(BESIDE)) {
       files[`${name}.ts`] =
-        (files[`${name}.ts`] ?? `${HEAD}${declared}\n`) +
-        `/** @impl */ export declare const ${name}_${tc}: ${applied(tc, HEAD_OF[name])};\n`;
+        (files[`${name}.ts`] ?? `${HEAD}${code}\n`) +
+        `/** @impl */ export declare const ${name}_${tc}: ${applied(tc, type)};\n`;
     }
   }
   type Use = "summoned" | "implied" | "inferred" | "given" | Origin | "Derived" | "Optional";
@@ -1010,12 +941,8 @@ export function disagreements(judge: Judge, cases: readonly Case[]): Disagreemen
             applied(c.typeclass, c.goal, c.to)
           )
         : summoned;
-    const derived = DERIVES.includes(c.typeclass)
-      ? {
-          Derived: derivedVerdictOf(judge, c, placed),
-          Optional: derivedVerdictOf(judge, c, placed),
-        }
-      : {};
+    const inField = DERIVES.includes(c.typeclass) && derivedVerdictOf(judge, c, placed);
+    const derived = inField ? { Derived: inField, Optional: inField } : {};
     expected.set(main, {
       summoned,
       ...(c.isDeclared
@@ -1168,7 +1095,7 @@ function programOf(c: Case, n: number) {
     place: shape === named ? 2 : 4,
   }));
   if (named) imports.push(`import { ${named} } from "@typesugar/std";`);
-  for (const [name, type] of Object.entries(HEAD_OF)) {
+  for (const [name, { type }] of Object.entries(BESIDE)) {
     if (!goal.includes(type)) continue;
     imports.push(`import type { ${type} } from "./${name}.js";`);
     placed.push({

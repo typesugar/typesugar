@@ -20,7 +20,9 @@
  *   block: a fact can rest on others further down;
  * - it used a fact, and a file on the way back to it from its imports has changed:
  *   a promise doesn't hold in a function that the promising one calls;
- * - a name in it may lead elsewhere: a file is gone, or the options are others;
+ * - a name in it may lead elsewhere: a file is gone, the options are others, or an import
+ *   somewhere makes the functions of a library's `@opaque` type importable, or no longer does;
+ * - a macro looked at every file of the project for it, and any has changed in any way;
  * - a macro reported something in it, and a file it imports, directly or not, has
  *   changed in any way: the cause may be gone;
  * - it imports, directly or not, a file that has changed in any way and that an
@@ -40,13 +42,14 @@ import * as ts from "typescript";
 import {
   TS9705,
   crossFileReadsOf,
+  getProgramTypeRewrites,
   usedDirectivesIn,
   type CrossFileReads,
   isLinkedSource,
   isProjectSource,
   declaresForOthers,
 } from "@typesugar/core";
-import { filesForAll, namedInComments } from "./module-graph.js";
+import { filesForAll, moduleGraphOf } from "./module-graph.js";
 
 type EmitFile = (target?: ts.SourceFile) => ts.EmitResult;
 
@@ -61,7 +64,7 @@ interface Changes {
   readonly typed: ReadonlySet<string>;
   /** As `declared`, but for the types that come from bodies. */
   readonly stated: ReadonlySet<string>;
-  /** A file is gone or the options are others: any name may lead elsewhere. */
+  /** A file is gone, or the options or {@link libraryTypesOf} are others: any name may lead elsewhere. */
   readonly isReshaped: boolean;
 }
 
@@ -70,6 +73,8 @@ interface Expansion {
   reads?: CrossFileReads;
   /** Did a macro report something in it, or find an error that a directive accepts? */
   hasErrors: boolean;
+  /** Did a macro look at every file of the project (`recordProjectRead`)? */
+  restsOnProject: boolean;
   diagnostics: ts.Diagnostic[];
 }
 
@@ -87,12 +92,7 @@ export class CrossFileEmitter {
    * The program's files at the last emit. The builder's host keeps the
    * `SourceFile` of an unchanged file, so these are compared as objects.
    */
-  private last:
-    | {
-        readonly options: ts.CompilerOptions;
-        readonly files: ReadonlyMap<string, ts.SourceFile>;
-      }
-    | undefined;
+  private last: Emitted | undefined;
   /**
    * For files that were edited, the types that come from bodies ({@link inferredTypes}).
    * As the builder does, this takes a first edit of such a body for another type.
@@ -109,13 +109,19 @@ export class CrossFileEmitter {
   around(macros: ts.TransformerFactory<ts.SourceFile>): ts.TransformerFactory<ts.SourceFile>[] {
     const begin: ts.TransformerFactory<ts.SourceFile> = () => (file) => {
       this.finish();
-      const expansion: Expansion = { hasErrors: false, diagnostics: [] };
+      const expansion: Expansion = { hasErrors: false, restsOnProject: false, diagnostics: [] };
       this.current = { file, expansion };
       this.expansions.set(file.fileName, expansion);
       this.emitted.add(file.fileName);
       return file;
     };
     return [begin, macros];
+  }
+
+  /** Of the file being expanded: any change in the project makes that expansion out of date. */
+  restsOnProject(fileName: string): void {
+    const expansion = this.expansions.get(fileName);
+    if (expansion) expansion.restsOnProject = true;
   }
 
   /** What was reported since `begin` is about the file it began. */
@@ -150,7 +156,7 @@ export class CrossFileEmitter {
    *   anything.
    */
   emit(
-    builder: ts.BuilderProgram,
+    program: ts.Program,
     emit: EmitFile,
     mayBeRestored: boolean,
     expand?: (file: ts.SourceFile) => void
@@ -162,14 +168,13 @@ export class CrossFileEmitter {
       return result;
     };
     const first = emitAndNote();
-    const program = builder.getProgram();
     const options = program.getCompilerOptions();
     const writesNoCode = options.noEmit === true || options.emitDeclarationOnly === true;
     const isUnknown = mayBeRestored && !this.last;
     const onlyExpanded = (file: ts.SourceFile): boolean =>
       expand !== undefined && (writesNoCode || isLinkedSource(program, file));
     const results = [first];
-    this.renew(builder, { isAlone: onlyExpanded, isUnknown }, (file) => {
+    this.renew(program, { isAlone: onlyExpanded, isUnknown }, (file) => {
       if (onlyExpanded(file)) expand!(file);
       else results.push(emit(file));
     });
@@ -186,24 +191,29 @@ export class CrossFileEmitter {
    *   made can hold a copy of a function's body, so it rests on any text that the file imports.
    */
   expand(
-    builder: ts.BuilderProgram,
+    program: ts.Program,
     expand: (file: ts.SourceFile) => void,
     isExpanded: (file: ts.SourceFile) => boolean
   ): void {
     this.emitted.clear();
-    this.renew(builder, { isAlone: () => true, isUnknown: false, isExpanded }, expand);
+    this.renew(program, { isAlone: () => true, isUnknown: false, isExpanded }, expand);
+  }
+
+  /** After a round that didn't finish: the next one has every file again. */
+  forget(): void {
+    this.last = undefined;
+    this.inferred.clear();
   }
 
   /** Has `again` expand each file that wasn't in this round, and may be out of date. */
   private renew(
-    builder: ts.BuilderProgram,
+    program: ts.Program,
     how: Staleness & { readonly isUnknown: boolean },
     again: (file: ts.SourceFile) => void
   ): void {
-    const program = builder.getProgram();
-    const options = program.getCompilerOptions();
-    const files = new Map(program.getSourceFiles().map((f) => [f.fileName, f]));
-    const isStale = this.staleness(builder, files, options, how);
+    const now = emittedOf(program);
+    const { files } = now;
+    const isStale = this.staleness(program, now, how);
     for (const file of files.values()) {
       if (!isProjectSource(program, file)) continue;
       if (!this.emitted.has(file.fileName)) {
@@ -215,7 +225,7 @@ export class CrossFileEmitter {
       this.expansions.get(file.fileName)!.reads = crossFileReadsOf(program, file);
     }
     for (const name of this.expansions.keys()) if (!files.has(name)) this.expansions.delete(name);
-    this.last = { options, files };
+    this.last = now;
   }
 
   /**
@@ -223,15 +233,14 @@ export class CrossFileEmitter {
    * The builder doesn't pick a file for which `isAlone`, so an edit makes that one stale too.
    */
   private staleness(
-    builder: ts.BuilderProgram,
-    files: ReadonlyMap<string, ts.SourceFile>,
-    options: ts.CompilerOptions,
+    program: ts.Program,
+    now: Emitted,
     { isAlone, isExpanded }: Staleness
   ): (file: ts.SourceFile) => boolean {
     if (!this.last) return isAlone;
-    const program = builder.getProgram();
     const before = this.last.files;
-    const changes = changesBetween(this.last, { files, options });
+    const { files } = now;
+    const changes = changesBetween(this.last, now);
     const { text, declared, stated } = changes;
     if (text.size === 0 && !changes.isReshaped) return () => false;
     const typed = this.otherTypes(changes, files, program.getTypeChecker());
@@ -242,19 +251,15 @@ export class CrossFileEmitter {
       ) ||
       (typed.size > 0 && [...filesForAll(program)].some((f) => typed.has(f.fileName)));
 
+    const graph = moduleGraphOf(program);
     const behind = new Map<string, ReadonlySet<string>>();
     /** Everything `name` imports or names in a comment, directly or not, and itself. */
     const filesBehind = (name: string): ReadonlySet<string> => {
-      const known = behind.get(name);
-      if (known) return known;
-      const found = new Set(builder.getAllDependencies(files.get(name)!));
-      for (const from of found) {
-        const file = files.get(from);
-        for (const to of file ? namedInComments(program, file) : []) {
-          builder.getAllDependencies(to).forEach((f) => found.add(f));
-        }
+      let found = behind.get(name);
+      if (!found) {
+        const seen = [...graph.behind(files.get(name)!)];
+        behind.set(name, (found = new Set(seen.map((f) => f.fileName))));
       }
-      behind.set(name, found);
       return found;
     };
     const erased = new Set(
@@ -268,13 +273,14 @@ export class CrossFileEmitter {
       if (!expansion) return isAlone(file);
       if (isAnywhere || (isAlone(file) && text.has(fileName))) return true;
       if (some(typed, filesBehind(fileName)) || some(erased, filesBehind(fileName))) return true;
-      const { reads, hasErrors } = expansion;
+      const { reads, hasErrors, restsOnProject } = expansion;
+      if (restsOnProject) return true; // Something has changed, or this wouldn't be asked.
       if ((hasErrors || isExpanded?.(file)) && some(text, filesBehind(fileName))) return true;
       if (!reads) return false;
       if (some(reads.used, text) || some(reads.seen, stated)) return true;
       // A package's module that has come into the program. One that has left it is `isReshaped`.
       const isNew = (name: string): boolean => !before.has(name) && (!name || files.has(name));
-      if (some(reads.packages, { has: isNew })) return true;
+      if ([...reads.packages].some(isNew)) return true;
       const usesFacts = reads.used.size > 0;
       if (usesFacts && some(declared, filesBehind(fileName))) return true;
       return (
@@ -307,15 +313,31 @@ export class CrossFileEmitter {
   }
 }
 
-function some(names: ReadonlySet<string>, within: Pick<ReadonlySet<string>, "has">): boolean {
+function some(names: ReadonlySet<string>, within: ReadonlySet<string>): boolean {
   for (const name of names) if (within.has(name)) return true;
   return false;
 }
 
+/** What a round is compared by with the next. */
 interface Emitted {
   readonly options: ts.CompilerOptions;
   readonly files: ReadonlyMap<string, ts.SourceFile>;
+  readonly libraryTypes: string;
 }
+
+const emittedOf = (program: ts.Program): Emitted => ({
+  options: program.getCompilerOptions(),
+  files: new Map(program.getSourceFiles().map((f) => [f.fileName, f])),
+  libraryTypes: libraryTypesOf(program),
+});
+
+/** The `@opaque` types of libraries, each with the module that its functions are imported from. */
+const libraryTypesOf = (program: ts.Program): string =>
+  getProgramTypeRewrites(program)
+    .filter((entry) => program.getSourceFile(entry.declarationFile)?.isDeclarationFile)
+    .map((entry) => `${entry.declarationFile} ${entry.typeName} ${entry.sourceModule}`)
+    .sort()
+    .join("\n");
 
 function changesBetween(before: Emitted, now: Emitted): Changes {
   const text = new Set<string>();
@@ -331,7 +353,9 @@ function changesBetween(before: Emitted, now: Emitted): Changes {
     if (!old || statedText(old) !== statedText(file)) stated.add(name);
   }
   const isGone = [...before.files.keys()].some((name) => !now.files.has(name));
-  return { text, declared, typed, stated, isReshaped: isGone || before.options !== now.options };
+  const isReshaped =
+    isGone || before.options !== now.options || before.libraryTypes !== now.libraryTypes;
+  return { text, declared, typed, stated, isReshaped };
 }
 
 /**

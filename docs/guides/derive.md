@@ -459,7 +459,9 @@ interface User {
 - **An element** is looked up where a field of its type is. `Json`, `Debug`, `Ord`, `Hash` and `Show` don't use an instance for an object, so they don't use one for the elements of a `Money[]` either.
 - **`Json` changes what is stored.** With a `Json<string>` of your own in scope, a derived `Json` writes its strings with it.
 - **`Eq` and `Hash` have to agree.** With `caseless` and no matching `Hash<string>`, deriving both gives [TS9109](/errors/TS9109).
-- **Declare the instance above the type** if the file uses the derived instance while it loads. [TS9054](/errors/TS9054#an-instance-below-the-type) says so when it stands below.
+- **Declare the instance above the type** if the file uses the derived instance while it loads. [Below it](#an-instance-below-the-type), the use throws.
+
+<!-- remove-in 0.7.0: the next paragraph -->
 
 typesugar 0.5 ignored these instances. [TS9054](/errors/TS9054) names each type whose derived code changes.
 
@@ -491,6 +493,28 @@ Methods and classes count too:
 - **A class** is itself only, also inside another type: it is served by an instance for that class, and not by one for another class with the same fields. A type made from one, such as `Readonly<Point>`, is served by an instance for any type that has every member from the same classes, such as `Point` itself or a class that extends `Point` and adds nothing.
 
 `Clone` looks up its fields in the same way, and [copies those that have no instance](#clone-—-field-wise-copy). `summon`, `= implicit()`, operators and method syntax follow [the same rule](./typeclasses.md#which-types-an-instance-serves).
+
+### An Instance Below the Type
+
+The derived code reads the instance when it is called. Called while the file loads, before the instance is declared, it throws `Cannot access 'caseless' before initialization`:
+
+```typescript
+import type { Eq } from "typesugar";
+
+/** @derive(Eq) */
+interface User {
+  name: string;
+}
+const same = User.Eq.equals({ name: "a" }, { name: "A" }); // runs while the file loads
+
+/** @impl */
+const caseless: Eq<string> = {
+  equals: (a, b) => a.toLowerCase() === b.toLowerCase(),
+  notEquals: (a, b) => a.toLowerCase() !== b.toLowerCase(),
+};
+```
+
+Declare `caseless` above the type.
 
 ## Types a Derive Refuses
 

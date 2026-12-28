@@ -1,90 +1,360 @@
 /**
- * Asks the usual questions about a file in a few messages, before the first macro
- * asks about it: the symbol of every name, the type of every expression, the
- * signature of every call, and what each alias stands for.
+ * Asks many questions in one message, where macros turn out to ask them one after another.
  */
 
 import * as ts from "typescript";
-import type { Api, Node7, Symbol7, Sync } from "./api.js";
+import { addToList, getOrCreateWeak } from "@typesugar/core";
+import type { Api, Node7, Symbol7, Sync, Type7 } from "./api.js";
+import { childrenOf } from "./jsdoc-nodes.js";
 import type { Nodes } from "./nodes.js";
+import { whereToAsk } from "./one-place.js";
 import type { Questions } from "./questions.js";
 
-const { SyntaxKind } = ts;
+/**
+ * Whoever asks about a second one is taken to ask about them all, and about a few without that: in a
+ * message of its own, a question costs as much as several that nobody needed.
+ */
+const isEnough = (asked: number, all: number): boolean => asked > 1 || all <= A_FEW;
+const A_FEW = 16;
 
-export function prefetch(
-  file: ts.SourceFile,
-  api: Api,
-  checker7: Sync.Checker,
-  nodes: Nodes,
-  questions: Questions
-): void {
-  const { names, expressions, calls } = usualNodes(file);
-  const known = (all: readonly ts.Node[]) =>
-    all.flatMap((node) => {
-      const node7 = nodes.of(node);
-      return node7 ? [node7] : [];
+/** What is asked about most nodes in a place, if about any. */
+const METHODS = [
+  "getSymbolAtLocation",
+  "getTypeAtLocation",
+  "getResolvedSignature",
+  "getContextualType",
+  "getTypeFromTypeNode",
+  "getShorthandAssignmentValueSymbol",
+] as const;
+type Ahead = (typeof METHODS)[number];
+const ofEach = <T>(what: (method: Ahead) => T): Record<Ahead, T> =>
+  Object.fromEntries(METHODS.map((method) => [method, what(method)])) as Record<Ahead, T>;
+
+const isAhead = (method: string): method is Ahead =>
+  (METHODS as readonly string[]).includes(method);
+
+/** Questions about a file before those that are usual for its places are asked. */
+const BEFORE_THE_USUAL = 3;
+
+/** In how many of the files so far something was asked about the things of one sort. */
+interface Habit {
+  asked: number;
+  all: number;
+}
+
+const isUsual = ({ asked, all }: Habit): boolean => asked * 2 > all;
+
+/**
+ * By method and sort of thing, for the whole process: which questions the macros in use ask. It
+ * only decides which are sent together.
+ */
+const habits = new Map<string, Habit>();
+
+function habitOf(method: string, sort: string | number): Habit {
+  const key = `${method} ${sort}`;
+  let habit = habits.get(key);
+  if (!habit) habits.set(key, (habit = { asked: 0, all: 0 }));
+  return habit;
+}
+
+/** One of the methods that are asked about one node at a time. */
+type AboutNode = { gen(node: Node7): never };
+
+type AskedNodes = Record<Ahead, Set<ts.Node>>;
+
+/** The nodes of one file that stand in the same place. */
+interface Place {
+  readonly number: number;
+  readonly nodes: readonly ts.Node[];
+  readonly asked: AskedNodes;
+}
+
+interface AskedFile {
+  readonly places: Map<number, Place>;
+  count: number;
+  /** What was asked about the file in the program before an edit. */
+  readonly before: AskedNodes | undefined;
+  /** What is asked about it now. */
+  readonly now: AskedNodes;
+}
+
+/**
+ * What the last program that worked on a file asked about it. A file that is expanded again after
+ * an edit elsewhere is asked the same again. Like {@link habits}, it only decides what is sent
+ * together.
+ */
+const askedBefore = new WeakMap<ts.SourceFile, AskedNodes>();
+
+/** Questions about a file before those of the last program are asked: another file can ask one. */
+const BEFORE_ASKING_AGAIN = 2;
+
+/**
+ * The nodes of a file that stand in the same place (the receiver of a method, the argument of a
+ * call): a macro that asks about a second one is likely to ask about them all, so the others are
+ * asked about in one message. Where that was so in other files, the places come together.
+ */
+export class InTheSamePlace {
+  private readonly files = new Map<ts.SourceFile, AskedFile>();
+
+  constructor(
+    private readonly api: Api,
+    private readonly checker7: Sync.Checker,
+    private readonly nodes: Nodes,
+    private readonly questions: Questions,
+    /** The most nodes in a place of a file that are asked about together. */
+    private readonly mostIn: (file: ts.SourceFile) => number,
+    /** For the symbols that names stand for, and the types of values, which are asked about next. */
+    private readonly found: (
+      symbols: readonly Symbol7[],
+      types: readonly OfOneSort<Type7>[]
+    ) => void,
+    /** The files that an edit changed, with what they were. */
+    edited: readonly (readonly [was: ts.SourceFile, now: ts.SourceFile])[] = []
+  ) {
+    for (const [was, now] of edited) {
+      const before = askedBefore.get(was);
+      if (before && !askedBefore.has(now)) askedBefore.set(now, inNewText(before, was, now));
+    }
+  }
+
+  /** `method` is about to be asked about `node`. */
+  beforeAsking(method: string, node: ts.Node, node7: Node7): void {
+    if (!isAhead(method)) return;
+    const file = this.fileOf(node);
+    const place = file.places.get(placeOf(node));
+    const asked = place?.asked[method];
+    if (!place || !asked || asked.has(node)) return;
+    asked.add(node);
+    file.now[method].add(node);
+    file.count += 1;
+    if (file.before) {
+      if (file.count === BEFORE_ASKING_AGAIN) this.askAgain(node.getSourceFile(), file.before);
+    } else if (file.count === BEFORE_THE_USUAL) {
+      askedBefore.set(node.getSourceFile(), file.now);
+      this.askTheUsual(file);
+    } else if (file.count > BEFORE_THE_USUAL && asked.size === 1) {
+      habitOf(method, place.number).asked += 1;
+    }
+    if (!isEnough(asked.size, place.nodes.length) || this.questions.has(method, [node7])) return;
+    this.ask({ ...ofEach(() => []), [method]: place.nodes });
+  }
+
+  private fileOf(node: ts.Node): AskedFile {
+    const file = node.getSourceFile();
+    let known = this.files.get(file);
+    if (!known) {
+      const places = placesIn(file, this.mostIn(file));
+      const now = ofEach(() => new Set<ts.Node>());
+      this.files.set(file, (known = { places, count: 0, before: askedBefore.get(file), now }));
+    }
+    return known;
+  }
+
+  private askAgain(file: ts.SourceFile, before: AskedNodes): void {
+    askedBefore.set(file, this.files.get(file)!.now);
+    this.ask(ofEach((method) => [...before[method]]));
+  }
+
+  private askTheUsual({ places }: AskedFile): void {
+    const usual = ofEach((method) =>
+      [...places.values()].flatMap((place) => {
+        const habit = habitOf(method, place.number);
+        const isWanted = isUsual(habit);
+        habit.all += 1;
+        if (place.asked[method].size > 0) habit.asked += 1;
+        return isWanted ? place.nodes : [];
+      })
+    );
+    this.ask(usual);
+  }
+
+  /** The types of `nodes`, which have been asked for. */
+  private byPlace(nodes: readonly ts.Node[]): readonly OfOneSort<Type7>[] {
+    const places = new Map<string, Type7[]>();
+    for (const node of nodes) {
+      const node7 = this.nodes.of(node);
+      const type = node7 && this.questions.known<Type7>("getTypeAtLocation", [node7]);
+      if (!type) continue;
+      const sort = String(placeOf(node));
+      addToList(places, sort, type);
+    }
+    return [...places].map(([sort, things]) => ({ sort, things }));
+  }
+
+  /** 7's nodes to ask `method` about for the answers about `nodes`, without those it has answered. */
+  unknownAmong(method: Ahead, nodes: readonly ts.Node[]): readonly Node7[] {
+    return [...new Set(nodes.map((node) => whereToAsk(method, node)))].flatMap((node) => {
+      const node7 = this.nodes.of(node);
+      return node7 && !this.questions.has(method, [node7]) ? [node7] : [];
     });
+  }
 
-  const named = known(names);
-  const symbols = questions.send("getSymbolAtLocation", () => checker7.getSymbolAtLocation(named));
-  give("getSymbolAtLocation", named, symbols);
-
-  const typed = known(expressions);
-  const types = questions.send("getTypeAtLocation", () => checker7.getTypeAtLocation(typed));
-  give("getTypeAtLocation", typed, types);
-
-  const called = known(calls);
-  const signatures = questions.send("getResolvedSignature", () =>
-    api.process.batch(...called.map((node) => checker7.getResolvedSignature.gen(node)))
-  );
-  give("getResolvedSignature", called, signatures);
-
-  const aliases = [...new Set(symbols)].filter(
-    (symbol): symbol is Symbol7 =>
-      !!symbol &&
-      ((symbol.flags as number) & ts.SymbolFlags.Alias) !== 0 &&
-      !questions.has("getAliasedSymbol", [symbol])
-  );
-  const targets = questions.send("getAliasedSymbol", () =>
-    api.process.batch(...aliases.map((symbol) => checker7.getAliasedSymbol.gen(symbol)))
-  );
-  give("getAliasedSymbol", aliases, targets);
-
-  function give(method: string, about: readonly (Node7 | Symbol7)[], answers: readonly unknown[]) {
-    about.forEach((of, i) => questions.give(method, [of], answers[i]));
+  private ask(about: Record<Ahead, readonly ts.Node[]>): void {
+    const { api, checker7, questions } = this;
+    const unknown = ofEach((method) => this.unknownAmong(method, about[method]));
+    if (METHODS.every((method) => unknown[method].length === 0)) return;
+    // The two that take a list, then the others, node by node.
+    const single = METHODS.slice(2).flatMap((method) =>
+      unknown[method].map((node) => ({ method, node }))
+    );
+    const [symbols, types, ...others] = questions.send("the usual questions about a file", () =>
+      api.process.batch(
+        checker7.getSymbolAtLocation.gen(unknown.getSymbolAtLocation),
+        checker7.getTypeAtLocation.gen(unknown.getTypeAtLocation),
+        ...single.map(({ method, node }) => (checker7[method] as unknown as AboutNode).gen(node))
+      )
+    );
+    const give = (method: Ahead, answers: readonly unknown[]) =>
+      unknown[method].forEach((node, i) => questions.give(method, [node], answers[i]));
+    give("getSymbolAtLocation", symbols as (Symbol7 | undefined)[]);
+    give("getTypeAtLocation", types as Type7[]);
+    single.forEach(({ method, node }, i) => questions.give(method, [node], others[i]));
+    this.found(
+      (symbols as (Symbol7 | undefined)[]).flatMap((symbol) => symbol ?? []),
+      this.byPlace(about.getTypeAtLocation)
+    );
   }
 }
 
-function usualNodes(file: ts.SourceFile): Record<"names" | "expressions" | "calls", ts.Node[]> {
-  const names: ts.Node[] = [];
-  const expressions: ts.Node[] = [];
-  const calls: ts.Node[] = [];
-  const visit = (node: ts.Node, isInType: boolean): void => {
-    const { kind, parent } = node;
-    const isType = isInType || ts.isTypeNode(node);
-    const isSpecifier =
-      kind === SyntaxKind.StringLiteral &&
-      (ts.isImportDeclaration(parent) || ts.isExportDeclaration(parent));
-    if (isSpecifier || ts.isIdentifier(node) || ts.isPropertyAccessExpression(node)) {
-      names.push(node);
-    }
-    if (!isType && ts.isExpression(node) && hasOwnType(node)) expressions.push(node);
-    if (ts.isCallExpression(node)) calls.push(node);
-    ts.forEachChild(node, (child) => visit(child, isType));
-  };
-  ts.forEachChild(file, (child) => visit(child, false));
-  return { names, expressions, calls };
+/** Things that are likely to be asked the same, as others of the sort were. */
+export interface OfOneSort<T> {
+  readonly sort: string;
+  readonly things: readonly T[];
 }
 
-/** Is it more than a name that is being declared, or the `x` of `a.x`, whose type is that of `a.x`? */
-function hasOwnType(node: ts.Expression): boolean {
-  if (ts.isParenthesizedExpression(node) || ts.isOmittedExpression(node)) return false;
-  if (!ts.isIdentifier(node)) return true;
-  const { parent } = node;
-  const { isDeclarationName } = ts as unknown as { isDeclarationName(node: ts.Node): boolean };
-  return (
-    !isDeclarationName(node) &&
-    !ts.isImportSpecifier(parent) &&
-    !(ts.isPropertyAccessExpression(parent) && parent.name === node)
-  );
+/** The nodes of `asked` in the file after an edit, but for those in a statement with another text. */
+function inNewText(asked: AskedNodes, was: ts.SourceFile, now: ts.SourceFile): AskedNodes {
+  const same = new Map<ts.Node, ts.Node>();
+  const pair = (a: ts.Node, b: ts.Node): void => {
+    same.set(a, b);
+    const others = childrenOf(b);
+    childrenOf(a).forEach((child, i) => others[i] && pair(child, others[i]));
+  };
+  const textOf = (file: ts.SourceFile, at: number) => {
+    const statement = file.statements[at] as ts.Statement | undefined;
+    return statement && file.text.slice(statement.pos, statement.end);
+  };
+  const all = was.statements.length;
+  const more = now.statements.length - all;
+  let first = 0;
+  while (first < all && textOf(was, first) === textOf(now, first)) first += 1;
+  let last = all;
+  while (
+    last > first &&
+    last + more > first &&
+    textOf(was, last - 1) === textOf(now, last - 1 + more)
+  ) {
+    last -= 1;
+  }
+  was.statements.forEach((statement, i) => {
+    if (i < first) pair(statement, now.statements[i]);
+    else if (i >= last) pair(statement, now.statements[i + more]);
+  });
+  return ofEach((method) => new Set([...asked[method]].flatMap((node) => same.get(node) ?? [])));
+}
+
+/** By place, for every program that has the file. */
+const nodesOfFiles = new WeakMap<ts.SourceFile, ReadonlyMap<number, readonly ts.Node[]>>();
+
+/** Those with at most `most` nodes. */
+function placesIn(file: ts.SourceFile, most: number): Map<number, Place> {
+  const places = new Map<number, Place>();
+  if (most === 0) return places;
+  for (const [number, nodes] of getOrCreateWeak(nodesOfFiles, file, () => nodesByPlace(file))) {
+    if (nodes.length > most) continue;
+    places.set(number, { number, nodes, asked: ofEach(() => new Set()) });
+  }
+  return places;
+}
+
+function nodesByPlace(file: ts.SourceFile): ReadonlyMap<number, readonly ts.Node[]> {
+  const places = new Map<number, ts.Node[]>();
+  const visit = (node: ts.Node): void => {
+    addToList(places, placeOf(node), node);
+    ts.forEachChild(node, visit);
+  };
+  ts.forEachChild(file, visit);
+  return places;
+}
+
+const ROLES = ["name", "expression", "left", "initializer", "typeName"];
+
+/** The kind of a node, that of its parent, and which part of the parent it is, in one number. */
+function placeOf(node: ts.Node): number {
+  const parent = node.parent as (ts.Node & Record<string, unknown>) | undefined;
+  const role = ROLES.findIndex((role) => parent?.[role] === node) + 1;
+  return (node.kind * 1000 + (parent?.kind ?? 0)) * 10 + role;
+}
+
+interface List<T> {
+  /** Those that nothing was asked about yet. */
+  readonly all: readonly T[];
+  readonly habit: Habit;
+  readonly asked: Set<T>;
+}
+
+interface ListOptions<T> {
+  /** What else the question is about, the same for all. */
+  readonly rest?: readonly unknown[];
+  /** For the answers of one message: they can be a list of their own. */
+  readonly found?: (things: readonly T[], answers: readonly unknown[]) => void;
+}
+
+/**
+ * Things of one list, such as the exports of a module, the properties of a type or the types of
+ * the arguments in a file: whoever asks something of many of them asks it of them all, and a
+ * package has hundreds. Where that was so for others of the sort, all are asked about at once.
+ */
+export class InTheSameList<T extends Symbol7 | Type7> {
+  private readonly listOf = new Map<T, List<T>>();
+  private readonly rest: readonly unknown[];
+  private readonly found: ListOptions<T>["found"];
+
+  constructor(
+    private readonly method: string,
+    private readonly ask: (all: readonly T[]) => readonly unknown[],
+    private readonly questions: Questions,
+    { rest = [], found }: ListOptions<T> = {}
+  ) {
+    this.rest = rest;
+    this.found = found;
+    questions.watch(method, ([thing, ...rest]) => {
+      if (rest.every((part, i) => part === this.rest[i])) this.beforeAsking(thing as T);
+    });
+  }
+
+  add(...lists: readonly OfOneSort<T>[]): void {
+    const usual = lists.flatMap(({ sort, things }) => {
+      const all = [...new Set(things)].filter((t) => !this.listOf.has(t) && !this.isKnown(t));
+      if (all.length === 0) return [];
+      const habit = habitOf(this.method, sort);
+      const isWanted = isUsual(habit);
+      habit.all += 1;
+      const list: List<T> = { all, habit, asked: new Set() };
+      for (const thing of all) this.listOf.set(thing, list);
+      return isWanted ? all : [];
+    });
+    this.askAbout(usual);
+  }
+
+  private beforeAsking(thing: T): void {
+    const list = this.listOf.get(thing);
+    if (!list || list.asked.has(thing)) return;
+    list.asked.add(thing);
+    if (list.asked.size === 1) list.habit.asked += 1;
+    if (!isEnough(list.asked.size, list.all.length) || this.isKnown(thing)) return;
+    this.askAbout(list.all.filter((other) => !this.isKnown(other)));
+  }
+
+  private isKnown(thing: T): boolean {
+    return this.questions.has(this.method, [thing, ...this.rest]);
+  }
+
+  private askAbout(things: readonly T[]): void {
+    if (things.length === 0) return;
+    const { method, questions, rest } = this;
+    const answers = questions.send(method, () => this.ask(things));
+    things.forEach((thing, i) => questions.give(method, [thing, ...rest], answers[i]));
+    this.found?.(things, answers);
+  }
 }

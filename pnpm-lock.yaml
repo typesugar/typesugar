@@ -30,6 +30,9 @@ importers:
       '@typesugar/codec':
         specifier: workspace:*
         version: link:packages/codec
+      '@typesugar/collections':
+        specifier: workspace:*
+        version: link:packages/collections
       '@typesugar/contracts':
         specifier: workspace:*
         version: link:packages/contracts
@@ -430,6 +433,12 @@ importers:
         specifier: workspace:*
         version: link:../std
     devDependencies:
+      effect:
+        specifier: ^3.0.0
+        version: 3.19.19
+      immutable:
+        specifier: ^5.1.4
+        version: 5.2.1
       vitest:
         specifier: ^3.0.0
         version: 3.2.4(@edge-runtime/vm@3.2.0)(@types/node@22.19.13)(tsx@4.21.0)(yaml@2.8.2)
@@ -4103,6 +4112,9 @@ packages:
 
   immediate@3.0.6:
     resolution: {integrity: sha512-XXOFtyqDjNDAQxVfYxuF7g9Il/IbWmmlQg2MYKOH8ExIT1qg6xc4zyS3HaEEATgs1btfzxq15ciUiY7gjSXRGQ==}
+
+  immutable@5.2.1:
+    resolution: {integrity: sha512-CgXNM1BhKqpMjFHTyqQSk09OWqzHNJ/U4BdeBgXoBdR2DdgBdOSv131cO1/YMgzopqnka3B/i949UaMLEKUxOA==}
 
   import-fresh@3.3.1:
     resolution: {integrity: sha512-TR3KfrTZTYLPB6jUjfx6MF9WcWrHL9su5TObK4ZkYgBdWKPOFoSoQIdEuTuR82pmtxH2spWG9h6etwfr1pLBqQ==}
@@ -8800,6 +8812,8 @@ snapshots:
   ignore@7.0.5: {}
 
   immediate@3.0.6: {}
+
+  immutable@5.2.1: {}
 
   import-fresh@3.3.1:
     dependencies:

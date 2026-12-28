@@ -11,17 +11,13 @@ import type { MacroContext } from "@typesugar/core";
 import { TS9053, TS9109 } from "@typesugar/core";
 import { adviceFor, alone, isSameTarget, type Target, type Use } from "./advice.js";
 import { reportFieldChanges } from "./field-changes.js";
-import {
-  typeOfGoal,
-  type AmbiguousField,
-  type FieldChange,
-  type FieldUse,
-} from "./field-instances.js";
+import type { DerivationResult } from "./auto-derive.js";
+import { typeOfGoal, type FieldChange, type FieldUse } from "./field-instances.js";
 import {
   foundText,
   isTakenApart,
   nameOf,
-  placed,
+  placedAs,
   type BroughtIn,
   type Part,
   type PlacedInstance,
@@ -36,8 +32,8 @@ import {
   reportBroughtInPart,
   stepNotes,
 } from "./instance-messages.js";
-import { findShippedInstance, instancesInScope } from "./instance-resolver.js";
-import { sameTypeclassRef, type TypeclassRef } from "./typeclass-identity.js";
+import { findShippedInstance } from "./instance-resolver.js";
+import { sameTypeclassRef, STD_EQ, STD_HASH, type TypeclassRef } from "./typeclass-identity.js";
 
 /** How the messages say that a typeclass's instance handles a field. Only words: by its name. */
 const HANDLED: Partial<Record<string, string>> = {
@@ -59,11 +55,6 @@ export function handledBy({ name }: TypeclassRef): string {
   return `${HANDLED[name] ?? "handled"} by`;
 }
 
-/** `type` as the messages write it, without the `null` and `undefined` that a derive takes apart. */
-export function fieldTypeText({ typeChecker }: MacroContext, { type }: { type: ts.Type }): string {
-  return typeChecker.typeToString(typeChecker.getNonNullableType(type));
-}
-
 /** Whether a derive compares a value of type `type` with one `===`, if it does so in place. */
 export function isComparedWhole({ typeChecker }: MacroContext, type: ts.Type): boolean {
   const present = typeChecker.getNonNullableType(type);
@@ -74,6 +65,7 @@ export function isComparedWhole({ typeChecker }: MacroContext, type: ts.Type): b
 /** What a derivation says of the instances that its fields use. */
 export interface FieldReport {
   readonly fieldUses?: readonly FieldUse[];
+  // remove-in 0.7.0: this, with TS9054
   readonly fieldChanges?: readonly FieldChange[];
   /** Derives it again. Undefined if that fails. */
   readonly again?: () => FieldReport | undefined;
@@ -103,9 +95,11 @@ export function fieldsGet(
     const { fieldUses: uses = [] } = then;
     return fields.every(({ field }) => {
       const own = uses.filter((u) => u.field === field);
-      const had = new Set(before.flatMap((u) => (u.field === field ? u.instance.identity : [])));
+      const had = new Set(
+        before.flatMap((u) => (u.field === field ? u.found.instance.identity : []))
+      );
       const isInPlace = own.every(
-        ({ instance: { identity } }) => identity !== now && had.has(identity)
+        ({ found: { instance } }) => instance.identity !== now && had.has(instance.identity)
       );
       const has =
         (!!target && own.some((u) => isSameTarget(u.found, target))) ||
@@ -122,7 +116,8 @@ const isBroughtIn = (
   target: Target | undefined
 ): boolean =>
   fieldUses.some(
-    (u) => u.field === field && !!u.instead && u.instance.identity === target?.instance.identity
+    (u) =>
+      u.field === field && !!u.instead && u.found.instance.identity === target?.instance.identity
   );
 
 /**
@@ -139,32 +134,32 @@ export function declareShipped(
   const type = resolved.declaredFor ?? resolved.forType;
   const shipped = findShippedInstance(ctx, typeclass, type)?.resolved;
   if (!shipped) return undefined;
-  const inScope = instancesInScope(ctx, typeclass).find((i) => i.origin === shipped.origin);
-  const target = placed(ctx, typeclass, inScope ?? { detectedVia: "impl-tag", ...shipped });
+  const target = placedAs(ctx, typeclass, shipped);
   return adviceFor(ctx, { typeclass, types: [type], gets }, alone(target), { to }, ["declare"])
     ?.help;
 }
 
 const fieldIs = (field: string): string => `The field is \`${field}\``;
 
-/** TS9052, for a derive that stopped at `e`. */
+/** TS9052, if the derivation stopped at two instances that fit a field equally well. */
 export function reportAmbiguousField(
   ctx: MacroContext,
   at: ts.Node,
-  typeclass: TypeclassRef,
-  e: AmbiguousField
-): void {
-  reportAmbiguous(ctx, at, typeclass, e.type, e.candidates, {
-    notes: [fieldIs(e.field), ...stepNotes(ctx, e.steps)],
-    covers: e.covers,
-  });
+  { failedFields = [] }: DerivationResult
+): boolean {
+  for (const { field, failure } of failedFields) {
+    if (failure?.why !== "ambiguous") continue;
+    reportAmbiguous(ctx, at, failure, [fieldIs(field), ...stepNotes(ctx, failure.steps)]);
+    return true;
+  }
+  return false;
 }
 
 /** `uses` in groups of one instance, in their order. */
 export function byInstance(uses: readonly FieldUse[]): FieldUse[][] {
   const groups = new Map<PlacedInstance["identity"], FieldUse[]>();
   for (const use of uses) {
-    const { identity } = use.instance;
+    const { identity } = use.found.instance;
     groups.set(identity, [...(groups.get(identity) ?? []), use]);
   }
   return [...groups.values()];
@@ -215,7 +210,7 @@ export function reportFieldUses(
   if (!isFirstReport(ctx, typeclass, type)) return;
   const broughtIn = uses.filter((u) => u.instead);
   for (const group of byInstance(broughtIn)) reportBroughtIn(ctx, at, typeclass, group, report);
-  const parts = new Set(broughtIn.map((u) => u.instance.identity));
+  const parts = new Set(broughtIn.map((u) => u.found.instance.identity));
   for (const { field, parts: all } of uses) {
     for (const part of all) {
       const { identity } = part.found.instance;
@@ -249,13 +244,14 @@ function partGets({ again }: FieldReport, field: string, { found }: BroughtIn): 
 }
 
 /** What the derive would do for a field without the import, and how to have that. */
-function insteadOf(
+function insteadText(
   ctx: MacroContext,
   typeclass: TypeclassRef,
   use: FieldUse,
   report: FieldReport
 ): { not: string; help?: string } {
-  const { instance, instead } = use;
+  const { instead } = use;
+  const { instance } = use.found;
   const isEq = typeclass.name === "Eq";
   const gets = fieldsGet(report, [use], instance.identity, isBroughtIn);
   if (instead === undefined || instead === "in place") {
@@ -269,10 +265,10 @@ function insteadOf(
           ?.help,
     };
   }
-  const words = { to: `To use ${foundText(instead.found)}`, now: instance };
+  const words = { to: `To use ${foundText(instead)}`, now: instance };
   return {
     not: `${isEq ? "with" : "by"} ${nameOf(instead.instance)}`,
-    help: adviceFor(ctx, useOf(ctx, typeclass, use, gets), instead.found, words)?.help,
+    help: adviceFor(ctx, useOf(ctx, typeclass, use, gets), instead, words)?.help,
   };
 }
 
@@ -295,7 +291,8 @@ function reportBroughtIn(
   report: FieldReport
 ): void {
   const [first] = uses;
-  const { found, instance, instead } = first;
+  const { found, instead } = first;
+  const { instance } = found;
   const gets = fieldsGet(report, uses, undefined, isBroughtIn);
   const keep = keepBroughtIn(ctx, useOf(ctx, typeclass, first, gets), found);
   const { names, isOne } = fieldNames(uses);
@@ -303,7 +300,7 @@ function reportBroughtIn(
     typeclass.name === "Eq"
       ? `${isOne ? "compares" : "compare"} with`
       : `${isOne ? "is" : "are"} ${handledBy(typeclass)}`;
-  const all = uses.map((use) => ({ use, ...insteadOf(ctx, typeclass, use, report) }));
+  const all = uses.map((use) => ({ use, ...insteadText(ctx, typeclass, use, report) }));
   const [{ not }] = all;
   const builder = ctx
     .diagnostic(TS9053)
@@ -319,7 +316,7 @@ function reportBroughtIn(
     const same = all.filter((a) => a.not === other).map((a) => a.use);
     if (other !== not) builder.note(`For ${fieldNames(same).names}, it is not ${other}`);
   }
-  const isBetter = typeof instead === "object" && isBetterMatch(found, instead.found);
+  const isBetter = typeof instead === "object" && isBetterMatch(found, instead);
   builder
     .note(
       isBetter
@@ -339,32 +336,35 @@ function reportBroughtIn(
  */
 const derivedPairs = new WeakMap<
   object,
-  Map<ts.Type, Partial<Record<string, readonly FieldUse[]>>>
+  Map<ts.Type, { readonly eq?: readonly FieldUse[]; readonly hash?: readonly FieldUse[] }>
 >();
 
-/** TS9109: a type's `Eq` uses an instance for a field, and its `Hash` doesn't. */
+/** TS9109: a type's `Eq` uses an instance for a field, and its `Hash` doesn't. Both are std's, by declaration. */
 function reportHashApart(
   ctx: MacroContext,
   at: ts.Node,
-  { name }: TypeclassRef,
+  typeclass: TypeclassRef,
   type: ts.Type,
   uses: readonly FieldUse[]
 ): void {
-  if (name !== "Eq" && name !== "Hash") return;
+  const isEq = sameTypeclassRef(typeclass, STD_EQ);
+  if (!isEq && !sameTypeclassRef(typeclass, STD_HASH)) return;
   const pairs = derivedPairs.get(ctx) ?? new Map();
   derivedPairs.set(ctx, pairs);
-  const pair = { ...pairs.get(type), [name]: uses };
+  const pair = { ...pairs.get(type), ...(isEq ? { eq: uses } : { hash: uses }) };
   pairs.set(type, pair);
-  if (!pair.Eq || !pair.Hash) return;
-  const own = (all: readonly FieldUse[]): FieldUse[] => all.filter((u) => !u.instance.isStd);
-  const hashed = new Set(own(pair.Hash).map((u) => u.field));
-  for (const group of byInstance(own(pair.Eq).filter((u) => !hashed.has(u.field)))) {
-    const types = new Set(group.map((u) => `a Hash<${fieldTypeText(ctx, u)}>`));
+  if (!pair.eq || !pair.hash) return;
+  const own = (all: readonly FieldUse[]): FieldUse[] => all.filter((u) => !u.found.instance.isStd);
+  const hashed = new Set(own(pair.hash).map((u) => u.field));
+  for (const group of byInstance(own(pair.eq).filter((u) => !hashed.has(u.field)))) {
+    // The derive itself takes the `null` and `undefined` of a field apart.
+    const present = group.map((u) => ctx.typeChecker.getNonNullableType(u.type));
+    const types = new Set(present.map((t) => `a Hash<${ctx.typeChecker.typeToString(t)}>`));
     const each = types.size > 1 ? ", each" : "";
     ctx
       .diagnostic(TS9109)
       .at(at)
-      .withArgs({ fields: fieldsAre(group), instance: nameOf(group[0].instance) })
+      .withArgs({ fields: fieldsAre(group), instance: nameOf(group[0].found.instance) })
       .note(
         "Two equal values can then have different hashes, and a HashMap doesn't find one by the other"
       )

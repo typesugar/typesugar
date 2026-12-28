@@ -238,9 +238,9 @@ function typeArguments(
       if (declared[i]) add(declared[i], ...valuesOf(checker, call, { type }));
     });
   } else {
-    const [self, ...others] = sig.getParameters().map((param) => ({
+    const [self, ...others] = sig.getParameters().map((param, i) => ({
       type: checker.getTypeOfSymbolAtLocation(param, call),
-      isRest: isRestParameter(param),
+      isRest: isRestParameter(sig, i),
     }));
     if (self) inferFrom(self.type, receiver);
     const last = others.at(-1);

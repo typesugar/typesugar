@@ -6,7 +6,7 @@
 
 import * as ts from "typescript";
 import { isSyntheticNode, type MacroContext, skipErasures } from "@typesugar/core";
-import { addedInstances } from "./added-text.js";
+import { addedInstances } from "./added-instances.js";
 import { isImplicitParameter, nameOf } from "./implicit-names.js";
 
 /** A call whose `= implicit()` parameters are filled in. */
@@ -86,9 +86,8 @@ export function implicitCallTarget(
 }
 
 /**
- * What `call` calls (`sortWith()`, `new Sorter()`), when it leaves an `= implicit()` parameter
- * unfilled: the transformer adds the argument at the call,
- * so a copy of the call would run `implicit()`.
+ * What `call` calls (`sortWith()`, `new Sorter()`), when it leaves an implicit parameter unfilled:
+ * the transformer adds the argument at the call, so a copy of the call would have none.
  */
 export function unfilledImplicitCallee(
   host: Pick<MacroContext, "typeChecker" | "program">,
@@ -102,8 +101,8 @@ export function unfilledImplicitCallee(
   if (!decl?.parameters) return undefined;
   const { count: filled } = filledArguments(checker, writtenArguments(call));
   // `f.call(thisArg, x)` fills f's first parameter with its second argument.
-  const missing = valueParameters(decl).slice(through ? Math.max(filled - 1, 0) : filled);
-  if (!missing.some((p) => isImplicitParameter(p, checker))) return undefined;
+  if (!firstImplicitFrom(checker, decl, through ? Math.max(filled - 1, 0) : filled))
+    return undefined;
   const callee = through
     ? (call.expression as ts.PropertyAccessExpression).expression
     : call.expression;
@@ -154,8 +153,8 @@ export function spreadWrittenOut(
 }
 
 /**
- * The first `= implicit()` parameter that a call of a function with `signature` leaves for
- * typesugar to fill, where its first `before` arguments aren't in `call` (`same(p, q)` for
+ * The first implicit parameter that a call of a function with `signature` leaves for typesugar to
+ * fill, where its first `before` arguments aren't in `call` (`same(p, q)` for
  * `p.same(q)`).
  */
 export function implicitLeft(
@@ -167,8 +166,17 @@ export function implicitLeft(
   const decl = signature.getDeclaration() as ts.SignatureDeclaration | undefined;
   if (!decl?.parameters) return undefined;
   const filled = filledArguments(checker, call.arguments).count;
+  return firstImplicitFrom(checker, decl, before + filled);
+}
+
+/** The first implicit parameter of `decl` that a call leaves out, which fills `filled`. */
+function firstImplicitFrom(
+  checker: ts.TypeChecker,
+  decl: ts.SignatureDeclaration,
+  filled: number
+): ts.ParameterDeclaration | undefined {
   return valueParameters(decl)
-    .slice(before + filled)
+    .slice(filled)
     .find((parameter) => isImplicitParameter(parameter, checker));
 }
 

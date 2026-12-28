@@ -656,6 +656,8 @@ typesugar doctor [options]
 - `@typesugar/transformer` installed
 - `skipLibCheck` enabled (warning only)
 - Macro registration
+- Macro packages: warns if the project loads two copies of one, with their versions and folders.
+  `--verbose` lists every one that is loaded
 - unplugin installed (for bundlers)
 - Package version consistency
 

@@ -67,7 +67,7 @@ export function typeNameOf(node: NamedTypeNode): ts.EntityName {
   return ts.isTypeReferenceNode(node) ? node.typeName : node.qualifier;
 }
 
-function isNamedType(node: ts.TypeNode): node is NamedTypeNode {
+export function isNamedType(node: ts.Node): node is NamedTypeNode {
   return (
     ts.isTypeReferenceNode(node) || (ts.isImportTypeNode(node) && node.qualifier !== undefined)
   );
@@ -97,7 +97,7 @@ export function lacksImplicitType(
  * `Show<A>` in the type `Implicit<Show<A>>`, or in a union with that; undefined for another type.
  * For an alias of such a type, its name (`Auto<A>`), which is then reported: it is no typeclass.
  */
-function insideImplicit(
+export function insideImplicit(
   type: ts.TypeNode | undefined,
   checker?: ts.TypeChecker,
   depth = 0

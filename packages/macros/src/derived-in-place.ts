@@ -1,7 +1,7 @@
 /**
  * Instances that `summon` and `= implicit()` derive in place (the deprecated
  * fallback, TS9009), and the TS9001 hint for a type the project doesn't own.
- * Imports nothing from this package, so `typeclass.ts`, `implicits.ts` and
+ * Imports only types from this package, so `typeclass.ts`, `implicits.ts` and
  * `auto-derive.ts` can all import it statically (no cycle).
  *
  * @packageDocumentation
@@ -10,6 +10,7 @@
 import * as ts from "typescript";
 import type { DiagnosticFix, MacroContext } from "@typesugar/core";
 import { topLevelNames, TS9009 } from "@typesugar/core";
+import type { FailureText } from "./instance-messages.js";
 
 /** The (typeclass, type) pairs already warned about, per file transform (its context). */
 const derivedInPlaceWarned = new WeakMap<object, Set<string>>();
@@ -37,43 +38,41 @@ export function freeInstanceName(
   return topLevelNames(sourceFile).has(name) ? `my${name[0].toUpperCase()}${name.slice(1)}` : name;
 }
 
+/** An instance that was derived in place. */
+interface DerivedInPlace {
+  readonly typeclass: string;
+  readonly type: string;
+  /**
+   * The summon is the whole initializer of a top-level const (`export const cloneFeature =
+   * summon<Clone<Feature>>()`), which `derived<...>()` replaces in place.
+   */
+  readonly isInitializer: boolean;
+  /** The fix to offer. */
+  readonly fix: () => DiagnosticFix | undefined;
+  /** What to say of the values that lack only a tag, if any. */
+  readonly untagged: () => FailureText;
+}
+
 /**
  * Warn (TS9009) that `summon` / an `= implicit()` parameter derived an instance
  * in place because none was in scope — once per (typeclass, type) per file.
  * The fallback is deprecated: a later release makes both find-only.
- *
- * @param isInstanceInitializer - the summon is the whole initializer of a
- *   top-level const (`export const cloneFeature = summon<Clone<Feature>>()`),
- *   which `derived<...>()` replaces in place.
- * @param fix - the fix to offer, made only when the warning is emitted.
- * @param untagged - what to say of the values that lack only a tag, if any.
  */
 export function warnDerivedInPlace(
   ctx: MacroContext,
   node: ts.Node,
-  typeclassName: string,
-  typeName: string,
-  isInstanceInitializer: boolean,
-  fix?: () => DiagnosticFix | undefined,
-  untagged: () => {
-    readonly notes: readonly string[];
-    readonly help?: string;
-    readonly fix?: DiagnosticFix;
-  } = () => ({ notes: [] })
+  { typeclass, type, isInitializer, fix, untagged }: DerivedInPlace
 ): void {
   let warned = derivedInPlaceWarned.get(ctx);
   if (!warned) {
     warned = new Set();
     derivedInPlaceWarned.set(ctx, warned);
   }
-  const key = `${typeclassName}<${typeName}>`;
+  const key = `${typeclass}<${type}>`;
   if (warned.has(key)) return;
   warned.add(key);
-  const call = `derived<${typeclassName}<${typeName}>>()`;
-  const builder = ctx
-    .diagnostic(TS9009)
-    .at(node)
-    .withArgs({ typeclass: typeclassName, type: typeName });
+  const call = `derived<${key}>()`;
+  const builder = ctx.diagnostic(TS9009).at(node).withArgs({ typeclass, type });
   const { notes, help, fix: tag } = untagged();
   for (const note of notes) builder.note(note);
   if (help) {
@@ -83,13 +82,13 @@ export function warnDerivedInPlace(
   }
   builder
     .help(
-      isInstanceInitializer
+      isInitializer
         ? `Write \`${call}\` here instead of summon: summon will stop deriving instances in a future release.`
-        : `Declare it once with \`export const ${suggestedInstanceName(typeclassName, typeName)} = ${call};\` ` +
+        : `Declare it once with \`export const ${suggestedInstanceName(typeclass, type)} = ${call};\` ` +
             `in a module of your own, and import that module where the instance is used. ` +
             `summon and implicit() will stop deriving instances in a future release.`
     )
-    .fix(fix?.())
+    .fix(fix())
     .emit();
 }
 
