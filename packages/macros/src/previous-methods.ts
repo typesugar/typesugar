@@ -108,7 +108,8 @@ export function reportExtensionCall(ctx: MacroContext, use: CalledMethod): void 
   if (
     getTypeclassesDeclaringMethod(ctx.program, method).length > 0 ||
     hasSeveralExtensionsNamed(importsOf(ctx), method) ||
-    mayHaveMethod(ctx.typeChecker, receiver.type, method)
+    mayHaveMethod(ctx.typeChecker, receiver.type, method) ||
+    wasInlined(ctx, receiver.expression, method)
   ) {
     reportMethodChange(ctx, use, undefined);
   }
@@ -172,12 +173,20 @@ function methodBefore(ctx: MacroContext, use: CalledMethod): MethodBefore {
   const { program, sourceFile, typeChecker: checker } = ctx;
   const active = activatedMethodTypeclasses(program, sourceFile);
   const chain = receiver.expression && chainStart(receiver.expression);
-  const nullish = nullishFlags(chain ? membersOf(checker.getTypeAtLocation(chain.start)) : []);
+  const nullishOf = (e: ts.Expression): ts.TypeFlags =>
+    nullishFlags(membersOf(checker.getTypeAtLocation(e)));
+  const isCutShort = chain?.before.some((e) => !!nullishOf(e));
+  const nullish = chain ? nullishOf(chain.start) | (isCutShort ? ts.TypeFlags.Undefined : 0) : 0;
   const isMaybe = !!nullish;
   const isLaterInChain = isMaybe && !chain?.isValue;
   const missing = isLaterInChain ? ts.TypeFlags.Undefined : nullish;
-  const asBefore = (type: ts.Type): ts.Type =>
-    isMaybe ? checker.getNullableType(type, missing) : type;
+  // It compared types as they are written: for a `T` that is `Row | null`, `Label<T>` came first.
+  const startType = chain?.isValue ? checker.getTypeAtLocation(chain.start) : undefined;
+  const asBefore = (type: ts.Type): ts.Type => {
+    if (!isMaybe) return type;
+    const isStart = startType !== undefined && checker.getNonNullableType(startType) === type;
+    return checker.getNullableType(isStart ? startType : type, missing);
+  };
   const type = withoutThis(checker, receiver.type);
   const written = isExtend
     ? [...new Set([checker.getBaseTypeOfLiteralType(type), type])]
@@ -227,7 +236,12 @@ function typeclassesDerivedBy(ctx: MacroContext, type: ts.Type): TypeclassRefSet
  * Did 0.5.0 put the body of the value's own `method` here? It took a constant with a type like
  * `Record<string, any>` for an instance, whose type is written the same way (`Eq<Point>`).
  */
-function wasInlined(ctx: MacroContext, value: ts.Expression | undefined, method: string): boolean {
+function wasInlined(
+  ctx: MacroContext,
+  written: ts.Expression | undefined,
+  method: string
+): boolean {
+  const value = written && isAddedNonNull(written) ? written.expression : written;
   if (!value || !ts.isIdentifier(value) || isSyntheticNode(value)) return false;
   if (!mayNameInstance(value)) return false;
   return !!tryExtractInstanceFromSource(ctx, value)?.methods.has(method);
@@ -239,27 +253,50 @@ function nullishFlags(types: readonly ts.Type[]): ts.TypeFlags {
   return flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined);
 }
 
-/**
- * For the value of `it?.label()` or `it?.last.label()`: `it`, which may be `null` or `undefined`, and
- * whether that is the value itself.
- */
-function chainStart(
-  value: ts.Expression
-): { readonly start: ts.Expression; readonly isValue: boolean } | undefined {
+/** The chain that the value of a call is in: `it?.label()`, `it?.last.label()`. */
+interface ChainStart {
+  /** What is before its last `?.`, which may be `null` or `undefined`: `it`. */
+  readonly start: ts.Expression;
+  /** Is that the value itself? */
+  readonly isValue: boolean;
+  /**
+   * What is before the `?.`s in `start`, where its type doesn't show that they can cut the chain
+   * short: `it` for `it?.find()?.label()`.
+   */
+  readonly before: readonly ts.Expression[];
+}
+
+function chainStart(value: ts.Expression): ChainStart | undefined {
   if (isSyntheticNode(value)) return undefined;
   const parent = value.parent as ts.Expression;
   const isWritten = ts.isCallExpression(parent) && isWrittenChain(parent);
   const question = questionOf(isWritten ? parent.expression : parent);
-  if (!isWritten) return question && { start: question.expression, isValue: question === parent };
-  // `label(it!)` is written for the first, and `label(it!.last)` for the second.
-  let written: ts.Expression | undefined;
-  for (let e = value; isLink(e) || ts.isNonNullExpression(e); e = e.expression) {
-    if (ts.isNonNullExpression(e)) written = e.expression;
+  if (!isWritten) {
+    return question && { start: question.expression, isValue: question === parent, before: [] };
   }
-  if (!written) return undefined;
-  // What TypeScript narrows is before the arguments again, not narrowed yet: `it?.constructor…`.
-  const start = question && isReference(written) ? question.expression : written;
-  return { start, isValue: ts.isNonNullExpression(value) && value.expression === written };
+  // `label(it!)` is written for the first, and `label(it!.last)` for the second.
+  let added: ts.NonNullExpression | undefined;
+  for (let e = value; isLink(e) || ts.isNonNullExpression(e); e = e.expression) {
+    if (isAddedNonNull(e)) added = e;
+  }
+  if (!added) return undefined;
+  // TypeScript narrows by what is before the arguments, and has it there not narrowed yet:
+  // `it?.constructor…` for `label(it!)`, and `it?.find.constructor…` for `label(it?.find()!)`.
+  const asked: ts.Expression[] = [];
+  for (let q = question; q; q = questionOf(q.expression)) {
+    if (isReference(q.expression)) asked.push(q.expression);
+  }
+  const start = added.expression;
+  const isValue = added === value;
+  const [last] = asked;
+  return last && isReference(start)
+    ? { start: last, isValue, before: [] }
+    : { start, isValue, before: asked };
+}
+
+/** Is `e` the `it!` that typesugar writes for `it?.label()`, and no `!` of the source? */
+function isAddedNonNull(e: ts.Expression): e is ts.NonNullExpression {
+  return ts.isNonNullExpression(e) && !isSyntheticNode(e) && !sourceTextOf(e).endsWith("!");
 }
 
 /** What 0.5 called where `now` is called. */

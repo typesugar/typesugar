@@ -80,7 +80,10 @@ const compilerOptions: ts.CompilerOptions = {
   skipLibCheck: true,
 };
 
-function createProgram(files: Files, options: ts.CompilerOptions = compilerOptions): ts.Program {
+export function createProgram(
+  files: Files,
+  options: ts.CompilerOptions = compilerOptions
+): ts.Program {
   const byAbs: Files = {
     [path.join(ROOT, "node_modules/@types/geojson/index.d.ts")]: GEOJSON,
     [path.join(ROOT, "node_modules/@types/geojson/package.json")]:

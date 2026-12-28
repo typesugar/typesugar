@@ -289,7 +289,7 @@ describe.skipIf(!hasBuild)("typesugar check", () => {
         return texts[file].split("\n")[+line - 1].startsWith("export let r");
       };
       const said = foundLines(output);
-      // TS9054 has tests of its own, below.
+      // remove-in 0.7.0: the filter. TS9054 has tests of its own, below.
       expect(said.filter((e) => isUse(e) && !e.endsWith("TS9054"))).toEqual(errors.sort());
     }
   );
@@ -1125,7 +1125,7 @@ export { either };`;
         expect(run(transformAll(files).code, "main.ts").is).toEqual(["own", "own"]);
       }
       expect(said(own)).toEqual([]);
-      // 0.5 called an import with a long tag.
+      // remove-in 0.7.0: the change. 0.5 called an import with a long tag.
       const change = expect.stringContaining(
         "[TS9054] This label() now calls the value's own. typesugar 0.5 used either"
       );
@@ -1344,6 +1344,7 @@ export const is = [...out, f().size()];\n`;
     { timeout: CLI_TIMEOUT },
     async () => {
       const { output } = await project("types", texts).cli("check");
+      // remove-in 0.7.0: the filter
       const errors = foundLines(output).filter((e) => !e.endsWith("TS9054"));
       expect(errors).toEqual(
         NAMES.flatMap((name) => {
@@ -1419,6 +1420,7 @@ export const all = [
     expect(about("TS9052")).toEqual(after("ambiguous"));
     expect(about("there is no Name instance")).toEqual(after("there is none"));
     expect(about("Name<string>`")).toEqual(after("only for a union"));
+    // remove-in 0.7.0: this, with `w` above
     expect(about("TS9054")).toEqual(after("TS9054"));
     expect(places).toHaveLength(6);
   });
@@ -1470,6 +1472,7 @@ export const is = [
     expect(errors.filter((d) => d.severity === "error").map((d) => d.line)).toEqual([9, 10, 11]);
   });
 
+  // remove-in 0.7.0: this
   it("TS9054 where 0.5 used a constant of the file without a tag, only if the syntax was there", () => {
     const own = `const mine: Show<M> = { show: () => "mine" };`;
     const files = (imports: string): Files => ({
@@ -1502,6 +1505,7 @@ export const is = [
   extend(n).who(),
 ];`,
     };
+    // remove-in 0.7.0: the two TS9054
     const { located } = transformAll(files);
     const codes = located["main.ts"].map((d) => `${d.line} ${/TS9\d+/.exec(d.message)?.[0]}`);
     expect(codes).toEqual(["10 TS9054", "10 TS9001", "11 TS9054", "11 TS9001"]);
@@ -1531,6 +1535,7 @@ export const is = b.show(2);`;
     expect(shows(files)).toBe("far");
   });
 
+  // remove-in 0.7.0: this
   it("TS9054 names the import that 0.5 called, whichever comes first", () => {
     const instances = far("/** @impl */ ", "bare") + far("/** @impl Show<M> */ ", "long");
     const imports = `import { bare, long, type M } from "./far.js";`;
@@ -2273,7 +2278,9 @@ export const is = [() => extend(new Date(0)).who()];`,
       expect.stringContaining("[TS9001] No instance found for `Name<Date>`"),
     ]);
     expect(errors("")).toEqual([
-      expect.stringContaining("extend(new Date(0)).who(): 'Date' has no method 'who'"),
+      expect.stringMatching(
+        /^error: extend\(new Date\(0\)\)\.who\(\): .* 'who' is declared only in a/
+      ),
     ]);
   });
 });

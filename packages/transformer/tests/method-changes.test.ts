@@ -1,0 +1,125 @@
+// remove-in 0.7.0: this file, with TS9054
+/**
+ * TS9054 for a call of a method on an optional chain that ran something else in typesugar 0.5
+ * (PEP-073, "Moving to the tag"). What 0.5 ran was read off the published 0.5.0.
+ * `method-instances.test.ts` has the calls on a plain value.
+ */
+import * as path from "node:path";
+import { describe, expect, it } from "vitest";
+import { transformCode } from "@typesugar/transformer-core";
+import {
+  createProgram,
+  mainOf,
+  ROOT,
+  run,
+  transformAll,
+  type Files,
+} from "./external-types-harness.js";
+
+const ROWS = `/** @typeclass */ export interface Label<A> { label(a: A): string }
+/** @syntax-methods Label */ export const __typesugar_syntax_methods_Label = true;
+export interface Row { last: Row | null; next(): Row; prev(): Row | null }
+export type Maybe = Row | null;
+export const label = (row: Row): string => (void row, "the function");
+`;
+const instance = (name: string, type: string): string =>
+  `/** @impl */ export const ${name}: Label<${type}> = { label: () => "${name}" };\n`;
+
+/** What `is` of main.ts is, and what is said of it. */
+function both(files: Files): { is: unknown; says: string[] } {
+  const { code, diagnostics } = transformAll(files);
+  return { is: run(code, "main.ts").is, says: diagnostics["main.ts"] };
+}
+
+/** What `use` runs for a `row` of a type, and what is said of it. */
+function ranBy(use: string, row: string, instances: Record<string, string>) {
+  const names = Object.keys(instances).join(", ");
+  return both({
+    "rows.ts":
+      ROWS +
+      Object.entries(instances)
+        .map(([name, type]) => instance(name, type))
+        .join(""),
+    "main.ts": `import { label, ${names}, type Maybe, type Row } from "./rows.js";
+void [label, ${names}];
+const it: Row = { last: null, next: () => it, prev: () => it };
+it.last = it;
+const use = (row: ${row}) => ${use};
+export const is = use(it);
+export type _ = Maybe;`,
+  });
+}
+
+describe("a function is called where 0.5 used an instance for a value that may be missing", () => {
+  it.each([
+    // The chain can end before the call that gives the value.
+    ["row?.next()?.label()", "Row | undefined", "Row | undefined"],
+    ["row?.prev()?.label()", "Maybe", "Row | null | undefined"],
+    ["row?.next().next()?.label()", "Row | undefined", "Row | undefined"],
+    ["row?.next().last?.label()", "Row | undefined", "Row | null | undefined"],
+    // This `!` is in the source. Only one that typesugar adds is where a `?.` was.
+    ["row!.last?.label()", "Row", "Row | null"],
+    ["row!.prev()?.label()", "Row", "Row | null"],
+  ])("%s, for %s", (use, row, type) => {
+    const { is, says } = ranBy(use, row, { maybe: type });
+    expect(is).toBe("the function");
+    expect(says).toEqual([
+      expect.stringContaining(
+        "This label() now calls the function label. typesugar 0.5 used maybe\n"
+      ),
+    ]);
+  });
+
+  it("nothing where 0.5 had an error, as the value may be null too", () => {
+    const use = "row?.next().last?.label()";
+    const { is, says } = ranBy(use, "Row | undefined", { maybe: "Row | undefined" });
+    expect({ is, says }).toEqual({ is: "the function", says: [] });
+  });
+
+  it("the instance whose type is written as the value's, of two for one type", () => {
+    const { says } = ranBy("row?.label()", "Maybe", { spelled: "Row | null", named: "Maybe" });
+    expect(says).toEqual([expect.stringContaining("typesugar 0.5 used named\n")]);
+  });
+});
+
+it.each(["Record<string, any>", "Map<string, any>"])(
+  "a function is called where 0.5 called the constant's own method, for %s",
+  (type) => {
+    const { is, says } = both({
+      "who.ts": `export const who = (x: ${type}): string => (void x, "the function");`,
+      "main.ts": `import { who } from "./who.js";
+void who;
+const x: ${type} = { who: () => "own" } as any;
+export const is = x?.who();`,
+    });
+    expect(is).toBe("the function");
+    expect(says).toEqual([
+      expect.stringContaining(
+        "This who() now calls the function who. typesugar 0.5 called the value's own"
+      ),
+    ]);
+  }
+);
+
+it("where the transformer runs by itself, as under ts-patch", () => {
+  const files: Files = {
+    "marks.ts": `/** @typeclass */ export interface Mark<A> { mark(a: A): string }
+/** @impl Mark<string | null> */ export const wide: Mark<string | null> = { mark: () => "wide" };
+export function mark<A>(self: Iterable<A>): string { return "function"; }`,
+    "main.ts": `import { mark, wide } from "./marks.js";
+void [mark, wide];
+const x = "a" as string;
+export const is = x.mark();`,
+  };
+  const fileName = path.join(ROOT, "main.ts");
+  const { code, diagnostics } = transformCode(files["main.ts"], {
+    fileName,
+    program: createProgram(files),
+  });
+  expect(code).toContain("mark(x)");
+  const message = expect.stringContaining(
+    "This mark() now calls the function mark. typesugar 0.5 used wide"
+  );
+  expect(diagnostics?.map((d) => d.message)).toEqual([message]);
+  expect(mainOf(files).said).toEqual(message);
+});
