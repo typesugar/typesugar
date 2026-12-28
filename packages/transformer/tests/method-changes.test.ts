@@ -194,6 +194,47 @@ export const is = c.go("");`,
   ])("nothing where the same runs: %s, with %o", (use, has, runs) => {
     expect(both(main(use, has))).toEqual({ is: runs, says: [] });
   });
+
+  // `extend` calls the function all the same, by another name.
+  const imported = {
+    "ext.ts": `export const show = (x: object): string => (void x, "the function");`,
+  };
+  const own = `/** @extension */ export function show(x: object): string { return void x, "the function"; }`;
+  const onEntry = (files: Files, head: string, value: string, use: string): Files => ({
+    ...files,
+    "main.ts": `import { extend } from "typesugar";
+${head}
+const row: { [name: string]: any; id: number } = ${value};
+export const is = ((show: string) => ${use})("");`,
+  });
+  describe.each([
+    ["an import", imported, `import { show } from "./ext.js"; void show;`],
+    ["of the file", {}, own],
+  ])("%s, for a value that may have the method", (_, files, head) => {
+    const value = `{ id: 1, show: () => "own" }`;
+
+    it("runs as in 0.5, and nothing is said", () => {
+      expect(both(onEntry(files, head, value, "extend(row).show()"))).toEqual({
+        is: "the function",
+        says: [],
+      });
+    });
+
+    it("comes before an entry whose body 0.5 put in, and that is said", () => {
+      const main = onEntry(files, head, value, "extend(row).show()");
+      const record = main["main.ts"].replace(
+        "{ [name: string]: any; id: number }",
+        "Record<string, any>"
+      );
+      const { is, says } = both({ ...main, "main.ts": record });
+      expect(is).toBe("the function");
+      expect(says).toEqual([
+        expect.stringContaining(
+          "This show() now calls the function show. typesugar 0.5 called the value's own"
+        ),
+      ]);
+    });
+  });
 });
 
 describe("0.5 put the body of an entry of a constant in place of the call", () => {

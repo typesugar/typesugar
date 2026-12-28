@@ -93,7 +93,8 @@ export function reportMethodChange(
     const { method, receiver, at, argumentCount } = left ?? use;
     // What `extend(x)` is for has to be known.
     if (use.isExtend && receiver.type.flags & ts.TypeFlags.Any) return "error";
-    const extension = extensionNow(importsOf(ctx), at, method, receiver.type, argumentCount);
+    const asked = [method, receiver.type, argumentCount] as const;
+    const extension = extensionNow(importsOf(ctx), at, !!use.isExtend, ...asked);
     if (extension === "ambiguous") return "error";
     if (extension) return { extension };
     // For `use` itself the caller has looked, or the value declares the method.
@@ -428,6 +429,24 @@ interface CalledExtension {
   readonly isHidden?: boolean;
 }
 
+type FoundExtension = CalledExtension | "ambiguous" | undefined;
+
+/**
+ * What `find` gives at the call. `extend(x).label()` goes on to the top of the file, as the rewrite does:
+ * it calls the function also where a parameter or a local has its name.
+ */
+function orHidden(
+  { sourceFile }: ExtensionImportEnv,
+  at: ts.Node,
+  isExtend: boolean,
+  find: (at: ts.Node) => FoundExtension
+): FoundExtension {
+  const found = find(at);
+  if (found || !isExtend) return found;
+  const hidden = find(sourceFile);
+  return typeof hidden === "object" ? { ...hidden, isHidden: true } : hidden;
+}
+
 /** `label`, for a receiver of a type, with this many arguments. */
 type AskedExtension = readonly [
   method: string,
@@ -442,17 +461,20 @@ type AskedExtension = readonly [
 function extensionNow(
   env: ExtensionImportEnv,
   at: ts.Node,
+  isExtend: boolean,
   ...asked: AskedExtension
-): CalledExtension | "ambiguous" | undefined {
-  const own = ownExtension(env, at, ...asked);
-  if (own) return own;
-  const matches = importedExtensions(env, ...asked);
-  const { match } = chooseExtensionMatch(
-    matches.filter((m) => isInScope(env, at, asked[0], m.ext.qualifier))
-  );
-  // One that only offers the method is for the lookup.
-  if (!match || match.ext.offers) return undefined;
-  return { name: writtenName(match.ext), instance: match.instance };
+): FoundExtension {
+  return orHidden(env, at, isExtend, (at) => {
+    const own = ownExtension(env, at, ...asked);
+    if (own) return own;
+    const matches = importedExtensions(env, ...asked);
+    const { match } = chooseExtensionMatch(
+      matches.filter((m) => isInScope(env, at, asked[0], m.ext.qualifier))
+    );
+    // One that only offers the method is for the lookup.
+    if (!match || match.ext.offers) return undefined;
+    return { name: writtenName(match.ext), instance: match.instance };
+  });
 }
 
 /**
@@ -466,25 +488,25 @@ function extensionBefore(
     isExtend,
     isLaterInChain,
   }: {
-    /** For `extend(x).label()` it was the import also where a parameter or a local has its name. */
     readonly isExtend: boolean;
     /** The receiver is `it?.last`. Its `undefined` is one of the checker's own, which no instance was for. */
     readonly isLaterInChain: boolean;
   },
   ...asked: AskedExtension
-): CalledExtension | "ambiguous" | undefined {
+): FoundExtension {
   const before = { ...env, isBefore: true };
-  const own = ownExtension(before, at, ...asked);
-  if (own) return own;
-  const instance = isLaterInChain ? undefined : importedInstanceBefore(before, ...asked);
-  const others = importedExtensions(before, ...asked).filter((m) => !m.instance && !m.ext.offers);
-  const { match, ambiguous } = chooseExtensionMatch(others);
-  if (instance ? match : ambiguous) return "ambiguous";
-  const qualifier = instance?.exportName ?? match?.ext.qualifier;
-  const isHidden = !isInScope(env, at, asked[0], qualifier);
-  if (isHidden && !isExtend) return undefined;
-  if (instance) return { name: `${instance.exportName}.${asked[0]}`, instance, isHidden };
-  return match && { name: writtenName(match.ext), isHidden };
+  return orHidden(env, at, isExtend, (at) => {
+    const own = ownExtension(before, at, ...asked);
+    if (own) return own;
+    const instance = isLaterInChain ? undefined : importedInstanceBefore(before, ...asked);
+    const others = importedExtensions(before, ...asked).filter((m) => !m.instance && !m.ext.offers);
+    const { match, ambiguous } = chooseExtensionMatch(others);
+    if (instance ? match : ambiguous) return "ambiguous";
+    const qualifier = instance?.exportName ?? match?.ext.qualifier;
+    if (!isInScope(env, at, asked[0], qualifier)) return undefined;
+    if (instance) return { name: `${instance.exportName}.${asked[0]}`, instance };
+    return match && { name: writtenName(match.ext) };
+  });
 }
 
 /** Does `label`, or `format` of `format.label`, mean the import at `at`, and no parameter or local? */
