@@ -441,7 +441,8 @@ shortestPath(links, 1, 4); // [1, 2, 4]
 - **`successors(g)`** is called once per search, and the function it returns once per node. If the graph has no index of its
   edges, build one there.
 - **`edgeSource` and `edgeTarget`** get the graph too, because an edge may be only a key.
-- **`WeightedGraphLike<G, N, E, W>`** adds `edgeWeight(g, edge)`, which `dijkstra` needs.
+- **`WeightedGraphLike<G, N, E, W>`** adds `edgeWeight(g, edge)`, which `dijkstra` needs. The other algorithms look
+  for a `GraphLike`, so declare that as well.
 
 Two nodes are the same when `Eq<N>` says so, and `Hash<N>` has to agree with it. For numbers and strings both are there. For
 nodes that are objects, derive them: `/** @derive(Eq, Hash) */`, with `import type { Eq, Hash } from "@typesugar/std";`.
