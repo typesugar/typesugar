@@ -501,6 +501,8 @@ function mayHavePlace(value: ts.Node): boolean {
   const { parent } = value;
   const holder = holderOf(value);
   if (holder) return saysType(holder) || mayHavePlace(holder);
+  // The checker would compare all of `Generator` with what is iterated, and what that gives isn't known.
+  if (ts.isYieldExpression(parent) && parent.asteriskToken) return false;
   if (ts.isReturnStatement(parent) || ts.isYieldExpression(parent)) {
     const around = ts.findAncestor(parent, ts.isFunctionLike);
     if (!around) return false;
