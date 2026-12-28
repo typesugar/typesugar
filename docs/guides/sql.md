@@ -481,15 +481,11 @@ interface Put<A> {
 ```typescript
 import { Meta } from "@typesugar/sql";
 
-// Meta<A> combines Get<A> and Put<A> for bidirectional mapping
-interface Meta<A> {
-  readonly get: (value: unknown) => A | null;
-  readonly unsafeGet: (value: unknown) => A;
-  readonly put: (value: A) => unknown;
-  readonly sqlTypes: readonly SqlTypeName[];
-  readonly sqlType: SqlTypeName;
-}
+// Meta<A> reads and writes a column
+interface Meta<A> extends Get<A>, Put<A> {}
 ```
+
+You can pass a `Meta` wherever a `Get` or a `Put` is asked for.
 
 ### Built-in Primitive Instances
 
@@ -522,6 +518,12 @@ Meta.array(Meta.int); // number[]
 Meta.jsonAs<MyType>(); // Typed JSON
 Meta.imap(Meta.string, parse, serialize); // Transform both directions
 ```
+
+With the transformer, `summon<Get<string>>()` gives `Get.string`, and a parameter `get: Get<A> = implicit()` is filled in. That works for `string`, `number`, `bigint`, `boolean`, `Date` and `Buffer`, and for arrays of these. In three cases you have to help:
+
+- **`int`, `dateOnly`, `uuid` and `json` are never chosen for you.** `Get.int` is for `number`, as `Get.number` is, and only one can be the default; `Get.json` is for `unknown`. Pass the one you want: `Read.column("age", Get.int)`.
+- **Your own instance for one of the six types, such as a `Get<string>` that trims, is only used in the file that declares it.** In another file that imports `Get`, pass it by hand. If you import it by name and don't pass it, you get an error (TS9052). If you only write `import "./mine.js"`, `Get.string` is used and nothing tells you.
+- **For a `Buffer` value, say `Buffer` at the call.** `Buffer.from`, `Buffer.alloc` and `readFileSync` give a `Buffer<ArrayBuffer>`, which TypeScript treats as another type. With `function bind<A>(value: A, put: Put<A> = implicit())`, write `bind<Buffer>(bytes)`; `bind(bytes)` is an error.
 
 ### Get/Put Combinators
 
@@ -983,6 +985,12 @@ instances have been tested with the driver, but not yet on a MySQL server.
 
 Without the entry's import, the call is an error ([TS9001](/errors/TS9001)). A pool passed to
 `fromConnection` is one too, because statements in a transaction could then run on different connections.
+
+<!-- remove-in 0.7.0: "isn't reported, and throws when it runs"; without DbConnection's overloads it is TS9018 -->
+
+The instance goes into a call. To give the function to other code, write one that calls it:
+`(pool: Pool) => Transactor.fromPool(pool)`. `Transactor.fromPool` or `Transactor.fromConnection` itself,
+where a function that takes only the pool or client is wanted, isn't reported, and throws when it runs.
 
 **Pass the instance yourself**, the name in the last two columns, as the second argument:
 `Transactor.fromPool(new pg.Pool(), pgPool)`, with `pgPool` from `@typesugar/sql/pg`, in two cases:

@@ -24,21 +24,12 @@ import {
   Update,
   type SqlParam,
 
-  // SQL typeclasses (Get, Put, Meta, Read, Write, Codec are available but not
-  // demonstrated directly - they're used internally by deriveRead/Write/Codec)
+  // SQL typeclasses (Get, Put, Read, Write and Codec are in typeclasses-example.ts)
+  Meta,
   toSnakeCase,
   deriveRead,
   deriveWrite,
   deriveCodec,
-
-  // Primitive Meta instances
-  stringMeta,
-  numberMeta,
-  intMeta,
-  booleanMeta,
-  nullable,
-  optional,
-  arrayMeta,
 
   // Typed fragments (TypedQuery, TypedUpdate, and combinators like andTyped,
   // orTyped, commasTyped, etc. are available for advanced composition)
@@ -232,34 +223,34 @@ typeAssert<Extends<typeof typedUpdate, Update>>();
 // Meta combines Get (read from SQL) and Put (write to SQL) for a single column.
 // Primitive instances are provided for common types.
 
-// stringMeta: string ↔ TEXT
-assert(stringMeta.get("hello") === "hello");
-assert(stringMeta.put("world") === "world");
+// Meta.string: string ↔ TEXT
+assert(Meta.string.get("hello") === "hello");
+assert(Meta.string.put("world") === "world");
 
-// numberMeta: number ↔ NUMERIC
-assert(numberMeta.get(42) === 42);
-assert(numberMeta.put(3.14) === 3.14);
+// Meta.number: number ↔ NUMERIC
+assert(Meta.number.get(42) === 42);
+assert(Meta.number.put(3.14) === 3.14);
 
-// intMeta: rounds to integer
-assert(intMeta.get(42) === 42);
+// Meta.int: rounds to integer
+assert(Meta.int.get(42) === 42);
 
-// booleanMeta: boolean ↔ BOOLEAN
-assert(booleanMeta.get(true) === true);
-assert(booleanMeta.put(false) === false);
+// Meta.boolean: boolean ↔ BOOLEAN
+assert(Meta.boolean.get(true) === true);
+assert(Meta.boolean.put(false) === false);
 
-// nullable() wraps a Meta to handle NULL
-const nullableMeta = nullable(stringMeta);
+// Meta.nullable() wraps a Meta to handle NULL
+const nullableMeta = Meta.nullable(Meta.string);
 assert(nullableMeta.get(null) === null);
 assert(nullableMeta.get("hello") === "hello");
 assert(nullableMeta.put(null) === null);
 
-// optional() wraps to handle undefined
-const optionalMeta = optional(numberMeta);
+// Meta.optional() wraps to handle undefined
+const optionalMeta = Meta.optional(Meta.number);
 assert(optionalMeta.get(undefined) === undefined);
 assert(optionalMeta.get(42) === 42);
 
-// arrayMeta() for array columns
-const arrayOfStrings = arrayMeta(stringMeta);
+// Meta.array() for array columns
+const arrayOfStrings = Meta.array(Meta.string);
 const arr = arrayOfStrings.get(["a", "b", "c"]);
 assert(Array.isArray(arr) && arr.length === 3);
 
@@ -270,9 +261,9 @@ assert(Array.isArray(arr) && arr.length === 3);
 // deriveRead() generates a Read instance from each field's column config: its
 // Meta, and optionally the column name (default: the field in snake_case)
 const userColumns = {
-  id: { meta: numberMeta },
-  name: { meta: stringMeta },
-  email: { meta: stringMeta, column: "email_address" },
+  id: { meta: Meta.number },
+  name: { meta: Meta.string },
+  email: { meta: Meta.string, column: "email_address" },
 };
 const userRead = deriveRead<User>(userColumns);
 const userRow = { id: 1, name: "Alice", email_address: "alice@example.com" };
@@ -436,7 +427,7 @@ assert(kept === "effect" && skipped === null);
 // const findById = (id: number) =>
 //   ConnectionIO.query(
 //     sql`SELECT id, name, email FROM users WHERE id = ${id}`.toQuery<User>(),
-//     summon<Read<User>>()
+//     ReadUser
 //   );
 //
 // const updateEmail = (id: number, email: string) =>

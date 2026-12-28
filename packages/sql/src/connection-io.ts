@@ -46,7 +46,8 @@
 // Type-only: typed-fragment.ts imports ConnectionIO (TypedUpdate.run), so a
 // value import here would be a runtime import cycle.
 import type { TypedQuery, TypedUpdate } from "./typed-fragment.js";
-import { Read, SqlRow } from "./meta.js";
+import type { SqlRow } from "./row.js";
+import type { Read } from "./typeclasses.js";
 import type { Implicit } from "@typesugar/macros/runtime";
 import type { Queryable, SelfRunningQueryable } from "./queryable.js";
 import {
