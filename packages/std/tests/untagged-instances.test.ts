@@ -80,14 +80,17 @@ export const sum = par: { a << task; b << task; } yield: a + b;`);
     });
   });
 
-  // 0.5 took one for a group by its name only.
+  // 0.5 took one for a group by its name only. It isn't used with a tag either
+  // when it is for another type of that name.
   it.each([
     ["Result", []],
     ["Ok", [expect.stringContaining("typesugar 0.5 used parOk")]],
+    ["Other.Ok", []],
   ])("seq: with a par: group, beside one for %s", (type, warnings) => {
     const code = `class Ok<A> { constructor(readonly a: A) {} map(f: any): any {} ap(b: any): any {} flatMap(f: any): any {} }
 class Err { map(f: any): any {} ap(b: any): any {} }
 type Result<A> = Ok<A> | Err;
+declare namespace Other { class Ok<A> { a: A; map(f: any): any; ap(b: any): any } }
 declare const ok: Ok<number>;
 /** @impl */
 const flatMapOk: FlatMap<Ok<unknown>> = {} as never;
