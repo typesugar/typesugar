@@ -1,6 +1,6 @@
 # PEP-080: Desugared Files
 
-**Status:** Draft
+**Status:** Accepted (D1 and D2 decided by Dean, 28 December 2026); nothing is built yet
 **Date:** 2026-12-27
 **Author:** Claude (with Dean Povey)
 **Related:** [PEP-050](PEP-050-shipping-typesugar-libraries.md) (shipping a library), [PEP-076](https://github.com/typesugar/typesugar/pull/348) (finds instances, and reports lost ones), [PEP-079](PEP-079-graph-and-collections.md) (the first user)
@@ -28,12 +28,12 @@ export const hasCycles = (g: Graph) => algorithms.hasCycles(g);
 export const topoSort = (g) => algorithms.topoSort(g, graphLike(), eqString, hashString);
 ```
 
-Such a file can be written once PEP-076's Wave 3 is in. **What is missing is the check that it keeps its promise.** This PEP adds two things:
+Such a file can be written already, since PEP-076. **What is missing is the check that it keeps its promise.** This PEP adds two things:
 
 1. **A function that is used as a value gets its instance, or an error.** `[1, 2].map(labelOf)` works in the end, as it does in Rust. Where typesugar can't pass the instance, it says so.
 2. **`import "typesugar/0"`** makes the build fail if something that the file exports still needs typesugar where it is used.
 
-They come in three waves: first the errors, then `typesugar/0`, and last the function that typesugar writes. Dean has decided both questions (**D1**, **D2**).
+They come in three waves: first the errors, then `typesugar/0`, and last the function that typesugar writes. Dean has decided both questions: a function used as a value works in the end (**D1**), and an `@opaque` type is written as its plain type for the user, so `Option<string>` is `string | null` (**D2**).
 
 ## The problem
 
@@ -67,6 +67,8 @@ error TS9018: `labelOf` loses its instance `L` here. A call of it would throw
 Code with that fix stays right when Wave 3 is in. Two fixes write two functions, so a listener that is removed again needs one function with a name. With Wave 3 you write this, and typesugar builds the JavaScript below it:
 
 ```typescript
+function onClick(e: Event, L: Log<Event> = implicit()) { … }
+
 const labels = [1, 2].map(labelOf);
 button.addEventListener("click", onClick);
 button.removeEventListener("click", onClick);
@@ -84,9 +86,9 @@ function onClick$2(e) {
 }
 ```
 
-**How.** It is PEP-076's step for calls, not a second one. In the text that TypeScript checks, `labelOf` becomes `(a) => labelOf(a)`, and the call in it is an ordinary call. TypeScript decides its types, typesugar finds its instance by the usual rules, and errors point at `labelOf`. The output is the only new thing: uses that pass the same constant instances share one function at the end of the file, so `removeEventListener` gets the function that was added.
+**How.** It is PEP-076's step for calls, not a second one. In the text that TypeScript checks, `labelOf` becomes `(a) => labelOf(a)`, and the call in it is an ordinary call. TypeScript decides its types, typesugar finds its instance by the usual rules, and errors point at `labelOf`. Where the function itself says what the place is, as in `pipe(labelOf<number>, …)`, the type is written too: `(a: number) => labelOf(a)`. The fix of Wave 1 does the same. The output is the only new thing: uses that pass the same constant instances share one function at the end of the file, so `removeEventListener` gets the function that was added.
 
-A throwaway version was built and run, without the errors. In these tables, `F` is `(a: number) => string`.
+A throwaway version was built and run, without the errors. In these tables, `F` is `(a: number) => string`. The middle column is from before PEP-076's Wave 4. With it, as on `main`, a use that names the function where it is lost is TS9018 already, without a fix.
 
 **What works with Wave 3.** With Waves 1 and 2, each of them that loses an instance is TS9018, with the fix.
 
@@ -164,7 +166,7 @@ error TS90xx: `topoSort` is exported from a desugared file, but a call of it nee
   = help: export a function for the types that you mean: `(g: Graph) => algorithms.topoSort(g)`
 ```
 
-Fine are instances (`Point.Eq`), typeclasses, and `@extension` functions, which are called as functions.
+Fine are instances such as `Point.Eq` (but not one whose type has an `@opaque` type in it without its `A`, below), typeclasses, and `@extension` functions, which are called as functions.
 
 Parameters and types are found by their declarations, so another name changes nothing. Macros are found as in any file that imports them: from the packages that typesugar has loaded. An entry that passes on from a package that isn't approved gets that error, as any file does.
 
@@ -193,14 +195,15 @@ The JavaScript doesn't change, because the value is a `string` or `null` already
 
 **Where that would not be true, or can't be written, it is an error** that names the export and the reason:
 
-| Code                                                                                                                      | Why                                                                                                            | What to write                                                           |
-| ------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| `find(): Report`, where another file's `Report` has an `Option` in it                                                     | Other files use that declaration too, so it stays as it is                                                     | The type itself: `{ readonly best: Option<string> }`                    |
-| `export { map } from "./option.js"`, `export const get = option.get`, `export type { Option }`                            | The same                                                                                                       | A function, or `export type Word = Option<string>`                      |
-| `Monad<OptionF>`: the type itself as an argument, without its `A`                                                         | The same                                                                                                       | A function for each thing that a user needs                             |
-| A type that asks what it is given: `NonNullable<Option<string>>`, `keyof`, `Option<A>["map"]`, `T extends { map: … } ? …` | The answer changes with the type. `NonNullable<string \| null>` is a `string`, and the value can still be null | The type that the value has                                             |
-| `Option<A> & { tag: 1 }`, `interface X extends Option<A>`                                                                 | A plain type may not allow it, or lose a part by it                                                            | The type that the value has                                             |
-| A tag with a type that its file doesn't export, or that refers to itself                                                  | It has no name in the entry, or no end                                                                         | Export that type. For the second, a function that takes the value apart |
+| Code                                                                                                                                             | Why                                                                                                            | What to write                                                           |
+| ------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `find(): Report`, where another file's `Report` has an `Option` in it                                                                            | Other files use that declaration too, so it stays as it is                                                     | The type itself: `{ readonly best: Option<string> }`                    |
+| `export { map } from "./option.js"`, `export const get = option.get`, `export type { Option }`                                                   | The same                                                                                                       | A function, or `export type Word = Option<string>`                      |
+| `Monad<OptionF>`: the type itself as an argument, without its `A`                                                                                | The same                                                                                                       | A function for each thing that a user needs                             |
+| A type that asks what it is given: `NonNullable<Option<string>>`, `keyof`, `Option<A>["map"]`, `T extends { map: … } ? …`                        | The answer changes with the type. `NonNullable<string \| null>` is a `string`, and the value can still be null | The type that the value has                                             |
+| `Option<A> & { tag: 1 }`, `interface X extends Option<A>`                                                                                        | A plain type may not allow it, or lose a part by it                                                            | The type that the value has                                             |
+| A tag with a type that its file doesn't export, or that refers to itself                                                                         | It has no name in the entry, or no end                                                                         | Export that type. For the second, a function that takes the value apart |
+| A type parameter of your function with the name of one that the tag has itself: `lift<B>(x: B): Cont<B>`, for `@opaque <B>(k: (a: A) => B) => B` | It would mean the other `B`                                                                                    | Another name for yours                                                  |
 
 ```
 error TS90xx: `find` gives its user an `Option<string>`, whose methods need typesugar
@@ -230,8 +233,8 @@ A path called `/0` works in Node 22 (`import` and `require`), TypeScript 5.9, 6.
 
 ## What this changes elsewhere
 
-- **PEP-050** says that a library works at two levels: by its functions without typesugar (`map(option, f)`), and with method calls as well with it. That stays. A desugared file is the first level with a check.
-- **PEP-076** leaves function values out, and says "no change" for `graphs.map(nodeList)`. That is an error with a fix in Wave 1 here, and works in Wave 3. Its Wave 4 can ship first: its TS9018 is an error for code that stays one, or works later.
+- **PEP-050** says that a library works at two levels: by its functions without typesugar (`map(option, f)`), and with method calls as well with it. That stays. A desugared file is the first level with a check, and with plain types: `map(option, f)` takes an `Option` there, and the entry has a `string | null`.
+- **PEP-076** leaves function values out, and says "no change" for `graphs.map(nodeList)`. That is an error with a fix in Wave 1 here, and works in Wave 3. Its Wave 4 has the first TS9018, for code that stays an error or works later.
 
 ## Other languages
 
@@ -258,16 +261,16 @@ I ran the first two.
 
 Each wave has its tests, docs, examples, playground and changeset.
 
-| Wave | What                                                                                                                                                                                                                                                                                 | Size   | Needs                    | Done when                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------ | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1    | **The errors:** TS9018 for each function that loses its instance as a value, also inside another value, with the fix that writes the function                                                                                                                                        | M      | PEP-076's Wave 4         | Each row of the three tables has a test, with either checker, and so has `table as { label: F }`. The fixed code of each row that works later is built and runs. A `check` of PEP-072's generated projects takes at most 1% more instructions                                                                                                                                                                                                                                                                                                         |
-| 2    | **The check:** `import "typesugar/0"` and `@typesugar/core/0`, and the errors for exports. The plain type in place of each `@opaque` one, in the `.d.ts` (**D2**). `@typesugar/graph/0`, for which graph is built with `withTypesugar({ dts: true })`. The guide for library authors | M to L | Wave 1, PEP-079's Wave 2 | Each row of the table of errors has a test, passed on from a file and from a package, and so has each thing that it can't see. So has each row of the table for `@opaque` types, and each case that was tried, with a user without typesugar that is checked and run; and `check` reports the same as `build`. A project with graph installed from its packed file, and without typesugar in its build, checks and runs. It uses `order` as strings                                                                                                   |
-| 3    | **The rewrite:** typesugar writes the function itself, in place of those errors                                                                                                                                                                                                      | S to M | Wave 1                   | Each row that works has a test in `check`, `build`, `watch` and the editor, in TypeScript and JavaScript, with either checker, and what is built runs. The rows that stay errors are still errors. Tests too for two uses that share a function (by another name, through a namespace, in places of other types, and where the call is specialized), for one function in places with different results (`first<A>(a: A): A` for numbers and for strings), for two files, and for an instance from the enclosing function. The same limit for the time |
+| Wave | What                                                                                                                                                                                                                                                                                                                                                                                         | Size   | Needs                    | Done when                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | **The errors:** TS9018 for each function that loses its instance as a value, also inside another value, with the fix that writes the function                                                                                                                                                                                                                                                | M      | Nothing                  | Each row of the three tables has a test, with either checker, and so has `table as { label: F }`. The fixed code of each row that works later is built and runs. A `check` of PEP-072's generated projects takes at most 1% more instructions                                                                                                                                                                                                                                                                                                         |
+| 2    | **The check:** `import "typesugar/0"` and `@typesugar/core/0`, and the errors for exports. The plain type in place of each `@opaque` one, in the `.d.ts` (**D2**). `@typesugar/graph/0`, for which graph is built with `withTypesugar({ dts: true })`. The guide for library authors, which also says when `typesugar-dts-transform` is the better choice (`docs/guides/fp.md` has it today) | M to L | Wave 1, PEP-079's Wave 2 | Each row of the table of errors has a test, passed on from a file and from a package, and so has each thing that it can't see. So has each row of the table for `@opaque` types, and each case that was tried, with a user without typesugar that is checked and run; and `check` reports the same as `build`. A project with graph installed from its packed file, and without typesugar in its build, checks and runs. It uses `order` as strings                                                                                                   |
+| 3    | **The rewrite:** typesugar writes the function itself, in place of those errors                                                                                                                                                                                                                                                                                                              | S to M | Wave 1                   | Each row that works has a test in `check`, `build`, `watch` and the editor, in TypeScript and JavaScript, with either checker, and what is built runs. The rows that stay errors are still errors. Tests too for two uses that share a function (by another name, through a namespace, in places of other types, and where the call is specialized), for one function in places with different results (`first<A>(a: A): A` for numbers and for strings), for two files, and for an instance from the enclosing function. The same limit for the time |
 
 **Risks**
 
 - **Comparing types ourselves,** if Wave 1 has to. PEP-076 tried to copy TypeScript's comparison for another question and dropped it, because it kept giving other answers. The question is smaller here, but members, overloads and unions have to be paired in the same way. Where two types can't be paired, it says nothing, and the guide lists the case.
-- **Speed.** Waves 1 and 3 have to find the type of each name that is used as a value, and Wave 1 looks at each place too. In four of our packages, that search took 0.3 to 1.6 seconds for every file before a check, about as long as the check. Nearly all of it is work that a check does too, so a check after it is faster. Only files that can reach a function with an instance parameter are searched, as PEP-076 does for calls. With Wave 3, a file with such a use needs one more program.
+- **Speed.** Waves 1 and 3 have to find the type of each name that is used as a value, and Wave 1 looks at each place too. In four of our packages, that search took 0.3 to 1.6 seconds for every file before a check, between half as long as the check and a little longer than it. Nearly all of it is work that a check does too, so a check after it is faster. Only files that can reach a function with an instance parameter are searched, as PEP-076 does for calls. With Wave 3, a file with such a use needs one more program.
 - **Types without an end**, such as `interface T<A> { next: T<A[]> }`. The check has to stop at a depth, and say so for an export.
 
 ## Left out
@@ -276,6 +279,8 @@ Each wave has its tests, docs, examples, playground and changeset.
 - **Checking the built JavaScript** for a macro that was left in it. No tool of ours does that yet.
 
 ## Decisions
+
+Both are made, and no other question is open for Dean. How Wave 1 finds a loss is still to be tried ([above](#a-function-used-as-a-value)).
 
 ### D1: What happens to a function that is used as a value? (decided)
 

@@ -259,7 +259,7 @@
           title: "The author writes 0.ts",
           tag: "topoSort = (g: Graph) => algorithms.topoSort(g)",
           wave: "Input",
-          today: "It can be written like this on PEP-076's Wave 3. Nothing checks it.",
+          today: "It can be written like this, since PEP-076. Nothing checks it.",
           prop: 'The same, and the file starts with <code>import "@typesugar/core/0"</code>, or <code>"typesugar/0"</code>.',
           inputs: "The library's functions, which work for many types.",
           outputs: "A function for the types that this entry is for.",
@@ -276,7 +276,7 @@
           fill: "--w4",
           title: "typesugar fills in the calls",
           tag: "algorithms.topoSort(g, graphLike(), eqString, …)",
-          wave: "PEP-076, Wave 3",
+          wave: "PEP-076, built",
           today: "The same.",
           prop: "No change. There is no second way to find an instance.",
           inputs: "The calls in the file.",
@@ -291,12 +291,12 @@
           w: 320,
           h: 54,
           fill: "--w2",
-          title: "Is a function used as a value?",
+          title: "Does a function lose its instance?",
           tag: "links.map(labelOf)",
           wave: "An error in Wave 1 (M), works in Wave 3 (S to M)",
           today:
-            "<code>map(labelOf)</code> is TS2345. <code>const f: F = labelOf</code> passes, and a call of it throws.",
-          prop: "Wave 1: TS9018, with a fix that writes <code>(a) => labelOf(a)</code> into the code. Wave 3: typesugar writes it itself, in the text that TypeScript checks. The call in it gets its instance as any call does.",
+            "<code>map(labelOf)</code> is TS2345, and <code>const f: F = labelOf</code> is TS9018, without a fix. Inside another value (<code>table</code>), it passes, and a call throws.",
+          prop: "Wave 1: TS9018, with a fix that writes <code>(a) => labelOf(a)</code> into the code. Wave 3: typesugar writes it itself, in the text that TypeScript checks, so fewer functions lose one. The call in it gets its instance as any call does.",
           inputs:
             "A function with an instance parameter, in a place that says what it is called with. In every file, not only in desugared ones.",
           outputs:
@@ -330,7 +330,7 @@
           y: 420,
           w: 320,
           h: 54,
-          fill: "--today",
+          fill: "--w3",
           title: "The file is built",
           tag: "0.js and 0.d.ts",
           wave: "Changed in Wave 2 (M to L)",
@@ -380,7 +380,7 @@
             "Each value in a place with a type: <code>const api: { label: F } = table</code>.",
           outputs: "The error names the function, its instance and what to write.",
           decisions:
-            "Also with Wave 3, nothing is written for a function that uses <code>this</code>, a generic place, one with overloads, or a function inside a value.",
+            "Also with Wave 3, nothing is written for a class, a function that uses <code>this</code>, a variable that can change, an object's member, a generic place, one with overloads, or a function that is already inside a value.",
           checks: "A test for each row of the PEP's table.",
         },
         {
@@ -394,7 +394,7 @@
           tag: "and says what to write",
           wave: "New in Wave 2 (M to L)",
           today: "It passes.",
-          prop: "The error names the export, and what typesugar passes to it.",
+          prop: "The error names the export and why it needs typesugar: an instance that typesugar passes, a macro, or an <code>@opaque</code> type that can't be written plainly.",
           inputs: "An export that still needs typesugar.",
           outputs: "An error for each such export.",
           decisions: "None.",
@@ -447,7 +447,7 @@
         el("path", { d, class: "edge" + (dashed ? " dashed" : "") }, edges);
       const label = (x, y, t) => (el("text", { class: "elabel", x, y }, edges).textContent = t);
       side("M570,247 H636");
-      label(588, 239, "can't");
+      label(592, 239, "yes");
       side("M570,347 H636");
       label(592, 339, "yes");
       const panel = document.getElementById("panel");

@@ -94,12 +94,12 @@ A throwaway build on Wave 3: `labelOf` as a value becomes `((a) => labelOf(a))` 
 | The desugared entry                      | `export const topoSort: (g: Graph) => Order<string> = algorithms.topoSort`                                                                                                             |
 | Tools                                    | `check`, `build` and a clean `.d.ts`; a JavaScript file (also `pipe(fmtNum, g)`); our editor plugin: hover, go to definition, references, and errors at `labelOf`                      |
 
-| Doesn't get a function                                                                                                        | What it needs                                        |
-| ----------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
-| A function already in a value: `table`, a `Map` that was made first                                                           | TS9018                                               |
-| A place with overloads, a rest parameter, members or its own type parameters, or a union of functions; a function with `this` | TS9018                                               |
-| `pipe(labelOf, …)` and `memo(labelOf)`, where nothing says the type                                                           | TS9001 for `Label<unknown>` today: `labelOf<number>` |
-| A variable that can change, a parameter, an object's member (`o.labelOf`), a class                                            | TS9018. Wave 4 of PEP-076 says what to write         |
+| Doesn't get a function                                                                                                        | What it needs                                               |
+| ----------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| A function already in a value: `table`, a `Map` that was made first                                                           | TS9018                                                      |
+| A place with overloads, a rest parameter, members or its own type parameters, or a union of functions; a function with `this` | TS9018                                                      |
+| `pipe(labelOf, …)` and `memo(labelOf)`, where nothing says the type                                                           | TS9001 for `Label<unknown>` in the trial: `labelOf<number>` |
+| A variable that can change, a parameter, an object's member (`o.labelOf`), a class                                            | TS9018. Wave 4 of PEP-076 says what to write                |
 
 **Which function it is**, run: `add` and `remove` of a listener leave 0, and 1 with an arrow at each of them. `a === b` for two uses in a file. So it is for `labelOf` and `import { labelOf as again }`, and for a place that takes an `Ev1` and one that takes an `Ev2`: `add(onClick)` and `del(onClick)` leave nothing. In two files, `f === g` is false. `Set<unknown>.has(labelOf)` is false after `Set<F>.add(labelOf)`. In place, and new for each run: where the enclosing function has the instance as a parameter, or where the type is only known inside a function.
 
