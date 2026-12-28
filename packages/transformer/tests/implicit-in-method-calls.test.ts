@@ -1928,4 +1928,37 @@ export const show = (a, S = implicit()) => S.show(a);\n`;
   ])("is right where the comment has the instance: %s", (_, comment) =>
     expect(errorsOf(comment)).toEqual({})
   );
+
+  // TypeScript combines the two signatures, and makes the parameters itself.
+  const oneOf = (name: string, a: string, instance: string) =>
+    `/** @callback ${name}\n * @param {${a}} a\n * @param {${SHOW}} ${instance}\n * @returns {string} */\n`;
+  const ofUnion = (instance: string) =>
+    `${oneOf("A", "number", instance)}${oneOf("B", '1|"x"', instance)}/** @type {A|B} */`;
+
+  it("has to show the instance in a union of callbacks too", () => {
+    expect(errorsOf(ofUnion("S"))).toEqual({});
+    expect(errorsOf(ofUnion("[S]"))).toEqual({ "show.js": [expect.stringContaining("[TS9016]")] });
+  });
+
+  it.each([
+    ["a rest", "function(number, ...*): string", undefined],
+    ["nothing but a rest", "function(...*): string", undefined],
+    ["the instance", `function(number, ${SHOW}): string`, undefined],
+    [
+      "an instance that may be left out",
+      `function(number, ${SHOW}=): string`,
+      "(arg1) => show(arg1)",
+    ],
+    ["no instance", "function(number): string", "(arg1) => show(arg1)"],
+  ])("a function with an instance is passed where a comment has %s", (_, type, help) => {
+    const text = `import { implicit } from "typesugar";
+/** @param {number} a
+ * @param {${SHOW}} S */
+function show(a, S = implicit()) { return S.show(a); }
+/** @param {${type}} cb */
+export function register(cb) { return cb; }
+export const passed = register(show);\n`;
+    const { errors } = transformed({ "show.js": text }, "show.js");
+    expect(errors).toEqual(help ? { "show.js": [expect.stringContaining(help)] } : {});
+  });
 });

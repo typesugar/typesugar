@@ -91,21 +91,29 @@ export function reportUnfillableDefaults(ctx: MacroContext, decl: ts.SignatureDe
 /** Does `seen`, which is what calls see, leave out that they fill in its parameter `i`? */
 function hidesParameter(checker: ts.TypeChecker, seen: ts.Signature, i: number): boolean {
   // For a union, TypeScript combines signatures, and what it makes has no declaration of its own.
-  const same = seen.parameters[i]?.valueDeclaration ?? valueParameters(seen.getDeclaration())[i];
-  return !same || canBeLeftOut(checker, same);
+  const param = seen.parameters[i];
+  const decl = seen.getDeclaration();
+  const same = param?.valueDeclaration ?? valueParameters(decl)[i];
+  if (same) return canBeLeftOut(checker, same);
+  // The parameters of a comment's function aren't among those, but TypeScript says of the one it made.
+  return !param || !isInComment(decl) || !!(param.flags & ts.SymbolFlags.Optional);
 }
 
 /** Can a call leave out the parameter that `d` declares, with nothing to fill it in? */
 function canBeLeftOut(checker: ts.TypeChecker, d: ts.Declaration): boolean {
   if (ts.isJSDocParameterTag(d)) {
     const type = d.typeExpression?.type;
-    return (
-      d.isBracketed || (!!type && (ts.isJSDocOptionalType(type) || ts.isJSDocVariadicType(type)))
-    );
+    return d.isBracketed || (!!type && ts.isJSDocOptionalType(type)) || isRest(d);
   }
   if (!ts.isParameter(d)) return false;
-  const isRest = !!d.dotDotDotToken || (!!d.type && ts.isJSDocVariadicType(d.type));
-  return (isRest || checker.isOptionalParameter(d)) && !isImplicitParameter(d, checker);
+  return (isRest(d) || checker.isOptionalParameter(d)) && !isImplicitParameter(d, checker);
+}
+
+/** Does `d` declare a rest parameter: `...r: T[]`, or `...T` in a comment? */
+function isRest(d: ts.Declaration): boolean {
+  if (!ts.isParameter(d) && !ts.isJSDocParameterTag(d)) return false;
+  const type = ts.isParameter(d) ? d.type : d.typeExpression?.type;
+  return (ts.isParameter(d) && !!d.dotDotDotToken) || (!!type && ts.isJSDocVariadicType(type));
 }
 
 /** The type that a function expression gets from where it is: `F` in `const f: F = (a) => …`. */
@@ -157,9 +165,10 @@ export function reportHiddenInstance(ctx: MacroContext, value: ts.Expression): v
   const params = valueParameters(signature.getDeclaration());
   const index = params.findIndex((p) => isImplicitParameter(p, checker));
   const isGiven = ({ parameters }: ts.Signature): boolean => {
-    const same = parameters[index]?.valueDeclaration;
+    const declared = parameters.map((p) => p.valueDeclaration);
+    const same = declared[index];
     const isLeftOut = !!same && canBeLeftOut(checker, same);
-    return parameters.some(isRest) || (parameters.length > index && !isLeftOut);
+    return declared.some((d) => d && isRest(d)) || (parameters.length > index && !isLeftOut);
   };
   if (calls.some(isGiven)) return;
   const args = calls[0].parameters.slice(0, index).map(argumentName).join(", ");
@@ -283,14 +292,11 @@ function isPassedOn(value: ts.Expression): boolean {
   return !isUsedHere || parent.expression !== value;
 }
 
-/** What the help calls the parameter `p` of the place: it can be `{ a }` there. */
+/** What the help calls the parameter `p` of the place: it can be `{ a }` there, or have no name in a comment. */
 function argumentName(p: ts.Symbol, i: number): string {
   const { valueDeclaration: d } = p;
-  return d && ts.isParameter(d) && !ts.isIdentifier(d.name) ? `arg${i + 1}` : p.name;
+  return d && ts.isParameter(d) && !(d.name && ts.isIdentifier(d.name)) ? `arg${i + 1}` : p.name;
 }
-
-const isRest = ({ valueDeclaration: d }: ts.Symbol): boolean =>
-  !!d && ts.isParameter(d) && !!d.dotDotDotToken;
 
 /** The overloads that `decl` has the code of. */
 function overloadsOf(
