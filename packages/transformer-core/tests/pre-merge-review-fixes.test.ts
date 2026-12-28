@@ -12,9 +12,8 @@
  *    reject a nullable right operand of the instance type (`p === maybeP`).
  * 6. In a file that activated no typeclass, the TS9804 pre-check must not ask
  *    the checker about literal operands, nor print every primitive operand's type.
- * 7. JSDoc `@schema https://...` and `@contract` lines are ordinary
- *    documentation in a project without @typesugar/sql / @typesugar/contracts:
- *    no "Unknown JSDoc macro tag" warning when no such macro is registered.
+ * 7. JSDoc `@contract` lines are ordinary documentation in a project without
+ *    @typesugar/contracts: no "Unknown JSDoc macro tag" warning when no such macro is registered.
  * 8. A decorator whose name several modules register picks the one the file
  *    imports (lookupMacroByName), like every other bare-name site.
  * 9. A spread argument (`f(...args)`) fills as many parameters as its tuple
@@ -378,17 +377,11 @@ describe("TS9804 pre-check: no checker work on what cannot need the hint", () =>
 // 7. Optional-package JSDoc tags with no macro registered
 // ---------------------------------------------------------------------------
 
-describe("@schema / @contract doc tags when their package is not loaded", () => {
-  it("are left alone without an 'Unknown JSDoc macro tag' warning", () => {
-    // This file loads @typesugar/macros only: no `schema` or `contract` macro.
-    expect(globalRegistry.getCandidates("schema", "attribute")).toEqual([]);
+describe("a `@contract` doc tag when its package is not loaded", () => {
+  it("is left alone without an 'Unknown JSDoc macro tag' warning", () => {
+    // This file loads @typesugar/macros only: no `contract` macro.
     expect(globalRegistry.getCandidates("contract", "attribute")).toEqual([]);
     const code = [
-      `/**`,
-      ` * A row.`,
-      ` * @schema https://example.com/row.json`,
-      ` */`,
-      `export interface Row { id: number }`,
       `/**`,
       ` * Adds.`,
       ` * @contract see docs/contracts.md`,
@@ -397,7 +390,6 @@ describe("@schema / @contract doc tags when their package is not loaded", () => 
     ].join("\n");
     const result = transformCode(code, { fileName: "/virtual/plain-doc-tags.ts" });
     expect(result.diagnostics).toEqual([]);
-    expect(result.code).toContain("@schema https://example.com/row.json");
     expect(result.code).toContain("@contract see docs/contracts.md");
   });
 

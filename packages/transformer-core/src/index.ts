@@ -163,6 +163,7 @@ export { isMacroModuleSpecifier, resolveSymbolToMacro } from "./import-resolutio
 // of keeping a clone.
 export {
   JSDOC_MACRO_TAGS,
+  TYPESUGAR_TAGS,
   isJSDocMacroTargetNode,
   hasJSDocMacroTags,
   isJSDocTagAtLineStart,
@@ -175,6 +176,8 @@ export {
   expandDeriveDecorator,
   extractTypeInfo,
 } from "./macro-helpers.js";
+
+export { skippedTags } from "./skipped-tags.js";
 
 // The built-in type-rewrite providers (@opaque in source and published .d.ts)
 // for @typesugar/core's per-Program index (PEP-060 D2: a type's rewrite
