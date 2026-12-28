@@ -39,7 +39,6 @@
  * the program ({@link CrossFileEmitter.diagnostics}), as TypeScript's own errors do.
  */
 
-import * as path from "path";
 import * as ts from "typescript";
 import {
   TS9705,
@@ -54,7 +53,7 @@ import {
   declaresForOthers,
 } from "@typesugar/core";
 import { filesForAll, moduleGraphOf } from "./module-graph.js";
-import { importKey } from "./virtual-host.js";
+import { packagePlace } from "./virtual-host.js";
 
 type EmitFile = (target?: ts.SourceFile) => ts.EmitResult;
 
@@ -241,8 +240,7 @@ export class CrossFileEmitter {
     return (file) =>
       [...(this.expansions.get(file.fileName)?.reads?.missing ?? [])].some((name) => {
         // The files of a folder mostly look for the same packages.
-        const key = importKey(name, importModeOf(file, options));
-        const place = `${path.dirname(file.fileName)}\0${key}`;
+        const place = packagePlace(file.fileName, name, importModeOf(file, options));
         let is = isThere.get(place);
         if (is === undefined) {
           is = resolveModuleFileName(program, name, file) !== undefined;

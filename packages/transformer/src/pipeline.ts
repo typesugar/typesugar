@@ -91,6 +91,7 @@ import {
   VirtualCompilerHost,
   firstCandidate,
   importKey,
+  packagePlace,
   type PreprocessedFile,
 } from "./virtual-host.js";
 import { composeSourceMapChain } from "./source-map-utils.js";
@@ -2470,6 +2471,8 @@ export class TransformationPipeline {
       // Any file may decide which calls are of an extension: found anew below.
       this.host.setCallTexts(new Map());
       this.program = this.createProgram(this.oldProgram);
+      // What was found without it doesn't have what it has just found, such as a package that arrived.
+      this.projectFiles?.forget();
       this.held = { key, project: before ?? this.project(), manifests };
       const elapsed = profiler.end("ensureProgram");
       if (PROFILING_ENABLED && elapsed > 100) {
@@ -3320,11 +3323,12 @@ export class TransformationPipeline {
    * installed ones that no package manager's list has, and, where the project has no list, in its own
    * files. Found once per Program.
    *
-   * `forRecords`: those that every file may rest on. It may rest on what one package gets from another.
-   * Of the project's own, it may rest on those of a package that the Program has files of, by way of
-   * another package: once any file can import it, the functions of its `@opaque` types can be imported
-   * everywhere. `all`: for a host that keeps results and asks only for the key. A record also has what
-   * its own file imports.
+   * `forRecords`: those that every file may rest on. A file may rest on what one package gets from
+   * another. Of the project's own, it may rest on those of a package that the Program has files of, by
+   * way of another package: once any file can import it, the functions of its `@opaque` types can be
+   * imported everywhere. The others matter to a file that imports them, whose record has its imports,
+   * or by what they declare for all, which is compared for the whole project ({@link project}).
+   * `all`: for a host that keeps results and asks only for the key.
    */
   private untypedImports(program: ts.Program): UntypedImports {
     let found = untypedIn.get(program);
@@ -3340,8 +3344,10 @@ export class TransformationPipeline {
       const ofProject = (isListed ? [] : untypedOf(own)).filter(
         ([, spec]) => !ts.isExternalModuleNameRelative(spec)
       );
-      const isInProgram = ofProject.length > 0 ? this.packagesOf(program, others) : new Set();
-      const ofThose = ofProject.filter(([, spec]) => isInProgram.has(packageNameOfSpecifier(spec)));
+      const isInProgram = ofProject.length > 0 ? this.packagesIn(program) : new Set<string>();
+      const ofThose = ofProject.filter(([, spec]) =>
+        isInProgram.has(packageNameOfSpecifier(spec) ?? "")
+      );
       found = {
         forRecords: this.thatCanMove([...ofPackages, ...ofThose]),
         all: this.thatCanMove([...ofPackages, ...ofProject]),
@@ -3351,14 +3357,22 @@ export class TransformationPipeline {
     return found;
   }
 
-  /** The names of the packages that `files` of the Program belong to. */
-  private packagesOf(
-    program: ts.Program,
-    files: readonly string[]
-  ): ReadonlySet<string | undefined> {
-    const oneOfEach = new Map(files.map((file) => [manifestOf(file), file]));
+  /**
+   * The names that the packages of the Program are imported by. `@types/s__money` has the types of
+   * `@s/money`. A linked package is outside `node_modules`, so it is found by the folders of its files.
+   */
+  private packagesIn(program: ts.Program): ReadonlySet<string> {
+    const oneOfEach = new Map<string, ts.SourceFile>();
+    for (const file of program.getSourceFiles()) {
+      if (program.isSourceFileDefaultLibrary(file)) continue;
+      oneOfEach.set(manifestOf(file.fileName) ?? path.dirname(file.fileName), file);
+    }
     return new Set(
-      [...oneOfEach.values()].map((file) => packageNameOfSourceFile(program.getSourceFile(file)!))
+      [...oneOfEach.values()].flatMap((file) => {
+        const name = packageNameOfSourceFile(file);
+        const [, scope, typed] = /^@types\/(?:(.+)__)?(.+)$/.exec(name ?? "") ?? [];
+        return typed ? (scope ? `@${scope}/${typed}` : typed) : (name ?? []);
+      })
     );
   }
 
@@ -3378,7 +3392,7 @@ export class TransformationPipeline {
   /**
    * Has `spec`, which leads to `to`, no types, nor a declaration of them in a file of the Program,
    * such as `declare module "*.svg"`? A module that is there would come before such a pattern, but
-   * is not to be expected, and a project may have many of these imports to look up.
+   * isn't looked for here: a project may have many of these imports. {@link project} finds one of its own.
    */
   private isUntyped(spec: string, to: string | null): boolean {
     const { names, patterns } = this.ambientModules();
@@ -3606,7 +3620,7 @@ const relativeTarget = (file: string, spec: string): string | undefined =>
  * format decides which of a package's files it is, but not which relative one.
  */
 const placeOf = (file: string, spec: string, mode: ts.ResolutionMode): string =>
-  relativeTarget(file, spec) ?? `${path.dirname(file)}\0${mode ?? ""} ${spec}`;
+  relativeTarget(file, spec) ?? packagePlace(file, spec, mode);
 
 /** A module specifier, and what it names if it is a relative one. */
 interface Specifier {

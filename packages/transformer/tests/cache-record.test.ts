@@ -618,16 +618,18 @@ describe("installed packages", () => {
 
     it("a file that a pattern declares, and that the project gets later", () => {
       const other = `import url from "./a.gen";\nexport const other = url;\n`;
-      const p = project({
-        "src/main.ts": eqOf("Glob"),
-        "src/other.ts": other,
-        "src/env.d.ts": `interface Glob { a: number }\ndeclare module "*.gen" {\n  const url: string;\n  export default url;\n}\n`,
-      });
-      const { compilerOptions } = JSON.parse(
-        fs.readFileSync(path.join(p.dir, "tsconfig.json"), "utf-8")
+      const p = project(
+        {
+          "src/main.ts": eqOf("Glob"),
+          "src/other.ts": other,
+          "src/env.d.ts": `interface Glob { a: number }\ndeclare module "*.gen" {\n  const url: string;\n  export default url;\n}\n`,
+        },
+        { module: "ESNext", moduleResolution: "Bundler" }
       );
+      // With `include`, the new file would be one of the project's without an import of it.
+      const tsconfig = JSON.parse(fs.readFileSync(path.join(p.dir, "tsconfig.json"), "utf-8"));
       p.write("tsconfig.json", {
-        compilerOptions: { ...compilerOptions, module: "ESNext", moduleResolution: "Bundler" },
+        compilerOptions: tsconfig.compilerOptions,
         files: ["src/main.ts", "src/other.ts", "src/env.d.ts"],
       });
       const pipeline = createPipeline(path.join(p.dir, "tsconfig.json"));
@@ -725,35 +727,49 @@ describe("installed packages", () => {
   });
 
   describe("without a list: a link to a package that only another package had one to", () => {
+    /** As pnpm lays them out. */
+    const STORE = {
+      folderOf: (name: string): string => `node_modules/.store/${name}/node_modules`,
+      forTill: "node_modules/.store/till/node_modules",
+    };
+    /** Of the user's own, outside `node_modules`. */
+    const LINKED = { folderOf: () => "linked", forTill: "linked/till/node_modules" };
     /**
-     * `till` has `money`, as pnpm lays them out. The result expects `main.ts` to have `before`,
+     * `till` has a link to `money`, a package called `name`. The result expects `main.ts` to have `before`,
      * and `after` once the project has a link to `money` too: in an open pipeline, and with the cache.
      */
-    const withTill = (texts: Record<string, string>, money: string, till: string, above = root) => {
+    const withTill = (
+      texts: Record<string, string>,
+      money: string,
+      till: string,
+      { above = root, name = "money", places = STORE } = {}
+    ) => {
       const p = project(texts, {}, above);
-      const folderOf = (name: string): string => `node_modules/.store/${name}/node_modules`;
-      const link = (name: string, at: string): void =>
-        fs.symlinkSync(
-          path.join(p.dir, folderOf(name), name),
-          path.join(p.dir, at, name),
-          "junction"
-        );
-      put(p, "money", "1.0.0", money, folderOf("money"));
-      put(p, "till", "1.0.0", till, folderOf("till"));
-      link("money", folderOf("till"));
+      const link = (name: string, at: string): void => {
+        const to = path.join(p.dir, at, name);
+        fs.mkdirSync(path.dirname(to), { recursive: true });
+        fs.symlinkSync(path.join(p.dir, places.folderOf(name), name), to, "junction");
+      };
+      put(p, name, "1.0.0", money, places.folderOf(name));
+      put(p, "till", "1.0.0", till, places.folderOf("till"));
+      link(name, places.forTill);
       link("till", "node_modules");
       return (before: string, after: string): void => {
         const pipeline = createPipeline(path.join(p.dir, "tsconfig.json"));
         const expand = () => pipeline.transform(path.join(p.dir, "src/main.ts")).code;
         expect(expand()).toContain(before);
         expect(p.expand().code).toBe(expand());
-        link("money", "node_modules");
+        link(name, "node_modules");
         expect(expand()).toContain(after);
         expect(p.expand().code).toBe(expand());
       };
     };
 
-    it("another file imports it, for an `@opaque` type of it", () => {
+    it.each([
+      ["in a store", {}],
+      ["with its types in another package", { name: "@types/money" }],
+      ["linked, both of them", { places: LINKED }],
+    ])("another file imports it, for an `@opaque` type of it: %s", (_, layout) => {
       const expectNoticedLink = withTill(
         {
           "src/main.ts": `import { cash } from "till";\nexport const all = cash.doubled();\n`,
@@ -761,7 +777,7 @@ describe("installed packages", () => {
         },
         `/** @opaque number */\nexport interface Money { doubled(): number }\nexport declare function doubled(self: Money): number;\n`,
         `import type { Money } from "money";\nexport declare const cash: Money;\n`,
-        unlisted
+        { above: unlisted, ...layout }
       );
       expectNoticedLink("all = cash.doubled()", "all = doubled(cash)");
     });
@@ -776,6 +792,18 @@ describe("installed packages", () => {
       );
       expectNoticedLink("label = summon<Label<string>>()", "label = plain");
     });
+  });
+
+  it("without a list: a package that declares something for all, once another file that imports it is expanded", () => {
+    const p = project({ ...GLOBAL, "src/other.ts": `import "more";\n` });
+    const pipeline = createPipeline(path.join(p.dir, "tsconfig.json"));
+    const expand = (file: string) => pipeline.transform(path.join(p.dir, file)).code;
+    const without = expand("src/main.ts");
+    expand("src/other.ts");
+    put(p, "more", "1.0.0", `declare global { ${MORE} }\nexport {};\n`);
+    expand("src/other.ts");
+    expect(expand("src/main.ts")).not.toBe(without);
+    expect(expand("src/main.ts")).toBe(p.expand(false).code);
   });
 
   it("without a list: a new package that every file gets", () => {

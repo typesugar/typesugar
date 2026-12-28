@@ -367,11 +367,11 @@ export const isSame = summon<Eq<Point>>().equals(origin, origin);
   );
 
   it.each([
-    ["at once, where a file imports it", `import "money";\n`, ["other.ts TS2882"]],
-    ["at the next edit, where none does", "export {};\n", []],
+    ["at once, where a file imports it", `import "money";\n`, ["other.ts TS2882"], false],
+    ["at the next edit, where none does", "export {};\n", [], true],
   ])(
     "where the project gets a link that only a package had: %s",
-    async (_, other, errors) => {
+    async (_, other, errors, isEdited) => {
       begin({}, { files: {} });
       const folderOf = (name: string): string => at(`node_modules/.store/${name}/node_modules`);
       const put = (name: string, text: string): void => {
@@ -406,7 +406,7 @@ export const label = summon<Label<string>>();
       await watch.expect(["main.ts TS9001", ...errors]);
       link("money", at("node_modules"));
       checked.clear(); // It doesn't look at `node_modules`.
-      if (errors.length === 0) write("other.ts", `${other}// edited\n`);
+      if (isEdited) write("other.ts", `${other}// edited\n`);
       await watch.expect([]);
       expect(outputs()["main.js"]).toContain("label = plain");
     },
