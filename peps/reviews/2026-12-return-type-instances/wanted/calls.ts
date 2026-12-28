@@ -11,6 +11,7 @@ declare function trav<F, A, B>(xs: A[], f: (a: A) => Kind<F, B>, M?: Monad<F>): 
 declare function travO<A, B>(xs: A[], f: (a: A) => Option<B>): Option<B[]>; // `trav` with its instance
 declare function id<T>(x: T): T;
 declare function log(...xs: any[]): void;
+declare function mapU<A, B>(x: A | undefined, f: (a: A) => B): B | undefined;
 declare function run<E, A>(f: () => Either<E, A>, or: A): A;
 declare function flat<F, A, B>(fa: Kind<F, A>, f: (a: A) => Kind<F, B>, M?: Monad<F>): Kind<F, B>;
 declare function flatO<A, B>(fa: Option<A>, f: (a: A) => Option<B>): Option<B>; // `flat` with its instance
@@ -32,6 +33,7 @@ export const a6: Option<number> = none(); // Option<number>
 export const a7 = one(); // nothing
 export const a8 = id(one()); // nothing
 log(one()); // nothing
+export const a9 = Promise.resolve(1).then(() => one()); // nothing
 // In a callback, and in another generic call
 export const b1: Option<number>[] = [1].map(() => one()); // Option<number>
 export const b2: Option<number> = id(one()); // Option<number>
@@ -50,6 +52,7 @@ export const b8: Promise<Option<number>[]> = Promise.all([1].map(async () => one
 // In a call whose own type parameters only this call decides
 export const b9 = fold(half(4), size, id); // Either<string, unknown>
 export const b10 = mapO(lift(3), (n) => n); // null
+export const b12 = mapU(lift(3), (n) => n); // undefined
 export const b11 = run(() => half(4), 0); // Either<unknown, 0>
 // A call with others in it that lack their instance too: the outer one is read first, and the inner ones once it has its instance
 export const e1: Option<string[]> = trav([1], () => lift("a")); // later, Option<string[]>

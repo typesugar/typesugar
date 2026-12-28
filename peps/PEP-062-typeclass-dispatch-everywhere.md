@@ -313,11 +313,11 @@ PEP-076 leaves out typeclasses with one type, because it reads other types from 
 
 For a call without its instance, TypeScript takes the whole wanted type for `F`, as the table shows. typesugar reads it there, from the type of the instance's parameter. This also gives the right type for a call in a callback or in another generic call, such as `const o: Option<number> = id(one())` ([programs](reviews/2026-12-return-type-instances/README.md)).
 
-**Where `F` says nothing, the type that TypeScript gives for the place is read.** `F` can be `unknown`, or only a `null`, or have the open `Kind` of another call in it. The markers of open `Kind`s are left out of the place's type. It is the second choice because it loses the `null` of an `Option<number>` in some callbacks, with `type Option<A> = A | null`.
+**Where `F` says nothing, the type that TypeScript gives for the place is read.** `F` can be `any`, `unknown`, or only `null` or `undefined`, or have the open `Kind` of another call in it. The markers of open `Kind`s are left out of the place's type. It is the second choice because it loses the `null` of an `Option<number>` in some callbacks, with `type Option<A> = A | null`.
 
-- **A call whose place is generic.** In `fold(half(4), size, …)`, the place says `Either<string, unknown>`. An `unknown` in the place's type is open: it fits what the function returns and the instance needs. So is a hole with nothing opposite it, as when only the `null` of `A | null` is there.
+- **A call whose place is generic.** In `fold(half(4), size, …)`, the place says `Either<string, unknown>`. An `unknown` in a wanted type is open, also in one that was read from `F`: it fits what the function returns and the instance needs. What is still open after that is written as `unknown`.
 - **A call with others in it that lack their instance too,** such as `trav([1], (n) => half(n))` with a `trav` that is generic in `F`, is read before them. They are read once it has its instance.
-- **Nothing is wanted** where the place's type is `any` or `unknown`, or only a marker was there: `const x = id(one())`, `console.log(one())`. That is the TS9001 of `const x = half(4)`, whichever instances are in scope.
+- **Nothing is wanted** where the place's type is `any` or `unknown`, or only markers were there: `const x = id(one())`, `console.log(one())`, `.then(() => one())`. Nor does a pattern without an annotation say anything, as in `const { a } = half(4)`. That is the TS9001 of `const x = half(4)`, whichever instances are in scope.
 
 **`await` and `async` want what is inside the promise.** `async () => one()` for a `Promise<Option<number>>` wants an `Option<number>`: the awaited type of `F` is read.
 
@@ -356,7 +356,7 @@ Some calls can't be written like this. They need their type arguments in the sou
 
 Types are compared by declaration, so another library's `Either` isn't fp's. Two forms are new, and only for a type with a type function's hole in it. For generic instances the rules of PEP-073 stay, so an `Eq<Maybe<A>>` or `Eq<{ v: A }>` is still TS9012.
 
-- **A union is matched member by member.** `Either<E, A>` is a union of two interfaces, and TypeScript drops the alias's name in `Either<string, number> | undefined`. Members of the type function without a parameter in them, such as the `null` of `A | null`, have to be in the wanted type. An `undefined`, `null` or `PromiseLike<…>` that is only in the wanted type is left out: it comes from an optional place or a `.then` callback.
+- **A union is matched member by member.** `Either<E, A>` is a union of two interfaces, and TypeScript drops the alias's name in `Either<string, number> | undefined`. Members of the type function without a parameter in them, such as the `null` of `A | null`, have to be in the wanted type. An `undefined`, `null` or `PromiseLike<…>` that is only in the wanted type is left out: it comes from an optional place or a `.then` callback. If nothing is left for the hole, the match counts only where another member matched, and the hole is open: a `null` fits `A | null`, and never `Id`.
 - **Two object types from one declaration are matched property by property.** The members of `type Result<T, E> = { ok: true; value: T } | { ok: false; error: E }` have no names and no type arguments.
 
 **Several type functions can fit.** With `type Option<A> = A | null`, an `Option<Either<string, number>>` also matches `EitherF<string>`, with the `null` left out. The `X` of the `Kind<F, X>` that was matched decides: what the function returns, or the `A` of a parameter `fa: F<A>` where an argument gave `F`. It is compared with what stands in the hole:
@@ -449,7 +449,7 @@ One `half` can't serve both Either and Promise. `MonadError<F, string>` can't be
 
 - **Only the typeclass that is asked for is looked at.** An `eitherMonadError` in scope doesn't serve for an `Applicative<F>` until Wave 5 of PEP-073. fp has a `Monad` instance for Option and none for `Applicative`, so a function that asks for an `Applicative<F>` is an error for it. Ask for the `Monad<F>` until then.
 - **A promise where `await` or `async` wants what is inside.** For the promise itself, write `await one<PromiseF>()` or `return one<PromiseF>()`.
-- **Calls that need their type arguments written,** as TypeScript reads `F` wrongly or not at all: a function that returns `F<number> | null`, or `F` with two element types (`[F<number>, F<string>]`), `reduce` where both the start and the callback are such calls, and a call with others in it that is itself in a callback or a generic call, for an `A | null`: `id(both(lift(1), lift("a")))`. For a type such as Either, that last one works.
+- **Calls that need their type arguments written,** as TypeScript reads `F` wrongly or not at all: a function that returns `F<number> | null`, or `F` with two element types (`[F<number>, F<string>]`), `reduce` where both the start and the callback are such calls, and a call with others in it that is itself in a callback or a generic call, for an `A | null`: `id(both(lift(1), lift("a")))`. It is an error without them, or takes `Id` if you have an instance of that. For a type such as Either, that last one works.
 - **ts-patch and ts-jest** check the source before typesugar runs, so they have the errors of a plain editor.
 - **A typeclass of your own that doesn't extend `HigherKinded<F>`:** typesugar fixes `F`, so its calls work. If you pass the instance of a subtypeclass by hand, write the type arguments: `lift<PromiseF, number>(4, promiseMonad)`.
 

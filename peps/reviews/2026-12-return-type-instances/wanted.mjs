@@ -43,13 +43,14 @@ for (const version of ["5.9.3", "6.0.3"]) {
     );
     const [inferred] = checker.getTypeArguments(typeclass);
     const F = isAwaited(call) ? checker.getAwaitedType(inferred) : inferred;
-    const { Any, Unknown, Null } = ts.TypeFlags;
-    if (!(F.flags & (Any | Unknown | Null)) && !print(F).includes("__kind__")) return print(F);
+    const { Any, Unknown, Null, Undefined } = ts.TypeFlags;
+    if (!(F.flags & (Any | Unknown | Null | Undefined)) && !print(F).includes("__kind__"))
+      return print(F);
     const place = checker.getContextualType(call);
     if (!place || place.flags & (Any | Unknown)) return "nothing";
     // The markers of the open `Kind`s, here and of calls in this one, are left out.
     const marker = /( & )?\{ readonly __kind__: [^{}]*\}/g;
-    return print(place).replace(marker, "") || "nothing";
+    return print(place).replace(marker, "").replace(" | PromiseLike<>", "") || "nothing";
   };
   /** Is it in another call that lacks its instance, and what that one is given? */
   const waits = (node) => {
