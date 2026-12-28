@@ -16,7 +16,7 @@ Everyday features from `@typesugar/std`:
 
 | Guide                                        | Description                                                 |
 | -------------------------------------------- | ----------------------------------------------------------- |
-| [Extension Methods](./extension-methods.md)  | UFCS, @opaque dot syntax, global augmentation               |
+| [Extension Methods](./extension-methods.md)  | UFCS, @opaque dot syntax, methods of built-in types         |
 | [Pattern Matching](./pattern-matching.md)    | Scala-style structural patterns, exhaustiveness, extractors |
 | [Do-Notation](./do-notation.md)              | Monadic `seq:`/`yield:` and applicative `par:`/`yield:`     |
 | [Standard Typeclasses](./std-typeclasses.md) | Eq, Ord, Hash, Show, Monoid, FlatMap                        |
@@ -54,7 +54,7 @@ Compile-time correctness guarantees:
 | [Contracts](./contracts.md)             | Design by contract with `requires:`/`ensures:`/`assert:` |
 | [Refined Types](./contracts-refined.md) | Integration with refinement types                        |
 | [Type System](./type-system.md)         | Refined types, newtype, HKT, phantom types               |
-| [Validation](./validate.md)             | Schema validation macros                                 |
+| [Validation](./validate.md)             | Validation macros, and `parse` for any library's schemas |
 | [Units of Measure](./units.md)          | Type-safe physical units (frozen)                        |
 
 ## Data Structures & Algorithms

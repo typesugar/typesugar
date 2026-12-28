@@ -2,10 +2,10 @@
  * @typesugar/std Showcase
  *
  * Self-documenting examples of the typesugar standard library: typeclasses,
- * extension methods (with dot syntax via global augmentation), data types,
+ * extension methods (with dot syntax), data types,
  * pattern matching, and do-notation.
  *
- * With PEP-012 Wave 8, extension methods work as dot syntax on primitives:
+ * An imported function can be called as a method, on primitives too:
  *   (42).clamp(0, 100)         → clamp(42, 0, 100)
  *   "hello".capitalize()       → capitalize("hello")
  *   [1, 2, 3].head()           → head([1, 2, 3])
@@ -17,7 +17,7 @@
  *   typeAssert<Not<Extends<A, B>>>() - A is NOT assignable to B
  *
  * Run:   typesugar run examples/showcase.ts
- * Build: npx tspc && node dist/examples/showcase.js
+ * Build: typesugar build
  */
 
 import "@typesugar/core/required";
@@ -293,11 +293,10 @@ function genericSum<A>(xs: A[], N: Numeric<A>): A {
 assert(genericSum([1, 2, 3, 4, 5], numericNumber) === 15);
 
 // ============================================================================
-// 5. NUMBER EXTENSIONS — Dot syntax via global augmentation (PEP-012 Wave 8)
+// 5. NUMBER EXTENSIONS — Dot syntax
 // ============================================================================
 
-// With global augmentation, Number has .clamp(), .isEven(), etc.
-// The transformer rewrites (42).clamp(0, 100) → clamp(42, 0, 100)
+// An imported function is a method of its first argument: (42).clamp(0, 100) is clamp(42, 0, 100)
 assert((150).clamp(0, 100) === 100);
 assert((-5).clamp(0, 100) === 0);
 assert((0).lerp(100, 0.5) === 50);
@@ -311,10 +310,9 @@ assert(gcd(12, 8) === 4);
 assert(lcm(4, 6) === 12);
 
 // ============================================================================
-// 6. STRING EXTENSIONS — Dot syntax via global augmentation
+// 6. STRING EXTENSIONS — Dot syntax
 // ============================================================================
 
-// String has .capitalize(), .camelCase(), etc.
 assert("hello".capitalize() === "Hello");
 assert("hello world".camelCase() === "helloWorld");
 assert("helloWorld".snakeCase() === "hello_world");
@@ -328,10 +326,9 @@ const w = "camelCaseString".words();
 assert(w.length > 0);
 
 // ============================================================================
-// 7. ARRAY EXTENSIONS — Dot syntax via global augmentation
+// 7. ARRAY EXTENSIONS — Dot syntax
 // ============================================================================
 
-// Array has .head(), .tail(), .chunk(), etc.
 assert([1, 2, 3].head() === 1);
 assert([1, 2, 3].last() === 3);
 

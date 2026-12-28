@@ -615,7 +615,7 @@ If no rule matches, the error stands. The system is auditable: `--show-suppresse
 
 ### Why not just fix the types?
 
-For some cases, we can. Global augmentations (`interface Number { clamp(): number }`) make TypeScript happy about extension methods on concrete types. Type macros (`@opaque`) make TypeScript happy about methods on FP types.
+For some cases, we can. TypeScript gets an extension call as the function call that it is, `clamp(n, 0, 3)` for `n.clamp(0, 3)`. Type macros (`@opaque`) make TypeScript happy about methods on FP types.
 
 But there will always be edges where the type checker and the transformer disagree. Diagnostic suppression rules are the general safety net that bridges those edges without ad-hoc workarounds.
 

@@ -1,7 +1,7 @@
 import { formatPath } from "./path.js";
 import type { ValidationError } from "./types.js";
 
-/** Thrown by `assert<T>()` and `assertType<T>()`, with every problem found. */
+/** Thrown by `assert<T>()`, `assertType<T>()` and `parse`, with every problem found. */
 export class ValidationFailedError extends Error {
   override readonly name = "ValidationFailedError";
   readonly errors: readonly ValidationError[];

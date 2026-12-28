@@ -102,6 +102,25 @@ export function acceptsArgumentCount(sig: ts.Signature, count: number): boolean 
 }
 
 /**
+ * Can `sig` be called as an extension of a value of type `receiver`, with `count` arguments in all, the
+ * value included? Undefined: any number ({@link rewrittenArgumentCount}).
+ */
+export function takesExtensionCall(
+  checker: ts.TypeChecker,
+  sig: ts.Signature,
+  receiver: ts.Type,
+  count: number | undefined,
+  standsFor?: TypeArguments,
+  // remove-in 0.7.0: this, with TS9054
+  isBefore?: boolean
+): boolean {
+  return (
+    (count === undefined || acceptsArgumentCount(sig, count)) &&
+    receiverMatchesFirstParam(checker, receiver, sig, standsFor, isBefore)
+  );
+}
+
+/**
  * The return type of an uninstantiated generic signature, usable as the
  * receiver type of the next call in a chain. A type reference
  * (`Effect<B, E>`) is kept as it is: the next extension's first-parameter
@@ -398,10 +417,15 @@ function matchesMembers(matching: Matching, recv: ts.Type, param: ts.Type): bool
   const signatures = kinds.flatMap((kind) =>
     checker.getSignaturesOfType(param, kind).map((sig) => ({ sig, kind }))
   );
-  // Of a type with optional members only, a value has to have one. One without members that show (`Partial<T>`)
-  // says nothing here.
-  if (indexInfos.length + signatures.length === 0 && !wanted.some(({ given }) => given))
-    return false;
+  // Of a type with optional members only, a value has to have one. One without members that show (`Record<K, A[]>`,
+  // which a generic method returns) says nothing here, but what it is written with can.
+  if (indexInfos.length + signatures.length === 0 && !wanted.some(({ given }) => given)) {
+    const args = recv.aliasTypeArguments;
+    if (wanted.length > 0 || !args || recv.aliasSymbol !== param.aliasSymbol) return false;
+    return compared.answer(recv, param, () =>
+      param.aliasTypeArguments!.every((p, i) => next(args[i], p))
+    );
+  }
   const isClass = [own, param].some((type) => (type.symbol?.flags ?? 0) & ts.SymbolFlags.Class);
   if (!wanted.every(({ property, given }) => canBeProperty(property, given, isClass))) return false;
 

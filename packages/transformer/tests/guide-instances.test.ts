@@ -23,9 +23,7 @@ interface Item { name: string; price: number }
 declare const tea: Item, coffee: Item;
 interface ZodType { readonly _output: unknown; parse(value: unknown): this["_output"] }
 type output<S extends ZodType> = S["_output"];
-/** @typeclass */
-interface Schema<S, A> { parse(schema: S, value: unknown): A }
-export { derive, implicit, summon, eqSet, tea, coffee, type Item, type Show, type output, type Schema };
+export { derive, implicit, summon, eqSet, tea, coffee, type Item, type Show, type output };
 `;
 
 /** What each commented call or field of `code` becomes, without the variables that keep an instance. */

@@ -1,5 +1,5 @@
 /** `pg` (node-postgres). @module */
-import type { Client, ClientBase, Pool, PoolClient, QueryResult } from "pg";
+import type { ClientBase, Pool, QueryResult } from "pg";
 import type { Connection, ConnectionPool } from "../connection.js";
 import { postgres } from "../dialect.js";
 import { UNDONE } from "./undone.js";
@@ -12,31 +12,36 @@ const run: Connection<ClientBase>["run"] = async (client, sql, params) => {
   return { rows: last.rows, rowCount: last.rowCount ?? 0 };
 };
 
-/** @impl */
-export const pgClient: Connection<Client> = { dialect: postgres, run };
-
 /**
- * For a client that you have taken from the pool yourself.
+ * For a `Client`, a client that you have taken from the pool yourself, and a class that extends one.
  *
  * @impl
  */
-export const pgPoolClient: Connection<PoolClient> = { dialect: postgres, run };
+export function pgClient<C extends ClientBase>(): Connection<C> {
+  return { dialect: postgres, run };
+}
 
-/** @impl */
-export const pgPool: ConnectionPool<Pool> = {
-  acquire: async (pool) => {
-    const connection = await pool.connect();
-    // The pool doesn't listen while it is lent, and an `error` that nobody hears ends the process.
-    let lost = false;
-    const onError = () => void (lost = true);
-    connection.on("error", onError);
-    return {
-      connection,
-      instance: pgPoolClient,
-      release: (broken) => {
-        connection.release(broken || lost);
-        connection.off("error", onError);
-      },
-    };
-  },
-};
+/**
+ * For a `Pool`, and a class that extends it.
+ *
+ * @impl
+ */
+export function pgPool<P extends Pool>(): ConnectionPool<P> {
+  return {
+    acquire: async (pool) => {
+      const client = await pool.connect();
+      // The pool doesn't listen while it is lent, and an `error` that nobody hears ends the process.
+      let lost = false;
+      const onError = () => void (lost = true);
+      client.on("error", onError);
+      return {
+        connection: client,
+        instance: pgClient(),
+        release: (broken) => {
+          client.release(broken || lost);
+          client.off("error", onError);
+        },
+      };
+    },
+  };
+}
