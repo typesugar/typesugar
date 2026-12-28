@@ -1124,35 +1124,6 @@ describe("?. before a member of an @opaque type is the ?. of JavaScript", () => 
       expect(left).toEqual(NO_ERRORS);
     }
   });
-
-  it("and of an @adt type, where a variant is null", async () => {
-    const shapes = `import "typesugar";
-export interface Circle { readonly radius: number }
-export interface Square { readonly side: number }
-export interface Empty {}
-/** @adt { Empty: null } */
-export type Shape = Circle | Square | Empty;
-export function area(s: Shape): number {
-  return s === null ? 0 : "side" in s ? s.side ** 2 : 3 * (s as Circle).radius ** 2;
-}
-export function same(s: Shape): Shape { return s; }
-export const empty: Shape = null as any;
-`;
-    const use = `import { type Shape, empty } from "./shapes.js";
-/** @extension */
-import { area, same } from "./shapes.js";
-const areas = (s: Shape | undefined, t: Shape | string | undefined) =>
-  [s?.area(), s?.same().area(), typeof t === "string" ? t : t?.area()];
-export const out = [areas({ side: 2 }, { radius: 1 }), areas(empty, empty), areas(undefined, undefined)];
-`;
-    const { code, ...left } = expand({ [path.join(DIR, "shapes.ts")]: shapes, [MAIN]: use });
-    expect(await outOf(code, { "./shapes.js": shapes })).toEqual([
-      [4, 4, 3],
-      [0, 0, 0],
-      [undefined, undefined, undefined],
-    ]);
-    expect(left).toMatchObject(NO_ERRORS);
-  });
 });
 
 describe("a ?. that can't be kept is an error", () => {

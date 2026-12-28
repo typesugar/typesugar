@@ -7,22 +7,19 @@
  * (`__sql_build`, `sql`, `Fragment`, the query builder, typeclasses, …) live in the
  * package's `.` entry. See PEP-050.
  *
- * Provides the compile-time macros: `sql`, `sql$`, `@derive(Meta)`,
- * and `@derive(Read|Write|Codec)`, plus the `validateSqlSyntax` macro util.
+ * Provides the macros `sql` and `sql$`, what `@derive` does for `Read`, `Write` and `Codec`, and
+ * the `validateSqlSyntax` macro util.
  */
 
 import { globalRegistry } from "@typesugar/core";
 
 import { sqlMacro } from "./macro.js";
 import { sql$Macro } from "./infer-macro.js";
-import { deriveMetaMacro } from "./derive-meta.js";
-import { deriveReadMacro, deriveWriteMacro, deriveCodecMacro } from "./derive-typeclasses.js";
+import { registerDerivations } from "./derive.js";
 
 // Re-export the macro definitions + compile-time helpers.
 export { sqlMacro } from "./macro.js";
 export { sql$Macro } from "./infer-macro.js";
-export { deriveMetaMacro } from "./derive-meta.js";
-export { deriveReadMacro, deriveWriteMacro, deriveCodecMacro } from "./derive-typeclasses.js";
 export { validateSqlSyntax } from "./macro-utils.js";
 
 // ============================================================================
@@ -32,10 +29,7 @@ export { validateSqlSyntax } from "./macro-utils.js";
 export function register(): void {
   globalRegistry.register(sqlMacro);
   globalRegistry.register(sql$Macro);
-  globalRegistry.register(deriveMetaMacro);
-  globalRegistry.register(deriveReadMacro);
-  globalRegistry.register(deriveWriteMacro);
-  globalRegistry.register(deriveCodecMacro);
+  registerDerivations();
 }
 
 // Auto-register on import (the transformer loads this entry for its side effects).

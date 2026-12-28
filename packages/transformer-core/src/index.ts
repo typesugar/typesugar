@@ -147,15 +147,11 @@ export { transformCode, type TransformCodeOptions, type TransformCodeResult } fr
 // The legacy @typesugar/transformer delegates here instead of keeping a clone.
 export {
   tryAutoSpecialize,
-  tryReturnTypeDrivenSpecialize,
   tryInlineDerivedInstanceCall,
   eliminateDeadDerivedInstances,
   resolveAutoSpecFunctionBody,
   rewriteDictCallsForAutoSpec,
   inlineAutoSpecializeForHoisting,
-  specializeForResultAlgebra,
-  rewriteResultCalls,
-  getContextualTypeForCall,
   isInlinedCallSite,
   hasInlinedCallSites,
 } from "./specialization.js";
@@ -183,8 +179,8 @@ export {
 
 export { skippedTags } from "./skipped-tags.js";
 
-// The built-in type-rewrite providers (@opaque in source and published .d.ts,
-// @adt) for @typesugar/core's per-Program index (PEP-060 D2: a type's rewrite
+// The built-in type-rewrite providers (@opaque in source and published .d.ts)
+// for @typesugar/core's per-Program index (PEP-060 D2: a type's rewrite
 // is found from its declaration, not its name).
 export { ensureTypeRewriteProviders } from "./type-rewrite-providers.js";
 export { packageOf } from "./module-specifier.js";

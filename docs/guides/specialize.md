@@ -123,8 +123,8 @@ dictionary lookup, and the same evaluation as the call.
 Methods with self-contained bodies still specialize. The same goes for a
 method whose body uses syntax typesugar rewrites: a labeled block
 (`requires: { n > 0; }`), a macro call (say, a recursive `clone` that calls
-`summon<Clone<Tree>>()`), an extension method, a method of an `@opaque` or
-`@adt` type, an operator that has an instance (`p === q` with `Eq`'s operators
+`summon<Clone<Tree>>()`), an extension method, a method of an `@opaque`
+type, an operator that has an instance (`p === q` with `Eq`'s operators
 imported), or a call that leaves its `= implicit()` argument to be filled in.
 Its source is not yet rewritten, so it is called through the instance instead
 of inlined.
@@ -295,7 +295,7 @@ The function itself may have loops, `try`, `throw`, `let` and any number of
 - calls an `= implicit()` function without passing its instance argument
   (see [With `= implicit()`](#with-implicit));
 - uses syntax typesugar rewrites: a labeled block (`requires:`), a macro call,
-  an extension method, a method of an `@opaque` or `@adt` type, or an operator
+  an extension method, a method of an `@opaque` type, or an operator
   that has an instance (`p === q` with `Eq`'s operators imported). It is
   rewritten in the function itself, not in a copy of it. To keep a hot call
   specialized, move that part into a function of its own and call it from the
@@ -329,38 +329,6 @@ So does a call that passes a package's instance (see
 [Which instances are recognized](#which-instances-are-recognized)). It isn't
 reported when it makes an instance itself (`const eqTags = eqSet(eqString)`)
 outside a function: it runs once, when the module loads.
-
-Result-returning functions get one extra trick: **return-type-driven
-specialization** rewrites `ok()`/`err()` constructors when a function returning
-a registered Result type is used where an `Option` or `Either` (from
-`@typesugar/fp`) or a `Promise` is expected. Types and constructors are matched
-by declaration, not by name, so a library's own `Result` (neverthrow's, say)
-is never rewritten, and an alias import (`import { Option as Opt }`) or a
-type alias (`type Res<A> = Either<string, A>`) still counts. typesugar registers the targets but no Result type; a package
-registers its own from its `./macros` entry:
-
-```typescript
-import { registerResultSource } from "@typesugar/macros";
-
-registerResultSource({
-  name: "MyResult",
-  type: { module: "my-result", name: "Result" },
-  ok: [
-    { module: "my-result", name: "ok" },
-    { module: "my-result", name: "Result.ok" },
-  ],
-  err: [
-    { module: "my-result", name: "err" },
-    { module: "my-result", name: "Result.err" },
-  ],
-});
-```
-
-Only calls that resolve to those constructors are rewritten. Sources and
-algebras are registered by the declarations they name (a source by its Result
-type, an algebra by its target types), not by `name`: registering again for the
-same declarations replaces the earlier entry, and two packages that pick the
-same `name` don't collide.
 
 ## Opting Out
 

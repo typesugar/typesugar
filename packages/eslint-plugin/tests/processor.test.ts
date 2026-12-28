@@ -163,7 +163,7 @@ it.each([
   ["function", '@cfgAttr("debug")\nexport function a() {}\n'],
   ["variable", "@instance\nexport const a = 1;\n"],
   ["type alias", "@reflect()\nexport type A = 1;\n"],
-  ["short name", "@adt\nexport type A = 1;\n"],
+  ["short name", "@hkt\nexport type A = 1;\n"],
   ["several lines", "@service({\n  a: 1,\n}\n)\nexport interface A {\n  a: 1;\n}\n"],
   ["comment inside", "@derive(Eq /* why */, Ord)\nexport interface A {\n  a: 1;\n}\n"],
 ])("accepts any decorator the parser rejects: %s", (_name, source) => {

@@ -1,0 +1,533 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PEP-062 Wave 4: flow</title>
+    <style>
+      :root {
+        --bg: #fbfaf7;
+        --fg: #1f2328;
+        --muted: #5b636d;
+        --line: #8a929b;
+        --box: #ffffff;
+        --box-border: #c9ced4;
+        --sel: #2f6fb3;
+        --today: #eef1f4;
+        --w2: #e3f0e6;
+        --w3: #e2ecf8;
+        --w4: #efe5f6;
+        --panel: #ffffff;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme="light"]) {
+          --bg: #16181b;
+          --fg: #e6e8eb;
+          --muted: #a0a8b1;
+          --line: #79828c;
+          --box: #1f2226;
+          --box-border: #3b4148;
+          --sel: #6ea8e6;
+          --today: #262a2f;
+          --w2: #1f3324;
+          --w3: #1e2c3d;
+          --w4: #2f2438;
+          --panel: #1f2226;
+        }
+      }
+      :root[data-theme="dark"] {
+        --bg: #16181b;
+        --fg: #e6e8eb;
+        --muted: #a0a8b1;
+        --line: #79828c;
+        --box: #1f2226;
+        --box-border: #3b4148;
+        --sel: #6ea8e6;
+        --today: #262a2f;
+        --w2: #1f3324;
+        --w3: #1e2c3d;
+        --w4: #2f2438;
+        --panel: #1f2226;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--fg);
+        font:
+          15px/1.45 -apple-system,
+          BlinkMacSystemFont,
+          "Segoe UI",
+          Roboto,
+          sans-serif;
+      }
+      header {
+        padding: 16px 16px 4px;
+        max-width: 1280px;
+        margin: 0 auto;
+      }
+      h1 {
+        font-size: 20px;
+        margin: 0 0 4px;
+      }
+      header p {
+        margin: 0;
+        color: var(--muted);
+      }
+      .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin: 10px 0 0;
+        font-size: 13px;
+      }
+      .legend span {
+        padding: 2px 8px;
+        border-radius: 4px;
+        border: 1px solid var(--box-border);
+      }
+      main {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 380px;
+        gap: 16px;
+        padding: 12px 16px 24px;
+        max-width: 1280px;
+        margin: 0 auto;
+      }
+      @media (max-width: 900px) {
+        main {
+          grid-template-columns: 1fr;
+        }
+      }
+      svg {
+        width: 100%;
+        height: auto;
+        display: block;
+      }
+      .node rect {
+        stroke: var(--box-border);
+        stroke-width: 1.2;
+        rx: 8;
+        cursor: pointer;
+      }
+      .node text {
+        fill: var(--fg);
+        font-size: 13px;
+        pointer-events: none;
+      }
+      .node text.tag {
+        fill: var(--muted);
+        font-size: 11px;
+      }
+      .node:hover rect,
+      .node:focus rect {
+        stroke: var(--sel);
+      }
+      .node.selected rect {
+        stroke: var(--sel);
+        stroke-width: 2.6;
+      }
+      .node:focus {
+        outline: none;
+      }
+      .edge {
+        stroke: var(--line);
+        stroke-width: 1.4;
+        fill: none;
+        marker-end: url(#arrow);
+      }
+      .edge.dashed {
+        stroke-dasharray: 5 4;
+      }
+      .elabel {
+        fill: var(--muted);
+        font-size: 11px;
+      }
+      .group {
+        fill: none;
+        stroke: var(--box-border);
+        stroke-dasharray: 3 4;
+      }
+      .glabel {
+        fill: var(--muted);
+        font-size: 12px;
+      }
+      aside {
+        background: var(--panel);
+        border: 1px solid var(--box-border);
+        border-radius: 10px;
+        padding: 14px 16px;
+        align-self: start;
+        position: sticky;
+        top: 12px;
+      }
+      aside h2 {
+        font-size: 17px;
+        margin: 0 0 2px;
+      }
+      aside .wave {
+        color: var(--muted);
+        font-size: 13px;
+        margin-bottom: 10px;
+      }
+      .cols {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+      }
+      .cols div {
+        border: 1px solid var(--box-border);
+        border-radius: 6px;
+        padding: 8px;
+        font-size: 13px;
+      }
+      .cols h3,
+      aside h3 {
+        font-size: 12px;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--muted);
+        margin: 0 0 4px;
+      }
+      aside dl {
+        margin: 12px 0 0;
+        font-size: 13px;
+      }
+      aside dt {
+        font-weight: 600;
+        margin-top: 8px;
+      }
+      aside dd {
+        margin: 2px 0 0;
+      }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>PEP-062 Wave 4: from the type that a call wants to the instance's code</h1>
+      <p>
+        How <code>const a: Either&lt;string, number&gt; = half(4)</code> is compiled. Click a box to
+        compare today with the design.
+      </p>
+      <div class="legend">
+        <span style="background: var(--today)">Your code</span
+        ><span style="background: var(--w2)">Pull request 1</span
+        ><span style="background: var(--w3)">Pull requests 2 and 3</span
+        ><span style="background: var(--w4)">There today, unchanged</span>
+      </div>
+    </header>
+    <main>
+      <svg
+        viewBox="0 0 870 610"
+        role="img"
+        aria-label="Flow from the call, through finding F and its instance, to the compiled output, with the errors at each step"
+      >
+        <defs>
+          <marker
+            id="arrow"
+            viewBox="0 0 10 10"
+            refX="9"
+            refY="5"
+            markerWidth="7"
+            markerHeight="7"
+            orient="auto-start-reverse"
+          >
+            <path d="M0,0 L10,5 L0,10 z" fill="var(--line)"></path>
+          </marker>
+        </defs>
+
+        <g id="edges"></g>
+        <g id="nodes"></g>
+      </svg>
+      <aside id="panel" aria-live="polite"></aside>
+    </main>
+    <script>
+      const N = [
+        {
+          id: "call",
+          x: 230,
+          y: 20,
+          w: 340,
+          h: 54,
+          fill: "--today",
+          title: "You write the call",
+          tag: "const a: Either<string, number> = half(4)",
+          wave: "Input",
+          today: "TS9001: no instance for the whole type <code>Either&lt;string, number></code>.",
+          prop: "It compiles. <code>half</code> is generic in <code>F</code> and returns an <code>F&lt;number></code>.",
+          inputs:
+            "A function with a parameter <code>ME: MonadError&lt;F, string> = implicit()</code>.",
+          outputs: "The call, and the type that its place wants.",
+          decisions: "The function names its instance, as in Scala (Dean, 28 December 2026).",
+          checks:
+            "The programs in the PEP: <code>half</code> for Either and a type of the user's own, <code>one</code> for Option and Promise.",
+        },
+        {
+          id: "place",
+          x: 230,
+          y: 120,
+          w: 340,
+          h: 54,
+          fill: "--w3",
+          title: "1. What is wanted?",
+          tag: "annotation, return, argument, member",
+          wave: "New in pull request 3 (L)",
+          today: "TypeScript takes the whole wanted type for <code>F</code>.",
+          prop: "typesugar reads the wanted type there: <code>F&lt;number></code> has to be that type. From pull request 4 on, arguments say it too, and first. An outer call is read before the calls in it.",
+          inputs: "The call, and the function's declaration.",
+          outputs: "<code>F&lt;number></code> is <code>Either&lt;string, number></code>.",
+          decisions:
+            "An <code>F</code> that the call writes, or that the enclosing function has, is used as it is.",
+          checks:
+            "A test for each place, also with <code>| undefined</code>, <code>await</code>, an <code>async</code> function, in a callback and in another generic call.",
+        },
+        {
+          id: "find",
+          x: 230,
+          y: 220,
+          w: 340,
+          h: 54,
+          fill: "--w3",
+          title: "2. Which instance makes that type?",
+          tag: 'Either<E, this["__kind__"]> with Either<string, number>',
+          wave: "The match: pull request 2 (M). Its use: pull request 3 (L)",
+          today: "Instances are compared with the whole type, so none fits.",
+          prop: "Each instance's type function is matched with the wanted type. That gives <code>F = EitherF&lt;string></code>, and <code>E</code> of a generic instance.",
+          inputs:
+            "The instances that the file has: its own, its imports', the typeclass's package's.",
+          outputs: "One instance, <code>eitherMonadError</code>, and <code>F</code>.",
+          decisions:
+            "PEP-073's rule: best match, then nearest, else an error. Types are compared by declaration, unions member by member. If several fit, the one whose hole holds what the function returns, or takes as the argument that gave <code>F</code>, is the best, then the one that leaves nothing of the wanted type out. <code>A</code> alone is the last choice.",
+          checks:
+            "Another library's <code>Either</code> doesn't match. An alias of your own does. Two that fit equally well are an error.",
+        },
+        {
+          id: "write",
+          x: 230,
+          y: 320,
+          w: 340,
+          h: 54,
+          fill: "--w3",
+          title: "3a. The instance goes into the checked text",
+          tag: "half<EitherF<string>>(4, eitherMonadError())",
+          wave: "PEP-076's step, extended in pull request 3 (L)",
+          today:
+            "PEP-076 does this where the instance says other types of the call. It has no way to see that <code>Either&lt;string, number></code> is an <code>F&lt;number></code>.",
+          prop: "It is done when the type of the call's result rests on something that only the instance decides. <code>F</code> is written too, and TypeScript infers the other type parameters. From pull request 5 on, this also works for an instance declared for the data type, <code>@impl Monad&lt;Option></code>.",
+          inputs: "The instance and <code>F</code>.",
+          outputs: "The text that TypeScript checks. Errors still point at your code.",
+          decisions:
+            "The instance alone isn't enough, and all type arguments would be too much: both refuse valid calls.",
+          checks:
+            "The same in <code>build</code>, <code>check --strict</code>, <code>watch</code>, the editor plugin and with the TypeScript 7.1 checker.",
+        },
+        {
+          id: "check",
+          x: 230,
+          y: 420,
+          w: 340,
+          h: 54,
+          fill: "--w2",
+          title: "3b. TypeScript checks the call",
+          tag: "Kind<EitherF<string>, number> is Either<string, number>",
+          wave: "New in pull request 1 (M)",
+          today:
+            "<code>Kind</code> is only a marker, so the result isn't an <code>Either</code>: TS2740.",
+          prop: "<code>Kind</code> is a conditional type. TypeScript works it out once it knows <code>F</code>.",
+          inputs: "The text with the instance.",
+          outputs: "The type of <code>a</code>, and TypeScript's own errors.",
+          decisions:
+            "Measured on fp and effect: about 1% more instructions for a whole <code>tsc</code> run, 19% more types instantiated, no error about depth.",
+          checks:
+            "fp and effect on TypeScript 5.9, 6.0 and 7.1, before and after. The programs in the evidence folder.",
+        },
+        {
+          id: "out",
+          x: 230,
+          y: 520,
+          w: 340,
+          h: 54,
+          fill: "--w4",
+          title: "4. The instance's code is written in",
+          tag: 'n % 2 ? Left("odd") : Right(n / 2)',
+          wave: "There today",
+          today: "Works for a call that writes <code>F</code>.",
+          prop: "The same, for every call that got its instance above.",
+          inputs: "The function's body and the instance's methods.",
+          outputs: "JavaScript without the typeclass.",
+          decisions: "None here.",
+          checks: "The output names no instance.",
+        },
+        {
+          id: "nowant",
+          x: 640,
+          y: 120,
+          w: 210,
+          h: 54,
+          fill: "--w3",
+          title: "TS9001",
+          tag: "const x = half(4)",
+          wave: "New text in pull request 3",
+          today: "It says that no instance for <code>unknown</code> was found.",
+          prop: "It says that nothing tells what <code>half</code> returns here, and what to write.",
+          inputs: "A call without a wanted type.",
+          outputs:
+            "Give <code>x</code> a type, or write <code>half&lt;EitherF&lt;string>>(4)</code>.",
+          decisions: "None.",
+          checks: "A test for the text.",
+        },
+        {
+          id: "noinst",
+          x: 640,
+          y: 220,
+          w: 210,
+          h: 54,
+          fill: "--w3",
+          title: "TS9001, or ambiguous",
+          tag: "const s: Set<number> = half(4)",
+          wave: "New text in pull request 3",
+          today: "TS9001 for <code>MonadError&lt;Set&lt;number>, string></code>.",
+          prop: "TS9001 for <code>MonadError&lt;F, string></code> where <code>F&lt;number></code> is <code>Set&lt;number></code>. If an instance makes the type but has another error type, a note names it.",
+          inputs: "A wanted type that no instance makes, or that two make equally well.",
+          outputs: "The build fails.",
+          decisions: "None.",
+          checks:
+            "<code>half</code> for a Set, an Option and an <code>Either&lt;number, number></code>. No output is written that throws when it runs.",
+        },
+        {
+          id: "cant",
+          x: 640,
+          y: 320,
+          w: 210,
+          h: 54,
+          fill: "--w3",
+          title: "An error: write F",
+          tag: "make().lift(4)",
+          wave: "New in pull request 3",
+          today:
+            "TS9001. Where the result only has an <code>unknown</code> in it, the warning TS9015, which stays.",
+          prop: "An error for a call for which <code>F</code> can't be fixed, as TypeScript would take any result for it. It says to write the type arguments.",
+          inputs:
+            "A function with overloads or a type predicate, one that isn't called by a plain name or is called with <code>?.</code>, or a constraint that the file can't name.",
+          outputs: "The call works once its type arguments are written.",
+          decisions: "None.",
+          checks: "A test for each of these.",
+        },
+        {
+          id: "wrong",
+          x: 640,
+          y: 420,
+          w: 210,
+          h: 54,
+          fill: "--w2",
+          title: "TS2322",
+          tag: "Either<string, string> = half(4)",
+          wave: "TypeScript's own",
+          today: "TS9001, about an instance.",
+          prop: "TypeScript says that a <code>number</code> isn't a <code>string</code>.",
+          inputs: "A wanted type with the right constructor and another element.",
+          outputs: "The build fails.",
+          decisions: "None.",
+          checks: "A test for the code and its place.",
+        },
+      ];
+      const E = [
+        ["call", "place"],
+        ["place", "find", "yes"],
+        ["find", "write", "one"],
+        ["write", "check"],
+        ["check", "out", "fits"],
+      ];
+      const byId = Object.fromEntries(N.map((n) => [n.id, n]));
+      const ns = "http://www.w3.org/2000/svg";
+      const edges = document.getElementById("edges"),
+        nodes = document.getElementById("nodes");
+      function el(tag, attrs, parent) {
+        const e = document.createElementNS(ns, tag);
+        for (const k in attrs) e.setAttribute(k, attrs[k]);
+        parent.appendChild(e);
+        return e;
+      }
+      function bottomOf(n) {
+        return [n.x + n.w / 2, n.y + n.h];
+      }
+      function topOf(n) {
+        return [n.x + n.w / 2, n.y];
+      }
+      for (const [a, b, label, dashed] of E) {
+        const A = byId[a],
+          B = byId[b];
+        let d;
+        {
+          const s = bottomOf(A),
+            t = topOf(B);
+          const my = (s[1] + t[1]) / 2;
+          d = `M${s[0]},${s[1]} C${s[0]},${my} ${t[0]},${my} ${t[0]},${t[1] - 4}`;
+          if (label)
+            el(
+              "text",
+              { class: "elabel", x: (s[0] + t[0]) / 2 + (t[0] < s[0] ? -64 : 8), y: my - 2 },
+              edges
+            ).textContent = label;
+        }
+        el("path", { d, class: "edge" + (dashed ? " dashed" : "") }, edges);
+      }
+      const side = (d, dashed) =>
+        el("path", { d, class: "edge" + (dashed ? " dashed" : "") }, edges);
+      const label = (x, y, t) => (el("text", { class: "elabel", x, y }, edges).textContent = t);
+      side("M570,147 H636");
+      label(592, 139, "no");
+      side("M570,247 H636");
+      label(588, 239, "none");
+      side("M570,347 H636");
+      label(580, 339, "can't");
+      side("M570,447 H636");
+      label(588, 439, "wrong");
+      const panel = document.getElementById("panel");
+      const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+      function show(id) {
+        const n = byId[id];
+        document
+          .querySelectorAll(".node")
+          .forEach((g) => g.classList.toggle("selected", g.dataset.id === id));
+        panel.innerHTML = `<h2>${esc(n.title)}</h2><div class="wave">${n.wave}</div>
+      <div class="cols"><div><h3>Today</h3>${n.today}</div><div><h3>Wave 4</h3>${n.prop}</div></div>
+      <dl><dt>Inputs</dt><dd>${n.inputs}</dd><dt>Outputs</dt><dd>${n.outputs}</dd>
+      <dt>Decisions</dt><dd>${n.decisions}</dd><dt>Checks</dt><dd>${n.checks}</dd></dl>`;
+      }
+      for (const n of N) {
+        const g = el(
+          "g",
+          { class: "node", tabindex: "0", role: "button", "aria-label": n.title },
+          nodes
+        );
+        g.dataset.id = n.id;
+        el("rect", { x: n.x, y: n.y, width: n.w, height: n.h, fill: `var(${n.fill})` }, g);
+        el(
+          "text",
+          { x: n.x + n.w / 2, y: n.y + n.h / 2 - 3, "text-anchor": "middle", "font-weight": "600" },
+          g
+        ).textContent = n.title;
+        el(
+          "text",
+          { class: "tag", x: n.x + n.w / 2, y: n.y + n.h / 2 + 14, "text-anchor": "middle" },
+          g
+        ).textContent = n.tag;
+        g.addEventListener("click", () => show(n.id));
+        g.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            show(n.id);
+          }
+        });
+      }
+      show("find");
+    </script>
+  </body>
+</html>

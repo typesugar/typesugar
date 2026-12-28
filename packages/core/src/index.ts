@@ -143,6 +143,7 @@ export {
   typeclassRefOfSymbol,
   typeclassModuleOf,
   isDeclaredOnlyInDefaultLib,
+  isDefaultLibFile,
   packageNameOfSourceFile,
   packageEntriesOf,
   packageFolderOf,
@@ -238,6 +239,7 @@ export {
   mappedTypeSource,
   isErrorType,
   isInstantiable,
+  isMappedType,
   isMissingMarker,
   isShortCircuitUndefined,
   mappedTypeConstraint,
@@ -507,7 +509,7 @@ export {
 // Built-in diagnostic suppression rules
 export { createMacroGeneratedRule, type PositionMapFn } from "./diagnostic-suppression-rules.js";
 
-// Type rewrites (@opaque / @adt, PEP-012): found by declaration identity,
+// Type rewrites (@opaque, PEP-012): found by declaration identity,
 // through a per-Program index fed by providers (PEP-060 D2).
 export {
   registerTypeRewriteProvider,
@@ -606,7 +608,6 @@ export {
   findErasedReads,
   type CheckedTree,
   type ErasedReads,
-  type KeptImport,
 } from "./erased-expression.js";
 
 // Performance profiling (moved from @typesugar/transformer in PEP-056 Wave 3 --

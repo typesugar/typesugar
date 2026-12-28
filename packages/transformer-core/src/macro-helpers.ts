@@ -127,7 +127,6 @@ export const TYPESUGAR_TAGS: ReadonlyMap<string, TagUse> = new Map<string, TagUs
   ["extension", { runs: true }],
   ["reflect", { runs: true }],
   ["hkt", { runs: true }],
-  ["adt", { runs: true }],
   ["tailrec", { runs: true }],
   ["schema", { runs: true, isOptional: true }],
   ["contract", { runs: true, isOptional: true }],
@@ -277,7 +276,7 @@ export function hasJSDocMacroTags(node: ts.Node): boolean {
 }
 
 /** The tags whose macro reads the text after them (`@impl Eq<Point>`): there it is no prose. */
-const TAGS_WITH_TEXT: ReadonlySet<string> = new Set(["typeclass", "impl", "adt", "opaque"]);
+const TAGS_WITH_TEXT: ReadonlySet<string> = new Set(["typeclass", "impl", "opaque"]);
 
 /**
  * The macro tags that run nothing where they are, and why. They are reported,

@@ -6,9 +6,7 @@
  * `derive` ATTRIBUTE macro, so both pipelines must route it through
  * `globalRegistry.getDerive` directly instead of the ordinary attribute
  * lookup) — `@derive` JSDoc tags emitted a false "unknown macro" warning
- * and real `@derive(...)` decorators silently no-op'd. `@adt` was simply
- * missing from transformer-core's `JSDOC_MACRO_TAGS` map entirely, so it was
- * never even recognized as a macro-triggering tag.
+ * and real `@derive(...)` decorators silently no-op'd.
  *
  * This suite runs the same fixtures through BOTH pipelines and asserts they
  * agree — the "jsdoc-macros + derive suites on both pipelines" gate the PEP
@@ -97,48 +95,6 @@ export class Point2 { constructor(public x: number, public y: number) {} }
     expect(errorsOf(core.diagnostics)).toEqual([]);
     expect(legacy.code).toContain("Eq");
     expect(core.code).toContain("Eq");
-  });
-});
-
-describe("PEP-052 Wave 8: @adt JSDoc tag — now recognized by transformer-core", () => {
-  // Before this wave, transformer-core's JSDOC_MACRO_TAGS map didn't even
-  // contain "adt", so a bare `/** @adt */` tag was silently ignored — no
-  // warning, no error, nothing. Now that it's in the map, the tag reaches
-  // the real adt attribute macro in BOTH pipelines, which reports the same
-  // validation error for a non-union type in both (proving routing parity,
-  // not full JSDoc-argument support for @adt specifically — that's a
-  // separate, pre-existing concern: even the LEGACY pipeline, which has
-  // always had "adt" in its map, can't fully expand a bare JSDoc `@adt` tag
-  // on a real union today; only the decorator form `@adt` does).
-  it("both pipelines report the same @adt validation error for a non-union type", () => {
-    const code = `
-/** @adt */
-export type Shape = { kind: "circle"; radius: number };
-    `.trim();
-
-    const legacy = transformCode(code, { fileName: "parity-adt-invalid-legacy.ts" });
-    const core = transformCodeInMemory(code, { fileName: "parity-adt-invalid-core.ts" });
-
-    expect(errorsOf(legacy.diagnostics).length).toBeGreaterThan(0);
-    expect(errorsOf(core.diagnostics).length).toBeGreaterThan(0);
-    expect(errorsOf(legacy.diagnostics)[0].message).toContain("union type");
-    expect(errorsOf(core.diagnostics)[0].message).toContain("union type");
-  });
-
-  it("both pipelines route the JSDoc tag to the real macro instead of silently ignoring it", () => {
-    // Before this wave: transformer-core's JSDOC_MACRO_TAGS map had no "adt"
-    // entry at all, so this fixture produced changed: false, zero
-    // diagnostics — completely silent. (The decorator form `@adt` is a
-    // separate code path not gated by this map at all, so it isn't a useful
-    // comparison here — see task #25 for a real, pre-existing, unrelated bug
-    // found in @adt's own variant extraction under transformer-core.)
-    const code = `
-/** @adt */
-export type Shape = { kind: "circle"; radius: number } | { kind: "square"; side: number };
-    `.trim();
-
-    const core = transformCodeInMemory(code, { fileName: "parity-adt-recognized-core.ts" });
-    expect(core.changed || errorsOf(core.diagnostics).length > 0).toBe(true);
   });
 });
 
