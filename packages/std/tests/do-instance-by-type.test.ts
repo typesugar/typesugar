@@ -197,6 +197,22 @@ const a = seq: { x << new Task(1); } yield: x;`
     expect(code).toContain("traced.map(new Task(1)");
   });
 
+  it("comes before an imported one for a type function with another name", () => {
+    const { errors, code } = expandWith(
+      {
+        __task: `export class Task<A> { constructor(readonly a: A) {} }
+export interface LookupF { readonly __kind__: unknown; readonly _: Task<this["__kind__"]> }
+${instance("lookup", "LookupF")}`,
+      },
+      `import { Task } from "./__task";
+interface TaskF { readonly _tag: "Task" }
+${instance("traced", "TaskF")}
+const a = seq: { x << new Task(1); } yield: x;`
+    );
+    expect(errors).toEqual([]);
+    expect(code).toContain("traced.map(new Task(1)");
+  });
+
   it("goes before one for a wider union", () => {
     const { errors, code } = expandWith(
       {
@@ -399,6 +415,185 @@ ${body}`
       errorFor(`namespace own { export class Task<A> { constructor(readonly own: A) {} } }
 const a = seq: { x << new own.Task(1); } yield: x;`)
     ).not.toContain("@my/lib");
+  });
+});
+
+// Neither can be compared with the type of a bind, and the namespace says that it is another `Array`.
+it.each([
+  ["an object type", "type Array<A> = { run(): A }", "M.Array"],
+  ["a tag", `interface ArrayF { readonly _tag: "Array" }`, "M.ArrayF"],
+  [
+    "a tag in a namespace",
+    "namespace Array { interface F { readonly type: unknown } }",
+    "M.Array.F",
+  ],
+])("%s in a namespace isn't for the built-in Array", (_, declared, type) => {
+  const { errors, code } = expandWith(
+    {},
+    `declare namespace M { ${declared} }${staticInstance(`FlatMap<${type}>`, "own")}
+const s = seq: { a << [1]; b << [2]; } yield: { a + b };`
+  );
+  expect(errors).toEqual([]);
+  expect(code).toContain("[1].flatMap(");
+});
+
+describe("an instance for the bind's own type, whatever its tag calls that", () => {
+  const LIB = { lib: `export declare class Task<A> { a: A }` };
+  const IMPORTS = `import * as N from "./lib.js";\nimport { Task as T } from "./lib.js";\n`;
+  const BLOCK = `
+declare const t: T<number>;
+const s = seq: { a << t; b << t; } yield: { a + b };`;
+
+  it.each(["N.Task", "T"])("the nearest one is used: FlatMap<%s>", (type) => {
+    const { errors, code } = expandWith(
+      {
+        ...LIB,
+        far: `import { Task } from "./lib.js";${staticInstance("FlatMap<Task>", "far").replace("declare", "export declare")}`,
+      },
+      `${IMPORTS}import "./far.js";${staticInstance(`FlatMap<${type}>`, "near")}${BLOCK}`
+    );
+    expect(errors).toEqual([]);
+    expect(code).toContain("near.flatMap(t");
+  });
+
+  it.each(["N.Task", "T"])("two as near are ambiguous: FlatMap<%s>", (type) => {
+    const { errors } = expandWith(
+      LIB,
+      `${IMPORTS}import { Task } from "./lib.js";${staticInstance("FlatMap<Task>", "one")}${staticInstance(`FlatMap<${type}>`, "two")}${BLOCK}`
+    );
+    expect(errors).toEqual([
+      expect.stringContaining("Ambiguous FlatMap instance for 'Task': one, two"),
+    ]);
+  });
+
+  // `Loading` is one `Task`, so its instance isn't as good for the others.
+  it.each([
+    ["Task<string>", "all.flatMap(t"],
+    ["Loading", "loading.flatMap(t"],
+  ])("an alias's own instance is for that alias: %s", (type, expected) => {
+    const { errors, code } = expandWith(
+      LIB,
+      `import { Task } from "./lib.js";
+type Loading = Task<number>;${staticInstance("FlatMap<Loading>", "loading")}${staticInstance("FlatMap<Task>", "all")}
+declare const t: ${type};
+const s = seq: { a << t; b << t; } yield: { a };`
+    );
+    expect(errors).toEqual([]);
+    expect(code).toContain(expected);
+  });
+
+  it.each(["N.Task", "T"])("it comes before a tag of its name: FlatMap<%s>", (type) => {
+    const { errors, code } = expandWith(
+      LIB,
+      `${IMPORTS}interface TaskF { readonly _tag: "Task" }${staticInstance("FlatMap<TaskF>", "byTag")}${staticInstance(`FlatMap<${type}>`, "exact")}${BLOCK}`
+    );
+    expect(errors).toEqual([]);
+    expect(code).toContain("exact.flatMap(t");
+  });
+});
+
+describe("an instance for a tag in the namespace of its type", () => {
+  it("is taken before a tag that is named after it", () => {
+    const { errors, code } = expandWith(
+      {},
+      `interface Task<A> { run(): A }
+declare namespace Task { namespace Internal { interface F { readonly type: unknown } } }
+interface TaskF { readonly _tag: "Task" }
+declare const t: Task<number>;${staticInstance("FlatMap<Task.Internal.F>", "one")}${staticInstance("FlatMap<TaskF>", "two")}
+const s = seq: { a << t; b << t; } yield: { a + b };`
+    );
+    expect(errors).toEqual([]);
+    expect(code).toContain("one.flatMap(t");
+  });
+
+  it.each(["TypeLambda", "F", "Tag"])("Task.%s", (tag) => {
+    const { errors, code } = expandWith(
+      {},
+      `interface Task<A> { run(): A }
+declare namespace Task {
+  interface ${tag} { readonly type: unknown }
+  function of<A>(a: A): Task<A>;
+}${staticInstance(`FlatMap<Task.${tag}>`, "one")}${staticInstance(`ParCombine<Task.${tag}>`, "every")}
+const s = seq: { a << Task.of(1); b << Task.of(2); } yield: { a + b };
+const p = par: { a << Task.of(1); b << Task.of(2); } yield: { a + b };`
+    );
+    expect(errors).toEqual([]);
+    expect(code).toContain("one.flatMap(Task.of(1)");
+    expect(code).toContain("every.all([");
+  });
+});
+
+// `a` has no type yet, so the checker guesses which overload it is, and the instance is found by that.
+it("a nested first bind that calls an overload with a bound name still finds its instance", () => {
+  const { errors, code } = expandWith(
+    {},
+    `declare class None { n: 1 }
+declare class Some<A> { a: A }
+type Option<A> = None | Some<A>;
+declare const v: Option<number>;
+declare function map<A, B>(o: Option<A>, f: (a: A) => B): Option<B>;
+declare function map<A, B>(f: (a: A) => B, o: Option<A>): None;${staticInstance("FlatMap<Option>", "option")}
+const s = seq: { a << v; b << (seq: { c << map(a, (x) => x); d << v; } yield: { [c, d] }); } yield: { b };`
+  );
+  expect(errors).toEqual([]);
+  expect(code).toContain("option.flatMap(map(a,");
+});
+
+describe("what TS9225 calls a type", () => {
+  it.each([
+    ["Task<number>", "'Task'", "FlatMap<Task>"],
+    ["Loaded", "'Loaded'", "FlatMap<Loaded>"],
+    ["Ok<number> | Err<string>", "'Ok<number> | Err<string>'", "Give the type a name"],
+    ["{ a: number }", "'{ a: number; }'", "Give the type a name"],
+    ["__Job<number>", "'__Job'", "FlatMap<__Job>"],
+    ["number", "'number'", "`name = value`"],
+    ["() => number", "'() => number'", "Give the type a name"],
+  ])("%s", (type, name, advice) => {
+    const { errors, help } = expandWith(
+      {},
+      `declare class Task<A> { a: A }
+declare class __Job<A> { a: A }
+declare class Ok<A> { a: A }
+declare class Err<E> { e: E }
+type Loaded = Ok<number> | Err<string>;
+declare const api: { load(): ${type} };
+const s = seq: { a << api.load(); b << api.load(); } yield: { [a, b] };`
+    );
+    expect(errors).toEqual([expect.stringContaining(`No FlatMap instance for ${name}`)]);
+    expect(help).toEqual([expect.stringContaining(advice)]);
+  });
+});
+
+describe("a file's own class that is called Promise", () => {
+  const PROMISE = `declare class Promise<A> { a: A }
+declare const v: Promise<number> | Promise<string>;
+`;
+  it.each([
+    ["class", PROMISE],
+    // It has every member of the built-in one, and is another type.
+    [
+      "interface that extends the built-in one",
+      PROMISE.replace(
+        "declare class Promise<A>",
+        "interface Promise<A> extends globalThis.Promise<A>"
+      ),
+    ],
+  ])("isn't served by std's instance, in a union either: a %s", (_, promise) => {
+    const { errors } = expandWith(
+      {},
+      `${promise}const s = seq: { a << v; b << v; } yield: { [a, b] };`
+    );
+    expect(errors).toEqual([expect.stringContaining("No FlatMap instance for 'Promise'")]);
+  });
+
+  it("is served by an instance of its own", () => {
+    const { errors, code } = expandWith(
+      {},
+      `${PROMISE}${staticInstance("FlatMap<Promise>", "own")}
+const s = seq: { a << v; b << v; } yield: { [a, b] };`
+    );
+    expect(errors).toEqual([]);
+    expect(code).toContain("own.flatMap(v");
   });
 });
 
@@ -938,6 +1133,79 @@ const p = par: { a << api.parse(); b << api.parse(); } yield: { a + b };`
     expect(help).toEqual([expect.stringContaining("`@impl ParCombine<Result>`")]);
   });
 
+  it("a tag that is named through a namespace import", () => {
+    const { warnings } = expandWith(
+      {
+        tag: `export interface ResultF { readonly _tag: "Result" }`,
+        barrel: `export * from "./tag.js";`,
+      },
+      `import type * as Tags from "./barrel.js";
+${CHECKED}${staticInstance("ParCombine<Tags.ResultF>", "every")}
+const p = par: { a << api.parse(); b << api.parse(); } yield: { a + b };`
+    );
+    expect(warnings).toEqual(unused);
+  });
+
+  // The binds have an alias's type, which can't be compared with the instance's. `M.Validation`
+  // would be known as another type, but with type arguments it isn't resolved.
+  it.each(["Validation", "Validation<any>", "ValidationF", "M.ValidationF", "M.Validation<any>"])(
+    "one that goes by the name that the binds call: ParCombine<%s>",
+    (type) => {
+      const { errors, warnings, code } = expandWith(
+        {},
+        `type Validation<A> = { readonly value?: A; readonly errors: readonly string[] };
+declare namespace M {
+  type Validation<A> = { readonly value?: A; readonly errors: readonly string[] };
+  interface ValidationF { readonly _tag: "Validation" }
+}
+interface ValidationF { readonly _tag: "Validation" }
+type Checked = Validation<number> & { readonly checked?: true };
+declare const Validation: { parse(): Checked };${staticInstance("FlatMap<Checked>", "first")}${staticInstance(`ParCombine<${type}>`, "every")}
+const g = seq: { par: { a << Validation.parse(); b << Validation.parse(); } } yield: { a + b };`
+      );
+      expect(errors).toEqual([]);
+      expect(warnings).toEqual(unused);
+      expect(code).not.toContain("every.all(");
+    }
+  );
+
+  it("not for std's own that another module exports", () => {
+    const { errors, warnings } = expandSource(
+      `import "./barrel.js";
+import "@typesugar/std/syntax/do";
+const p = par: { a << [1]; b << [2]; } yield: { a + b };`,
+      { barrel: `export { parCombineArray } from "@typesugar/std";` }
+    );
+    expect(errors).toEqual([]);
+    expect(warnings).toEqual([]);
+  });
+
+  it.each([
+    ["Array<number>", "Array", "flatMap"],
+    ["Promise<number>", "Promise", "Promise.all("],
+  ])("one for a built-in type without all=: %s", (type, name, output) => {
+    const own = (tag: string) => `/**
+ * @impl import("@typesugar/std").ParCombine<${name}>${tag}
+ */
+declare const mine: any;
+declare const x: ${type};
+const p = par: { a << x; b << x; } yield: { a + b };
+const g = seq: { par: { a << x; b << x; } } yield: { a + b };`;
+    const { errors, warnings, help, code } = expandWith({}, own(""));
+    expect(errors).toEqual([]);
+    const mine = expect.stringContaining("doesn't use the ParCombine instance 'mine'");
+    expect(warnings).toEqual([mine, mine]);
+    expect(help[0]).toContain("`all=` and `receiver=`");
+    expect(code).toContain(output);
+
+    const used = expandWith({}, own("\n * @do-methods all=all map=map style=static receiver=mine"));
+    expect(used.warnings).toEqual([]);
+    expect(used.code.match(/mine\.all\(/g)).toHaveLength(2);
+
+    const one = expandWith({}, own("").replaceAll(" b << x;", ""));
+    expect(one.warnings).toEqual([]);
+  });
+
   it("not for one bind, which has nothing to combine", () => {
     const { warnings, code } = expandWith(
       {},
@@ -948,20 +1216,24 @@ const p = par: { a << api.parse(); } yield: { a };`
     expect(code).toContain("first.map(api.parse()");
   });
 
-  // `Box` is no type, so the tag goes with what the bind calls. There is no `FlatMap` to chain through.
-  it("a tag of the bind's name, beside the values' own methods", () => {
-    const { errors, warnings, code } = expandWith(
-      {},
-      `declare class Item<A> { map: any; ap: any; a: A }
+  // `Box` is no type, and the DOM's `Request` isn't meant, so the tag goes with what the bind calls.
+  // There is no `FlatMap` to chain through.
+  it.each(["Box", "Request"])(
+    "a tag of the bind's name, beside the values' own methods: %s",
+    (name) => {
+      const { errors, warnings, code } = expandWith(
+        {},
+        `declare class Item<A> { map: any; ap: any; a: A }
 type Loaded = Item<number> | Item<string>;
-interface BoxF { readonly _tag: "Box" }
-declare const Box: { load(): Loaded };${staticInstance("FlatMap<Loaded>", "first").replace("style=static receiver=first", "map=map")}${staticInstance("ParCombine<BoxF>", "every")}
-const g = seq: { par: { a << Box.load(); b << Box.load(); } } yield: { a };`
-    );
-    expect(errors).toEqual([]);
-    expect(warnings).toEqual(unused);
-    expect(code).toContain(".ap(Box.load())");
-  });
+interface ${name}F { readonly _tag: "${name}" }
+declare const ${name}: { load(): Loaded };${staticInstance("FlatMap<Loaded>", "first").replace("style=static receiver=first", "map=map")}${staticInstance(`ParCombine<${name}F>`, "every")}
+const g = seq: { par: { a << ${name}.load(); b << ${name}.load(); } } yield: { a };`
+      );
+      expect(errors).toEqual([]);
+      expect(warnings).toEqual(unused);
+      expect(code).toContain(`.ap(${name}.load())`);
+    }
+  );
 
   it.each(["OtherF", "Checked", "Result"])("not for ParCombine<%s>", (type) => {
     const { errors, warnings, code } = expandWith(
@@ -972,6 +1244,20 @@ const g = seq: { par: { a << Result.parse(); b << Result.parse(); } } yield: { a
     expect(errors).toEqual([]);
     expect(warnings).toEqual([]);
     expect(code.includes("every.all(")).toBe(type !== "OtherF");
+  });
+
+  it("not for an object type in a namespace, which is another type of that name", () => {
+    const { errors, warnings, code } = expandWith(
+      {},
+      `declare namespace M { type Array<A> = { run(): A } }${staticInstance("ParCombine<M.Array>", "every")}
+interface Array2<A> { map: any; ap: any; a: A }
+type Two = Array2<number> | Array2<string>;
+declare const Array: { of(): Two };
+const g = par: { a << Array.of(); b << Array.of(); } yield: { a };`
+    );
+    expect(errors).toEqual([]);
+    expect(warnings).toEqual([]);
+    expect(code).not.toContain("every.all(");
   });
 
   // Std's for `Promise` is passed over in the same way, but it keeps no more than the chain does.
@@ -992,12 +1278,13 @@ const p = par: { a << value; b << value; } yield: { [a, b] };`
   });
 });
 
-describe("a bind with values that the ParCombine isn't for (TS9235)", () => {
+describe("a bind with values that the instance isn't for (TS9235)", () => {
   const TASK = `declare class Task<A> { run(): A; label?: string; static load(): Loading }
 declare class Failed { why: string }
 declare class Retried<A> { run(): A; again: number }
 declare const flag: Task<number> | boolean;
-declare const failed: Failed, either: Task<number> | string;${staticInstance("FlatMap<Task>", "one")}`;
+declare const failed: Failed, either: Task<number> | string;`;
+  const ONE = staticInstance("FlatMap<Task>", "one");
   const notTaken = (types: string) => expect.stringContaining(`it doesn't take ${types}`);
 
   it.each([
@@ -1011,7 +1298,7 @@ declare const failed: Failed, either: Task<number> | string;${staticInstance("Fl
     const binds = `par: { a << Task.load(); b << ${second}; }`;
     const { errors, code } = expandWith(
       {},
-      `${TASK}${staticInstance("ParCombine<Task>", "tasks")}
+      `${TASK}${ONE}${staticInstance("ParCombine<Task>", "tasks")}
 type Loading = ${loading};
 const p = ${binds} yield: { [a, b] };
 const g = seq: { ${binds} } yield: { [a, b] };`
@@ -1020,19 +1307,80 @@ const g = seq: { ${binds} } yield: { [a, b] };`
     expect(code.match(/tasks\.all\(/g)).toHaveLength(2);
   });
 
+  // `par:` without a `ParCombine` chains through the `FlatMap`, too.
+  it.each([
+    `seq: { a << Task.load(); b << either; }`,
+    `par: { a << Task.load(); b << either; }`,
+    `seq: { par: { a << Task.load(); b << either; } }`,
+    // The function that gives the last one passes it on to the instance.
+    `seq: { a << Task.load(); b << either; };`,
+  ])("a FlatMap whose functions get the values: %s", (binds) => {
+    const { errors, code } = expandWith(
+      {},
+      `${TASK}${ONE}
+type Loading = Task<number> | Failed;
+const p = ${binds}${binds.endsWith(";") ? "" : " yield: { [a, b] };"}`
+    );
+    expect(errors).toEqual([notTaken("'Failed'"), notTaken("'string'")]);
+    expect(errors[0]).toContain("The FlatMap instance 'one' isn't for every value of this bind");
+    expect(code).toContain("one.flatMap(");
+  });
+
+  // To the checker `a` has no type yet, so it takes the first overload.
+  it.each([
+    ["Failed", "Task<number>", "b << load(a)"],
+    ["Failed", "Task<number>", "x = load(a); b << x"],
+    ["Failed | Late", "Task<number> | Retried<number>", "b << load(a)"],
+  ])("not for an overload that a bound name decides, %s or %s: %s", (first, second, bind) => {
+    const { errors } = expandWith(
+      {},
+      `${TASK}${ONE}
+type Loading = Task<number>;
+declare class Late { at: string }
+declare function load(x: string): ${first};
+declare function load(x: number): ${second};
+const p = seq: { a << Task.load(); ${bind}; } yield: { [a, b] };`
+    );
+    expect(errors).toEqual([]);
+  });
+
+  it("not for the only bind without a yield:, which is the result as it is", () => {
+    const { errors } = expandWith(
+      {},
+      `${TASK}${ONE}
+type Loading = Task<number> | Failed;
+const p = seq: { n = 6; b << Task.load(); };`
+    );
+    expect(errors).toEqual([]);
+  });
+
+  // A method is called on the value: TypeScript reports it on the output.
+  it("not for a FlatMap whose methods are the values' own", () => {
+    const { errors, code } = expandWith(
+      {},
+      `${TASK}${ONE.replace("style=static receiver=one", "bind=chain")}
+type Loading = Task<number> | Failed;
+const p = seq: { a << Task.load(); b << Task.load(); } yield: { [a, b] };`
+    );
+    expect(errors).toEqual([]);
+    expect(code).toContain("Task.load().chain(");
+  });
+
   it.each([
     ["the union", "Loading"],
     ["a tag, which doesn't say its type", "TaskF"],
   ])("not for an instance for %s", (_, type) => {
     const { errors, code } = expandWith(
       {},
-      `${TASK}${staticInstance(`ParCombine<${type}>`, "tasks")}
+      `${TASK}${staticInstance(`FlatMap<${type}>`, "one")}${staticInstance(`ParCombine<${type}>`, "tasks")}
 type Loading = Task<number> | Failed;
 interface TaskF { readonly _tag: "Task" }
-const p = par: { a << Task.load(); b << Task.load(); } yield: { [a, b] };`
+const p = par: { a << Task.load(); b << Task.load(); } yield: { [a, b] };
+const s = seq: { a << Task.load(); b << Task.load(); } yield: { [a, b] };`
     );
     expect(errors).toEqual([]);
     expect(code).toContain("tasks.all(");
+    expect(code).toContain("one.flatMap(");
   });
 
   it("a function type takes only what can be called", () => {

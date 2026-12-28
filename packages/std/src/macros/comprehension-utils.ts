@@ -10,6 +10,7 @@ import {
   isJavaScript,
   isSyntheticNode,
   isTypeNodeNameableAt,
+  packageNameOfSourceFile,
   recordUndo,
   TS9225,
   TS9234,
@@ -820,6 +821,19 @@ function doInstanceModuleFor(
   return getDoInstanceModule(ctx.program, brand, type);
 }
 
+/**
+ * What a message calls `type`: its alias, or the type that it is made with. Undefined for a type
+ * without one name, such as `{ a: number }` and `Ok<number> | Err<string>`.
+ */
+function nameOfType(type: ts.Type): string | undefined {
+  if (type.aliasSymbol) return type.aliasSymbol.name;
+  const [symbol, ...others] = new Set((type.isUnion() ? type.types : [type]).map((t) => t.symbol));
+  // TypeScript's own names for what has none: `__type`, `__object`. A `__Task` of the user is `___Task`.
+  return others.length > 0 || /^__(?!_)/.test(String(symbol?.escapedName))
+    ? undefined
+    : symbol?.name;
+}
+
 /** Are the instance's functions called with the values, not as the values' own methods? */
 export function isStaticStyle(
   doMeta: DoNotationMeta | undefined
@@ -839,13 +853,22 @@ export function reportNoInstance(
   type: ts.Type | undefined
 ): void {
   const module = doInstanceModuleFor(ctx, brand, type);
+  const { typeChecker: checker } = ctx;
+  const name = type ? nameOfType(type) : brand;
+  const isPrimitive = type && [type, ...(type.isUnion() ? type.types : [])].every((t) => !t.symbol);
   const isSeq = typeclass === "FlatMap";
   const own = untaggedDoText(ctx, isSeq ? STD_FLATMAP : STD_PAR_COMBINE, brand, type);
   const untagged =
     isSeq || own.notes.length > 0
       ? own
       : untaggedDoText(ctx, STD_FLATMAP, brand, type, isStaticStyle);
-  const builder = ctx.diagnostic(TS9225).at(bind).withArgs({ typeclass, brand });
+  const builder = ctx
+    .diagnostic(TS9225)
+    .at(bind)
+    .withArgs({
+      typeclass,
+      brand: name ?? checker.typeToString(checker.getBaseTypeOfLiteralType(type!)),
+    });
   if (isNamesake(ctx, brand, type)) {
     builder.note(`This '${brand}' isn't the built-in type of that name.`);
   }
@@ -856,14 +879,22 @@ export function reportNoInstance(
       untagged.help ??
         (module
           ? `Add \`import "${module}";\` to bring the ${brand} instance into scope.`
-          : `Import a module exporting an @impl ${typeclass}<${brand}> instance, or declare one in this file.`)
+          : name
+            ? `Import a module exporting an @impl ${typeclass}<${name}> instance, or declare one in this file.`
+            : isPrimitive
+              ? "No instance can be for it. `name = value`, with `=` for `<<`, binds a plain value."
+              : `Give the type a name, \`type Name = …\`, and declare an @impl ${typeclass}<Name> instance for it.`)
     )
     .emit();
 }
 
+/** One bind alone has nothing to combine, so no `ParCombine` is missed (TS9234). */
+const combines = (steps: readonly (BindStep | MapStep)[]) =>
+  steps.filter((step) => step.kind === "bind").length > 1;
+
 /**
  * Warn when `par:` found no `ParCombine` for its binds, of `kind`, and one in scope may be meant for
- * them (TS9234). One bind alone has nothing to combine.
+ * them (TS9234).
  */
 export function warnParCombinePassedOver(
   ctx: MacroContext,
@@ -871,7 +902,7 @@ export function warnParCombinePassedOver(
   steps: readonly (BindStep | MapStep)[],
   { brand, type }: BindKind
 ): void {
-  if (!type || steps.filter((s) => s.kind === "bind").length < 2) return;
+  if (!type || !combines(steps)) return;
   const found = parCombinePassedOver(ctx, brand, type);
   if (!found) return;
   const { instance, namedType } = found;
@@ -886,13 +917,44 @@ export function warnParCombinePassedOver(
     .emit();
 }
 
-/** Report the binds in `steps` that can hold a value that `parCombine` doesn't take (TS9235). */
+/**
+ * Warn when `par:` found an instance for a built-in type that isn't std's, and has no `all=`: std's
+ * output for that type is used, and no function of the instance (TS9234).
+ */
+export function warnParCombineWithoutAll(
+  ctx: MacroContext,
+  at: ts.Node,
+  steps: readonly (BindStep | MapStep)[],
+  { exportName, resolved }: ResolvedDoNotationInstance
+): void {
+  const declaredIn = resolved.origin?.getSourceFile();
+  if (!combines(steps) || !declaredIn) return;
+  // The user's own, also in a file of std's package, such as its tests.
+  const isLocal = declaredIn === ctx.sourceFile;
+  if (!isLocal && packageNameOfSourceFile(declaredIn) === STD_PAR_COMBINE.module) return;
+  ctx
+    .diagnostic(TS9234)
+    .at(at)
+    .withArgs({ instance: exportName })
+    .help(
+      `Say what combines the binds with \`all=\` and \`receiver=\` in the instance's @do-methods tag, ` +
+        `such as \`@do-methods all=all map=map style=static receiver=${exportName}\`, or remove the instance.`
+    )
+    .emit();
+}
+
+/**
+ * Report the binds in `steps` that can hold a value that `instance` doesn't take (TS9235). For the
+ * output that passes them to its functions: a method is called on the value, where TypeScript sees it.
+ */
 export function reportBindsNotTaken(
   ctx: MacroContext,
-  parCombine: Pick<ResolvedDoNotationInstance, "exportName" | "takes">,
-  steps: readonly (BindStep | MapStep)[]
+  typeclass: "FlatMap" | "ParCombine",
+  instance: Pick<ResolvedDoNotationInstance, "exportName" | "takes">,
+  steps: readonly ComprehensionStep[]
 ): void {
-  const bindings = new BindingTypes(ctx.program, { constructorOnly: true });
+  if (!instance.takes) return;
+  const bindings = new BindingTypes(ctx.program, { constructorOnly: true, withoutGuesses: true });
   for (const step of steps) {
     if (step.kind !== "bind") continue;
     const { effect } = step;
@@ -903,10 +965,10 @@ export function reportBindsNotTaken(
       ctx.reportWarning(
         effect,
         `The type checker failed on this bind (${error instanceof Error ? error.message : String(error)}), ` +
-          `so whether '${parCombine.exportName}' takes its values isn't checked.`
+          `so whether '${instance.exportName}' takes its values isn't checked.`
       );
     }
-    const parts = type ? partsNotTaken(parCombine, type) : [];
+    const parts = type ? partsNotTaken(instance, type) : [];
     if (parts.length === 0) continue;
     // `boolean` is a union of two: `true` and `false`.
     const { typeChecker: checker } = ctx;
@@ -915,7 +977,8 @@ export function reportBindsNotTaken(
       .diagnostic(TS9235)
       .at(effect)
       .withArgs({
-        instance: parCombine.exportName,
+        typeclass,
+        instance: instance.exportName,
         types: [...new Set(types)].map((name) => `'${name}'`).join(", "),
       })
       .emit();
@@ -1051,7 +1114,7 @@ export function createStyleAwareCall(
   fa: ts.Expression,
   arg: ts.Expression
 ): ts.CallExpression {
-  if (doMeta.style === "static" && doMeta.receiver) {
+  if (isStaticStyle(doMeta)) {
     return createStaticCall(factory, doMeta.receiver, method, fa, arg);
   }
   return createMethodCall(factory, fa, method, arg);

@@ -60,7 +60,6 @@ import {
   placeOf,
 } from "./instance-messages.js";
 import {
-  baseTypeName,
   brandMatchesForType,
   declaringModule,
   doInstanceWithoutTags,
@@ -721,7 +720,7 @@ export function reportOtherInDo(
   const answer = doInstanceWithoutTags(ctx, typeclass, brand, valueType)?.resolved;
   if (!answer) return false;
   // 0.5 took a `ResultF` by its name only: it didn't compare the type that it makes with `Ok`.
-  const isNamed = brandMatchesForType(baseTypeName(answer.forTypeString), brand);
+  const isNamed = brandMatchesForType(answer.forTypeString, brand);
   if (!isNamed && (byName || typeFunctionResult(answer.forType))) return false;
   const previous = placedAs(ctx, typeclass, answer);
   if (now?.resolved && placedAs(ctx, typeclass, now.resolved).identity === previous.identity) {

@@ -89,6 +89,7 @@ import {
   DEFAULT_DO_METHODS,
   reportOtherInDo,
   type DoNotationMeta,
+  type ResolvedDoNotationInstance,
 } from "@typesugar/macros";
 import {
   type ComprehensionStep,
@@ -110,8 +111,10 @@ import {
   importSelfReceiver,
   kindOfBind,
   isNamesake,
+  isStaticStyle,
   reportBindsNotTaken,
   warnParCombinePassedOver,
+  warnParCombineWithoutAll,
 } from "./comprehension-utils.js";
 import { extractParSteps, validateIndependence } from "./par-yield.js";
 import { getStdParCombineBuilder } from "../typeclasses/par-combine.js";
@@ -306,6 +309,13 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
         ? undefined
         : built;
 
+    const flatMap = { ...scoped, doMeta };
+    // Without a `yield:`, one bind alone is the result as it is.
+    const effects = steps.filter((s) => s.kind === "bind" || s.kind === "parallel-group");
+    if (isStaticStyle(doMeta) && (continuation || effects.length > 1)) {
+      reportBindsNotTaken(ctx, "FlatMap", flatMap, steps);
+    }
+
     // Handle yield expression or implicit return
     let returnExpr: ts.Expression;
     if (continuation) {
@@ -349,14 +359,14 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
         methods,
         typeConstructorName,
         kind,
-        doMeta,
+        flatMap,
         true
       );
       return checked(chain);
     }
 
     // Build the chain
-    const result = buildChain(ctx, steps, returnExpr, methods, typeConstructorName, kind, doMeta);
+    const result = buildChain(ctx, steps, returnExpr, methods, typeConstructorName, kind, flatMap);
 
     return checked(result, returnExpr);
   },
@@ -567,10 +577,11 @@ function buildChain(
   methods: MethodNames,
   typeConstructor: string,
   kind: BindKind,
-  doMeta: DoNotationMeta,
+  flatMap: Pick<ResolvedDoNotationInstance, "exportName" | "takes"> & { doMeta: DoNotationMeta },
   returnIsEffect = false
 ): ts.Expression {
   const { factory } = ctx;
+  const { doMeta } = flatMap;
   const bindType = kind.type;
 
   if (steps.length === 0) {
@@ -655,7 +666,7 @@ function buildChain(
           now: parScoped,
         });
         if (parScoped?.doMeta?.all && parScoped.doMeta.receiver) {
-          reportBindsNotTaken(ctx, parScoped, step.steps);
+          reportBindsNotTaken(ctx, "ParCombine", parScoped, step.steps);
           const bodyWithMaps = wrapInMapSteps(factory, step.steps, inner);
           const parMeta = importSelfReceiver(
             ctx,
@@ -677,7 +688,11 @@ function buildChain(
         //    methods on the values): chain the group's independent binds
         //    straight into the surrounding chain (docs review r3 guides-a #1).
         const stdBuilder = getStdParCombineBuilder(ctx, typeConstructor, bindType);
+        if (stdBuilder && parFound && !isAmbiguousDoNotationInstance(parFound)) {
+          warnParCombineWithoutAll(ctx, step.node, step.steps, parFound);
+        }
         if (!stdBuilder && doMeta.style === "static") {
+          reportBindsNotTaken(ctx, "FlatMap", flatMap, step.steps);
           const bodyWithMaps = wrapInMapSteps(factory, step.steps, inner);
           inner = createSequentialBinds(factory, doMeta, bindSteps, bodyWithMaps, innerIsEffect);
           innerIsEffect = true;

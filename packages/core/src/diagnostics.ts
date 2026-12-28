@@ -1434,6 +1434,7 @@ Fix one of:
 2. Declare an instance in this file:
      /** @impl FlatMap<MyType> */
      const flatMapMyType = { map: ..., flatMap: ... };
+   A union or an object type needs a name for that: type MyType<A> = Ok<A> | Err;
 3. For a third-party monad, import any module that exports its
    @impl-annotated instance.`,
   seeAlso: "https://typesugar.org/errors/TS9225",
@@ -1745,10 +1746,10 @@ export const TS9234: DiagnosticDescriptor = {
   messageTemplate:
     "This par: doesn't use the ParCombine instance '{instance}', which may be meant for its binds",
   explanation: `A par: block combines its binds with the ParCombine instance for their type.
-One is in scope that may be meant for them, but nothing says that it is, so it
-isn't used. The binds are then combined in another way, mostly one after another
-through a FlatMap instance. That stops at the first failure, so a ParCombine that
-collects every error has no effect:
+One is in scope that may be meant for them, but its tags don't say so, or don't
+say how, so it isn't used. The binds are then combined in another way, mostly one
+after another through a FlatMap instance. That stops at the first failure, so a
+ParCombine that collects every error has no effect:
 
   type Result<T, E> = Ok<T> | Err<E>;
   type Checked = Ok<number> | Err<string[]>;
@@ -1760,17 +1761,23 @@ collects every error has no effect:
   }
   yield: { a + b }
 
-It happens in two cases:
+It happens in three cases:
 - The instance is for a tag (ResultF), and the binds go by another name, such as
-  an alias (Checked). A tag says nothing about the type that it stands for.
+  an alias (Checked), or the tag is in a namespace (Tags.ResultF). A tag says
+  nothing about the type that it stands for.
 - The binds' type is an alias with a FlatMap instance of its own, and the
   ParCombine is for the class that every member of the alias is.
+- The instance is for Array, Promise, Iterable or AsyncIterable, and has no all=
+  in its @do-methods tag. par: then uses its own output for that type.
 
 Fix one of:
 1. To combine the binds, declare the ParCombine for their type:
      /** @impl ParCombine<Checked> ... */
    A ParCombine for the union that the alias is made of (Result) works too.
-2. To run them one after another, write them in seq:, without par:.`,
+2. To run them one after another, write them in seq:, without par:.
+3. For a built-in type, say what combines the binds, or remove the instance:
+     /** @impl ParCombine<Array>
+      *  @do-methods all=all map=map style=static receiver=mine */`,
   seeAlso: "https://typesugar.org/errors/TS9234",
 };
 export const TS9235: DiagnosticDescriptor = {
@@ -1778,10 +1785,11 @@ export const TS9235: DiagnosticDescriptor = {
   severity: "error",
   category: DiagnosticCategory.MacroSyntax,
   messageTemplate:
-    "The ParCombine instance '{instance}' isn't for every value of this bind: it doesn't take {types}",
-  explanation: `A par: block gives the values of its binds to the all function of a ParCombine
-instance. This bind can hold a value of a type that the instance isn't declared
-for, so all would fail on it, or go on as if it had succeeded:
+    "The {typeclass} instance '{instance}' isn't for every value of this bind: it doesn't take {types}",
+  explanation: `seq: gives the values of its binds to the functions of a FlatMap instance, and par:
+to the all function of a ParCombine instance. This bind can hold a value of a type
+that the instance isn't declared for, so the function would fail on it, or go on
+as if it had succeeded:
 
   type Loading = Task<number> | Failed;
   /** @impl ParCombine<Task>
@@ -1791,11 +1799,12 @@ for, so all would fail on it, or go on as if it had succeeded:
 
 A type that has every member that Task requires counts as one. Not checked are an
 instance for a tag, which doesn't say its type (interface TaskF { _tag: "Task" }),
-one for an alias of an object type, and one for a built-in type: Promise.all
-takes any value.
+one for an alias of an object type, one for a built-in type (Promise.all takes
+any value), and one whose methods are called on the value itself (without
+style=static or all=), as TypeScript finds those missing.
 
 Fix one of:
-1. Declare the instance for the whole type, with an all that handles each member
+1. Declare the instance for the whole type, with functions that handle each member
    (also when the one you have does so already):
      /** @impl ParCombine<Loading> ... */
 2. Turn the other values into the type that the instance takes, in the bind:

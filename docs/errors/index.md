@@ -79,7 +79,7 @@ compiler.
 | [TS9232](./TS9232.md) | Error | `{form} was removed: {instead}` |
 | [TS9233](./TS9233.md) | Error | `This ?. can't be kept: {why}` |
 | [TS9234](./TS9234.md) | Warning | `This par: doesn't use the ParCombine instance '{instance}', which may be meant for its binds` |
-| [TS9235](./TS9235.md) | Error | `The ParCombine instance '{instance}' isn't for every value of this bind: it doesn't take {types}` |
+| [TS9235](./TS9235.md) | Error | `The {typeclass} instance '{instance}' isn't for every value of this bind: it doesn't take {types}` |
 | [TS9236](./TS9236.md) | Error | `'{name}' isn't expanded here: it only works {where}` |
 
 ## Derive

@@ -36,12 +36,16 @@ export class BindingTypes {
   /** Is it enough to know which type constructor a value has? `Box<any>` says, and `Box.of(x)`, whatever `x` is. */
   private readonly constructorOnly: boolean;
 
+  /** Is a type that rests on a {@link guessesOverload guessed overload} unknown? For an error, which has to be sure. */
+  private readonly withoutGuesses: boolean;
+
   constructor(
     private readonly program: ts.Program,
-    { constructorOnly = false } = {}
+    { constructorOnly = false, withoutGuesses = false } = {}
   ) {
     this.checker = program.getTypeChecker();
     this.constructorOnly = constructorOnly;
+    this.withoutGuesses = withoutGuesses;
   }
 
   /** {@link matchTypeParameters} of the type `declared` for a parameter, and the argument `value`. */
@@ -196,9 +200,28 @@ export class BindingTypes {
       return type && checker.getNonNullableType(type);
     }
     const type = checker.getTypeAtLocation(e);
-    if (this.isKnown(type) && !this.boundNameIn(e, true)) return type;
+    const isGuess = this.withoutGuesses && this.guessesOverload(e);
+    if (this.isKnown(type) && !this.boundNameIn(e, true) && !isGuess) return type;
     const followed = this.followed(e);
     return followed && this.isKnown(followed) ? followed : undefined;
+  }
+
+  /**
+   * Has the checker chosen between overloads in `node` by a bound name, whose type it doesn't
+   * know? It takes the first: `Failed` for `load(t)`, with `load(x: string): Failed` and then
+   * `load(x: number): Task<User>`. Not when all of them return one type constructor.
+   */
+  private guessesOverload(node: ts.Node): boolean {
+    if (ts.isTypeNode(node)) return false;
+    if (ts.isCallOrNewExpression(node)) {
+      const callee = this.checker.getTypeAtLocation(node.expression);
+      const [first, ...others] = signaturesFor(node, callee).map(returned);
+      const differ = others.some(
+        (type) => type !== first && (!type.symbol || type.symbol !== first.symbol)
+      );
+      if (differ && node.arguments?.some((argument) => this.boundNameIn(argument))) return true;
+    }
+    return ts.forEachChild(node, (child) => this.guessesOverload(child)) === true;
   }
 
   private isKnown(type: ts.Type): boolean {
