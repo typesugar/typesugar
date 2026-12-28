@@ -9,11 +9,12 @@ on:
     paths-ignore: ["LICENSE", ".vscode/**"]
   workflow_dispatch:
 
-# A new push to a pull request cancels the run it replaces. Every other run gets
-# its own group: release.yml waits for main's runs, so those are never cancelled.
+# A new push to a pull request, or to main, cancels the run it replaces. That holds no
+# release back: release.yml only releases main's newest commit. A run started by hand
+# gets its own group.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref) || github.run_id }}
+  cancel-in-progress: true
 
 # Pull requests, forks included, run code nobody has reviewed. No job here gets a
 # secret or a token that can write.
