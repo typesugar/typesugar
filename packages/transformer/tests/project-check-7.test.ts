@@ -687,8 +687,9 @@ export const broken = \`x();\n${line("AAAA")}\`;
       "a tsc that isn't a program",
       {},
       (file: string) => fs.writeFileSync(file, "", { mode: 0o644 }),
-      IS_WINDOWS ? /can't be started \(/ : /can't be started \(EACCES/,
+      IS_WINDOWS ? /can't be started \(spawn/ : /can't be started \(EACCES/,
     ],
+    // On Windows, TypeScript probably tries its pipe until the time is up: it sees no exit meanwhile.
     ["a tsc that ends at once", {}, ending, /can't be started \(/],
   ] as const)(
     "has one with %s checked by TypeScript 6, and says so",

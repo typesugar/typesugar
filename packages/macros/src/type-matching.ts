@@ -10,7 +10,7 @@
  */
 
 import * as ts from "typescript";
-import { getOrCreateWeak } from "@typesugar/core";
+import { aliased, getOrCreateWeak } from "@typesugar/core";
 import { enumTypeOf, isDefaultInstantiation, isTypeMatch } from "./instance-resolver.js";
 import type { ScannerCheckerFailure } from "./instance-scanner.js";
 import {
@@ -23,7 +23,7 @@ import {
   recordOf,
   sharedAlias,
 } from "./same-type.js";
-import { holds } from "./type-arguments.js";
+import { holds, holdsNode, namesOne } from "./type-arguments.js";
 import type { TypeclassRef } from "./typeclass-identity.js";
 
 /** A type to find an instance for. */
@@ -37,11 +37,14 @@ export function goalOf(type: ts.Type): Goal {
   return { type, members: membersOf(type) };
 }
 
-/**
- * How well an instance fits: for the type itself, for the type that a literal argument widens to, or
- * for a wider type or a bound (`S extends ZodType`) that covers it.
- */
-export type Fit = 3 | 2 | 1;
+/** For the type itself. */
+export const EXACT = 3;
+/** For the type that a literal argument widens to. */
+export const NEAR = 2;
+/** For any other type, or a bound (`S extends ZodType`), that covers it. */
+export const COVERS = 1;
+/** How well an instance fits a type. A greater one is better. */
+export type Fit = typeof EXACT | typeof NEAR | typeof COVERS;
 
 /** What each type parameter of a generic instance stands for. */
 export type Bindings = Map<ts.Type, ts.Type>;
@@ -61,7 +64,7 @@ export const KINDS: readonly (readonly [PrimitiveKind, ts.TypeFlags])[] = [
 ];
 
 /** `string`, `number` and so on: not a literal, an enum or a brand. */
-const WHOLE_PRIMITIVE =
+export const WHOLE_PRIMITIVE =
   ts.TypeFlags.String |
   ts.TypeFlags.Number |
   ts.TypeFlags.Boolean |
@@ -118,9 +121,7 @@ export function onlyTakes(checker: ts.TypeChecker, { symbol }: TypeclassRef): bo
         seen.add("given");
         return;
       }
-      let next = checker.getSymbolAtLocation(base.expression);
-      if (next && next.flags & ts.SymbolFlags.Alias) next = checker.getAliasedSymbol(next);
-      read(next, depth + 1);
+      read(aliased(checker, checker.getSymbolAtLocation(base.expression)), depth + 1);
     }
   };
   read(symbol, 0);
@@ -146,9 +147,8 @@ function isArrayOfArgument(checker: ts.TypeChecker, node: ts.TypeReferenceNode):
 
 /** Does the type parameter `own` come up in `node`? In `this` and `typeof x` it can without its name. */
 function mentions(checker: ts.TypeChecker, own: ts.Symbol, node: ts.Node): boolean {
-  if (ts.isThisTypeNode(node) || ts.isTypeQueryNode(node)) return true;
-  if (ts.isIdentifier(node) && checker.getSymbolAtLocation(node) === own) return true;
-  return !!ts.forEachChild(node, (child) => mentions(checker, own, child) || undefined);
+  const isUnnamed = (n: ts.Node): boolean => ts.isThisTypeNode(n) || ts.isTypeQueryNode(n);
+  return holdsNode(node, isUnnamed) || namesOne(checker, node, [own]);
 }
 
 /**
@@ -175,12 +175,13 @@ function whereItIs(
     }
     for (const { type } of node.parameters) see(type, other);
     see(node.type);
-  } else if (ts.isPropertySignature(node) || ts.isParenthesizedTypeNode(node)) {
-    see(node.type);
   } else if (
+    ts.isPropertySignature(node) ||
+    ts.isParenthesizedTypeNode(node) ||
     ts.isNamedTupleMember(node) ||
     ts.isOptionalTypeNode(node) ||
-    ts.isRestTypeNode(node)
+    ts.isRestTypeNode(node) ||
+    (ts.isTypeOperatorNode(node) && node.operator === ts.SyntaxKind.ReadonlyKeyword)
   ) {
     see(node.type);
   } else if (ts.isTypeLiteralNode(node)) {
@@ -193,8 +194,6 @@ function whereItIs(
     see(node.elementType);
   } else if (ts.isTypeReferenceNode(node) && isArrayOfArgument(checker, node)) {
     see(node.typeArguments![0]);
-  } else if (ts.isTypeOperatorNode(node) && node.operator === ts.SyntaxKind.ReadonlyKeyword) {
-    see(node.type);
   } else {
     seen.add(at).add(other);
   }
@@ -461,4 +460,61 @@ function isDeclaredUnder(
     return bases.some((type) => type.symbol && (type.symbol === base || isUnder(type.symbol)));
   };
   return !!symbol && !!base && isUnder(symbol);
+}
+
+// ============================================================================
+// Identity, unions and literals
+// ============================================================================
+
+/**
+ * Are `a` and `b` the same type by identity: the same type object, or the
+ * same declaring symbol (aliases resolved) with pairwise identical type
+ * arguments? Never assignability or printed names.
+ */
+export function isSameTypeByIdentity(
+  checker: ts.TypeChecker,
+  a: ts.Type,
+  b: ts.Type,
+  depth: number
+): boolean {
+  if (a === b) return true;
+  if (depth > 8) return false;
+  const symbolOf = (t: ts.Type) => aliased(checker, t.aliasSymbol ?? t.getSymbol());
+  const sa = symbolOf(a);
+  if (!sa || sa !== symbolOf(b)) return false;
+  const argsOf = (t: ts.Type): readonly ts.Type[] =>
+    t.aliasSymbol
+      ? (t.aliasTypeArguments ?? [])
+      : isTypeReference(t)
+        ? checker.getTypeArguments(t)
+        : [];
+  const aa = argsOf(a);
+  const ba = argsOf(b);
+  return (
+    aa.length === ba.length &&
+    aa.every((t, i) => isSameTypeByIdentity(checker, t, ba[i], depth + 1))
+  );
+}
+
+/**
+ * Is every member of `type` (a union, or one type) a part of `union`? One of its members, by
+ * identity, so that an enum and `number` never match each other, or a value that a type guard
+ * says more about (`s is BigCircle`).
+ */
+export function isPartOfUnion(checker: ts.TypeChecker, type: ts.Type, union: ts.Type): boolean {
+  if (!union.isUnion()) return false;
+  const members = type.isUnion() ? type.types : [type];
+  const { Object: ObjectType, Intersection } = ts.TypeFlags;
+  return members.every((m) =>
+    union.types.some(
+      (u) =>
+        isSameTypeByIdentity(checker, m, u, 0) ||
+        ((m.flags & (ObjectType | Intersection)) !== 0 && checker.isTypeAssignableTo(m, u))
+    )
+  );
+}
+
+/** The types to look for, for a value of type `type`: `"a"`, and then `string`. */
+export function typesToTry(checker: ts.TypeChecker, type: ts.Type): readonly ts.Type[] {
+  return [...new Set([type, checker.getBaseTypeOfLiteralType(type)])];
 }

@@ -28,6 +28,7 @@ import {
   sameTypeclassRef,
   typeclassModuleOf,
   type TypeclassRef,
+  mentions,
 } from "@typesugar/core";
 import { typeclassRefOf, type TypeclassArg } from "./typeclass-identity.js";
 import {
@@ -203,9 +204,11 @@ function buildIndex(program: ts.Program): TypeclassIndex {
   for (const sourceFile of program.getSourceFiles()) {
     // Default lib files (lib.es*.d.ts) never carry @typeclass — skip the scan cost.
     if (program.isSourceFileDefaultLibrary(sourceFile)) continue;
-    // Cheap text pre-filter: most files (all of @types, most of node_modules)
-    // carry no @typeclass tag — skip the per-statement JSDoc walks entirely.
-    if (!sourceFile.text.includes("@typeclass")) continue;
+    // Most files (all of @types, most of node_modules) carry no @typeclass tag:
+    // skip the per-statement JSDoc walks, and the parse of a declaration file.
+    // `@typeclass` in backticks is none, and is what most mentions are.
+    if (!mentions(sourceFile, "@typeclass")) continue;
+    if (!/(?:^|[^`])@typeclass/.test(sourceFile.text)) continue;
 
     for (const stmt of sourceFile.statements) {
       if (!ts.isInterfaceDeclaration(stmt)) continue;

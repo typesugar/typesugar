@@ -225,14 +225,12 @@ The graph has 1,000 nodes and 5,000 edges, the collections 2,000 elements. Media
 
 ## What this needs from PEP-076
 
-Four things. Its plan ([#348](https://github.com/typesugar/typesugar/pull/348)) has all of them; none is on `main` yet:
+Four things. Its Waves 1 to 3 have all of them ([#353](https://github.com/typesugar/typesugar/pull/353), [#355](https://github.com/typesugar/typesugar/pull/355), [#356](https://github.com/typesugar/typesugar/pull/356)):
 
-1. **`= implicit()` in a published function.** Today a caller of a package gets `undefined` for it.
+1. **`= implicit()` in a published function.** Without it, a caller of a package gets `undefined`.
 2. **Types that only the instance knows.** Nothing in graphology's `Graph` type says that its nodes are strings, so `topoSort(g).order` needs the instance to be known when TypeScript types the call. typesugar writes the instance into the call before TypeScript checks it: `topoSort(g)` is checked as `topoSort(g, graphologyLike())`. An editor without typesugar's plugin doesn't, and shows `unknown[]`.
-3. **Generic instances with several type parameters**, `SetLike<Set<K>, K>`. PEP-073 leaves them out.
+3. **Generic instances with several type parameters**, `SetLike<Set<K>, K>`. PEP-073 leaves them to PEP-076.
 4. **`new HashSet<Slot>()`** with its `Eq` and `Hash` filled in.
-
-Until then the instances are passed by hand, and everything else here works.
 
 ## Needing the transformer
 
@@ -253,8 +251,6 @@ Until then the instances are passed by hand, and everything else here works.
 | **4. Effect's collections**          | S    | Instances in `@typesugar/effect`, with its owner                                                                                                                                     | Wave 1          |
 
 Names whose old calls can still work stay for one release, marked `@deprecated` and `remove-in 0.7.0`: the nine `…G` functions, `numberMonoid`, `seqContains`, and the removed functions on iterables. An instance that a user wrote for the old `GraphLike` or `SetLike` has to be changed by hand, and the changelog shows how.
-
-**Risk:** Wave 2 rests on PEP-076's Waves 1 to 3, which exist as a prototype. If typesugar can't write the instance into the call, `topoSort(g)` finds its instance but gives `unknown[]`, and graph would need another way to name the node type.
 
 ## Checks
 

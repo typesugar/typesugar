@@ -9,6 +9,7 @@
 import { describe, it, expect } from "vitest";
 import * as std from "@typesugar/std";
 import {
+  mainOf,
   run,
   transformAll,
   transformErrors,
@@ -504,4 +505,128 @@ ${instances}/** @derive(Eq) */ export interface T { field: ${field} }`)
     // `typeof` tells these apart.
     expect(errors("Sku | number", eqOf("Sku", "eqSku"))).toEqual([]);
   });
+});
+
+it("a field that can be absent is copied by the instance for its type with null", () => {
+  const { code, said } = mainOf({
+    "main.ts": `import { derive } from "typesugar";
+import type { Clone } from "@typesugar/std";
+class Coin { constructor(readonly n: number) {} }
+/** @impl */ const cloneCoin: Clone<Coin> = { clone: (c) => c };
+/** @impl */ const cloneMaybe: Clone<Coin | null> = { clone: (c) => c };
+/** @derive(Clone) */ export interface Purse { one: Coin | null; two?: Coin | null; three?: Coin }
+`,
+  });
+  // 0.5 used cloneCoin for that.
+  expect(said).toContain(
+    "[TS9054] `two` is now copied by cloneMaybe. typesugar 0.5 used cloneCoin"
+  );
+  // Not `const cloneCoinNull: Clone<Coin | null> = cloneCoin`, which would throw for null.
+  expect(said).toContain(
+    "= help: To use cloneCoin, remove the @impl tag from cloneMaybe. Other uses of cloneMaybe change too"
+  );
+  expect(said).not.toContain("declare:");
+  expect(code).toContain("one: cloneMaybe.clone(a.one)");
+  expect(code).toContain("two: cloneMaybe.clone(");
+  expect(code).toContain("three: cloneCoin.clone(");
+});
+
+describe("an optional field, whose type is the one written for it", () => {
+  const maybe = (tc: string, type: string): string =>
+    `/** @impl */ const maybe: ${tc}<${type} | undefined> = {} as any;`;
+  const said = (tc: string, type: string, uses: string): string =>
+    mainOf({
+      "main.ts": `import { derive } from "typesugar";
+import type { ${tc} } from "@typesugar/std";
+export interface X { run: { n: number } }
+${maybe(tc, type)}
+/** @derive(${tc}) */ export ${uses}
+`,
+    }).said;
+
+  // `undefined` isn't part of the field's type, so this is no instance for it: TS9106 names the one to have.
+  it.each([
+    ["Eq", "X", "interface W { a?: X }"],
+    ["Eq", "X", `type W = { kind: "a"; a?: X } | { kind: "b" };`],
+  ])("a derived %s has no use for an instance for %s | undefined: %s", (tc, type, uses) => {
+    expect(said(tc, type, uses)).toContain(`: ${tc}<${type}> — no instance in scope`);
+  });
+
+  it.each([
+    ["Semigroup", "X"],
+    ["Monoid", "X"],
+    ["Show", "[number, X]"],
+    ["Hash", "[number, X]"],
+  ])("nor has a derived %s for %s | undefined", (tc, type) => {
+    const text = said(tc, type, `interface W { a?: ${type} }`);
+    expect(text).toContain(`Cannot derive ${tc} for 'W'`);
+    expect(text).not.toContain("strategy returned null");
+  });
+
+  it.each(["Semigroup", "Monoid"])("and two of them are no tie for a derived %s", (tc) => {
+    const { said } = mainOf({
+      "main.ts": `import { derive } from "typesugar";
+import type { ${tc} } from "@typesugar/std";
+type List = number[];
+/** @impl */ export const one: ${tc}<number[] | undefined> = {} as any;
+/** @impl */ export const two: ${tc}<number[] | undefined> = {} as any;
+/** @derive(${tc}) */ export interface W { a?: List }
+`,
+    });
+    expect(said).toBe("");
+  });
+
+  it("but one whose type is written with undefined does", () => {
+    expect(said("Eq", "X", "interface W { a: X | undefined }")).toBe("");
+  });
+
+  it("names the type as written for a function too (TS9101)", () => {
+    const text = said("Eq", "(() => void)", "interface W { a?: () => void }");
+    expect(text).toContain("field `a` has type `() => void` which lacks Eq");
+  });
+});
+
+describe("a derived Clone of a field that holds a function", () => {
+  const FN = `type Fn = (x: number) => number;
+/** @impl */ const own: Clone<TYPE> = { clone: () => (() => 7) as never };`;
+  const cloneOf = (type: string, field: string) =>
+    mainOf({
+      "main.ts": `import { derive } from "typesugar";
+import type { Clone } from "@typesugar/std";
+${FN.replace("TYPE", type)}
+/** @derive(Clone) */ export interface W { n: number; ${field} }
+`,
+    });
+
+  it.each([
+    ["Fn | undefined", "f: Fn | undefined"],
+    ["Fn | null", "f: Fn | null"],
+    ["Fn | null", "f?: Fn | null"],
+    ["Fn[] | undefined", "f: Fn[] | undefined"],
+    ["Fn", "f?: Fn"],
+  ])("uses the instance for %s, for { %s }", (type, field) => {
+    const { said, code } = cloneOf(type, field);
+    // 0.5 used only those for the whole type of a field without `?`, and not one for an array.
+    expect(said).not.toContain("error");
+    expect(code).toContain("own.clone(a.f)");
+  });
+
+  it.each([
+    ["Fn | undefined", "f?: Fn"],
+    ["Fn | null", "f: Fn"],
+  ])("but not one for %s, for { %s }", (type, field) => {
+    expect(cloneOf(type, field).said).toContain("Clone<Fn> — no instance in scope");
+  });
+});
+
+it("a derived Clone of an enum of numbers uses the file's Clone<number>, as Eq its Eq<number>", () => {
+  const { code } = mainOf({
+    "main.ts": `import { derive } from "typesugar";
+import type { Clone } from "@typesugar/std";
+export enum Color { Red, Green }
+/** @impl */ export const cloneNumber: Clone<number> = { clone: (n) => n };
+/** @derive(Clone) */ export interface Pen { color: Color }
+`,
+  });
+  expect(code).toContain("cloneNumber.clone(");
 });

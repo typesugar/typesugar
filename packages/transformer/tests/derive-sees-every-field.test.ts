@@ -728,6 +728,7 @@ const key: unique symbol = Symbol("key");
 /** @derive(Clone) */ interface Bag { id: string; [name: string]: string }
 /** @derive(Clone) */ type U = { kind: "a"; [key]: number } | { kind: "b" };
 interface Job { args: number[]; run: () => void }
+/** @impl */ const shareRun: Clone<() => void> = { clone: (run) => run };
 export const cloneJob = derived<Clone<Job>>();
 const job: Job = { args: [1], run: () => {} };
 const a: U = { kind: "a", [key]: 2 };
@@ -739,14 +740,6 @@ const result = [
 ];`
       )
     ).toEqual([1, { id: "1", x: "2" }, 2, true]);
-    // `@derive` refuses a function by how the field's type is written.
-    expect(errorsOf(`/** @derive(Clone) */ interface Job { id: number; run: () => void }`)).toEqual(
-      [
-        expect.stringMatching(
-          /^TS9106 .*Clone for 'Job'\n.*field `run`: Clone<\(\) => void> — no instance in scope/
-        ),
-      ]
-    );
   });
 
   it("Eq compares a function through its own instance, and refuses it without one", () => {

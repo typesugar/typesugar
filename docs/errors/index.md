@@ -29,6 +29,9 @@ compiler.
 | [TS9013](./TS9013.md) | Warning | `removeComments drops the @impl tags of {count} from the .d.ts files, {first} first` |
 | [TS9014](./TS9014.md) | Error | `` This call has `{said}` where `{instance}` has `{has}` `` |
 | [TS9015](./TS9015.md) | Warning | ``The type of this call has `unknown` in it, as typesugar couldn't pass `{instance}` before TypeScript checked it`` |
+| [TS9016](./TS9016.md) | Error | ``No call can fill in `{name}`, so its default `implicit()` throws`` |
+| [TS9017](./TS9017.md) | Error | ``{value} is passed for `{name}`, and its default `implicit()` then throws`` |
+| [TS9018](./TS9018.md) | Error | `` `{function}` needs `{name}`, and is used here without it `` |
 | [TS9050](./TS9050.md) | Error | `` Conflicting instance of `{typeclass}` for type `{type}` `` |
 | [TS9051](./TS9051.md) | Warning | ``Instance of `{typeclass}` for `{type}` shadows imported instance`` |
 | [TS9052](./TS9052.md) | Error | `{count} instances fit {typeclass}<{type}> equally well` |
@@ -128,6 +131,7 @@ compiler.
 | [TS9704](./TS9704.md) | Warning | `macro package '{package}' could not be resolved or loaded; its macros will not be expanded` |
 | [TS9705](./TS9705.md) | Warning | ``This file uses typesugar but has no `import "typesugar/required";`, so a build that skips the transformer would not fail`` |
 | [TS9707](./TS9707.md) | Error | `` macro package '{package}' can't be used: the definition of {macros}, there or in a package that it loads, has no `module`. Add the package that exports it, as in `module: "my-macros"` `` |
+| [TS9708](./TS9708.md) | Warning | `'{package}' comes with version {imported} of @typesugar/macros here, but the typesugar that runs is version {running}, and it runs its own macros` |
 
 ## Internal
 

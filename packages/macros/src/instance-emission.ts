@@ -13,6 +13,7 @@
 import * as ts from "typescript";
 import type { MacroContext } from "@typesugar/core";
 import {
+  declaringFiles,
   getOrCreateWeak,
   importOf,
   isTypeNodeNameableAt,
@@ -20,7 +21,11 @@ import {
 } from "@typesugar/core";
 import type { InstanceType } from "./generic-instance.js";
 import { isTakenApart, nameOf, otherTypesOf, type Found, type Part } from "./instance-lookup.js";
-import { buildInstanceReference, buildInstanceReferenceAt } from "./instance-resolver.js";
+import {
+  type AskingContext,
+  buildInstanceReference,
+  buildInstanceReferenceAt,
+} from "./instance-resolver.js";
 import {
   resolveTypeclassNameAt,
   sameTypeclassRef,
@@ -232,7 +237,8 @@ function declarationsIn(ctx: MacroContext, part: Part): Set<ts.Declaration> {
     if (t.isUnionOrIntersection()) t.types.forEach(next);
     (t as ts.TypeReference).typeArguments?.forEach(next);
     // A type of a declaration file can't be made of this file's.
-    const isProjects = !t.symbol?.declarations?.every((d) => d.getSourceFile().isDeclarationFile);
+    const files = t.symbol ? declaringFiles(t.symbol) : [];
+    const isProjects = files.length === 0 || files.some((f) => !f.isDeclarationFile);
     if (!isTakenApart(part) || !(t.flags & ts.TypeFlags.Object) || !isProjects) return;
     for (const field of t.getProperties()) next(checker.getTypeOfSymbol(field));
     for (const { type } of checker.getIndexInfosOfType(t)) next(type);
@@ -249,7 +255,7 @@ function declarationsIn(ctx: MacroContext, part: Part): Set<ts.Declaration> {
  * can't: an alias that holds itself has no other form.
  */
 export function writtenType(
-  ctx: MacroContext,
+  ctx: AskingContext,
   type: ts.Type,
   at: ts.Node
 ): ts.TypeNode | undefined {
