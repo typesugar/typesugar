@@ -197,6 +197,22 @@ const a = seq: { x << new Task(1); } yield: x;`
     expect(code).toContain("traced.map(new Task(1)");
   });
 
+  it("comes before an imported one for a type function with another name", () => {
+    const { errors, code } = expandWith(
+      {
+        __task: `export class Task<A> { constructor(readonly a: A) {} }
+export interface LookupF { readonly __kind__: unknown; readonly _: Task<this["__kind__"]> }
+${instance("lookup", "LookupF")}`,
+      },
+      `import { Task } from "./__task";
+interface TaskF { readonly _tag: "Task" }
+${instance("traced", "TaskF")}
+const a = seq: { x << new Task(1); } yield: x;`
+    );
+    expect(errors).toEqual([]);
+    expect(code).toContain("traced.map(new Task(1)");
+  });
+
   it("goes before one for a wider union", () => {
     const { errors, code } = expandWith(
       {

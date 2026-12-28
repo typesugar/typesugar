@@ -2416,15 +2416,18 @@ function isForAlias(
 }
 
 /**
- * Is `inst` for the type of `valueType` itself? By the alias, for an instance for one: `Loading`, a
- * `Task<number>`, isn't every `Task`. Else by its one declaration, not by that of a base type.
+ * Does the tag of `inst` name the type of `valueType` itself? By the alias, for an instance for
+ * one: `Loading`, a `Task<number>`, isn't every `Task`. Else by its one declaration, not by that of
+ * a base type.
  */
 function isForDeclarationOf(
   checker: ts.TypeChecker,
   inst: ScannedInstance,
   valueType: ts.Type | undefined
 ): boolean {
-  if (servedType(checker, inst)?.aliasSymbol) return isForAlias(checker, inst, valueType);
+  // A type function only makes the type: it is found by the convention, or by what it makes.
+  if (inst.forType && typeFunctionResult(inst.forType)) return false;
+  if (inst.forType?.aliasSymbol) return isForAlias(checker, inst, valueType);
   const symbol = valueType?.getSymbol();
   const [own, ...others] = comparableDeclarations(checker, inst) ?? [];
   return !!symbol && !!own && others.length === 0 && isSameDeclaration(own, symbol);
@@ -2597,14 +2600,12 @@ function resolveDoNotationInstanceUncached(
   // the exact brand spelling, or a namespace's, wins over the `BF`/`_BTag` conventions, so a
   // genuine type named e.g. `RateF` can never shadow a `Rate` instance (or
   // vice versa) just by scan order. Within one of them, the nearest instance is used, and two as
-  // near are ambiguous. A type function that is named by the convention counts as that, whatever it
-  // makes: a file's own `TaskF` is nearer than an imported one.
+  // near are ambiguous.
   const findNamed = (name: string, ok: (inst: ScannedInstance) => boolean) =>
     find(
       (inst) =>
         (typeNameParts(inst.forTypeString)[0] === name ||
-          (!brandMatchesForType(inst.forTypeString, name) &&
-            isForDeclarationOf(ctx.typeChecker, inst, valueType))) &&
+          isForDeclarationOf(ctx.typeChecker, inst, valueType)) &&
         ok(inst)
     ) ?? find((inst) => brandMatchesForType(inst.forTypeString, name) && ok(inst));
   // The best match first: an instance for the bind's alias itself. By the alias's
@@ -2641,7 +2642,7 @@ function resolveDoNotationInstanceUncached(
   };
   const ownName = (alias ?? valueType?.getSymbol())?.name;
   const hit =
-    (alias && findNamed(alias.name, isOwn)) ??
+    (alias && (findNamed(alias.name, isOwn) ?? find(isOwn))) ??
     findNamed(brand, (inst) => covers(inst) !== false && isAllowed(inst)) ??
     find((inst) => covers(inst) === true && isAllowed(inst)) ??
     (ownName === brand
