@@ -1949,6 +1949,18 @@ export class TransformationPipeline {
   }
 
   /**
+   * Would {@link transform} give the result it gave before? For a host that keeps a result until
+   * its files change, such as Rollup's watch: it can rest on more, such as what is installed.
+   */
+  stillHolds(fileName: string): boolean {
+    const file = path.normalize(fileName);
+    return this.withProjectConfig(() => {
+      const hash = this.getContentHash(file, true);
+      return hash !== undefined && this.checkCache(file, hash, this.now()) !== null;
+    });
+  }
+
+  /**
    * Files whose cached transform depends (transitively) on `fileName` -- the
    * ones a host must re-request after `fileName` changes (e.g. Vite HMR). After {@link invalidate},
    * also those that rest on what the project's files import, if that is no longer the same: the

@@ -329,19 +329,48 @@ describe("Rollup", () => {
     expect(output[0].map.sourcesContent[source]).toBe(fs.readFileSync(file("src/add.ts"), "utf8"));
   });
 
-  it("a watch expands again after an edit to another file's import that it rests on", async () => {
-    const { file, resolveId, dropImport } = usesImportOfAnother();
-    const tsconfig = file("tsconfig.json");
+  /** Builds as Rollup's watch does: it says which file changed, and gives what the last build kept. */
+  function watching(dir: string, earlier: unknown[] = []) {
+    const input = path.join(dir, "src/index.ts");
+    const tsconfig = path.join(dir, "tsconfig.json");
     const typesugar = unplugin.rollup({ tsconfig }) as { watchChange: (id: string) => void };
-    const plugins = [{ name: "money", resolveId }, typesugar];
-    // As its watch does: it says which file changed, and builds with what the last build kept.
-    const build = (cache?: unknown) => rollup({ input: file("src/index.ts"), plugins, cache });
-    const first = await build();
-    const { output } = await first.generate({ format: "es" });
-    expect((await run(output[0].code)).all).toBe(2);
+    const transformed: string[] = [];
+    const last = {
+      name: "last",
+      transform: (_: string, id: string) => void transformed.push(path.basename(id)),
+    };
+    const plugins = [...earlier, typesugar, last];
+    let cache: unknown;
+    return async (changed?: string) => {
+      if (changed) typesugar.watchChange(changed);
+      transformed.length = 0;
+      const built = await rollup({ input, plugins, cache, onwarn: () => {} });
+      cache = built.cache;
+      const { output } = await built.generate({ format: "es" });
+      return { ...(await run(output[0].code)), transformed: [...transformed] };
+    };
+  }
+
+  it("a watch expands again after an edit to another file's import that it rests on", async () => {
+    const { dir, file, resolveId, dropImport } = usesImportOfAnother();
+    const build = watching(dir, [{ name: "money", resolveId }]);
+    expect(await build()).toMatchObject({ all: 2 });
+    expect(await build()).toMatchObject({ all: 2, transformed: [] });
     dropImport();
-    typesugar.watchChange(file("src/b.ts"));
-    await expect(build(first.cache)).rejects.toThrow(/TS9228/);
+    await expect(build(file("src/b.ts"))).rejects.toThrow(/TS9228/);
+  });
+
+  it("a watch expands again once a package is there that a type comes from", async () => {
+    const { dir, write } = project({
+      "src/index.ts": NAMES,
+      "src/user.ts": `import type { Id } from "ids";\nexport interface User extends Id { name: string }\nexport const version = 1;\n`,
+    });
+    const build = watching(dir);
+    expect(await build()).toMatchObject({ names: ["name"] });
+    expect(await build()).toMatchObject({ names: ["name"], transformed: [] });
+    write("node_modules/ids/package.json", `{ "name": "ids", "types": "index.d.ts" }`);
+    write("node_modules/ids/index.d.ts", `export interface Id { id: number }\n`);
+    expect((await build()).names).toContain("id");
   });
 
   it("gives later plugins a file's types, and Rollup the import paths as written", async () => {

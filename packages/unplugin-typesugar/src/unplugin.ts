@@ -360,14 +360,17 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
   let reloading = false;
   /** Rollup: the text of each TypeScript file that had nothing to expand. */
   const unexpanded = new Map<string, string>();
-  /** The files whose result rests on more than what they import, which only typesugar can compare. */
-  const restingOnMore = new Set<string>();
   /**
    * Rollup's watch, and `vite build --watch`, keep a module whose text and watched files are the
-   * same. For these files they ask again, and typesugar's own cache says if the result still holds.
+   * same. Its result can rest on more: what other files import, or a package that wasn't there.
    */
-  const shouldTransformCachedModule = ({ id }: { id: string }): true | null =>
-    restingOnMore.has(path.normalize(fileOf(id))) || null; // Null asks the next plugin.
+  const shouldTransformCachedModule = ({ id }: { id: string }): true | null => {
+    if (!includes(id)) return null; // Null asks the next plugin.
+    const file = path.normalize(fileOf(id));
+    const having = views.filter((view) => view.code.has(file));
+    const holds = having.length > 0 && having.every(({ pipeline }) => pipeline.stillHolds(file));
+    return holds ? null : true;
+  };
   const verbose = options?.verbose ?? false;
   const framework: string = meta?.framework ?? "unknown";
   const emitJs = needsEmitJs(framework);
@@ -686,8 +689,6 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
 
       for (const configFile of configTexts.keys()) this?.addWatchFile?.(configFile);
       const result = view.pipeline.transform(file);
-      if (result.restsOnMoreThanFiles) restingOnMore.add(file);
-      else restingOnMore.delete(file);
       if (isWebpack) {
         for (const macroFile of result.macroFiles ?? []) watch(this, macroFile);
         for (const missing of view.pipeline.missingFilesOf(file)) watch(this, missing);
