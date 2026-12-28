@@ -1,6 +1,7 @@
 /**
  * Every constant of our packages that the engine takes for an instance by its
- * annotation has an `@impl` tag (PEP-073), or is listed here with a reason.
+ * annotation has an `@impl` tag (PEP-073), or is listed here with a reason. So
+ * has every function that a package exports and that gives an instance (PEP-076).
  *
  * The engine's own scanner finds them, so a constant can't be missed for where
  * its typeclass is declared or how that is documented. The scanner takes any
@@ -39,6 +40,18 @@ const PASSED_ONLY: Reasons = {
     "an Applicative<any> that the traverse laws pass; as an instance it would fit every type",
   "packages/graph/src/algorithms.ts#numberMonoid":
     "the default weight of shortest paths, passed; std's monoidNumber is the one for numbers",
+  "packages/collections/src/deprecated.ts#arraySeq": "deprecated; arraySeqOf gives the instance",
+  "packages/collections/src/immutable.ts#list":
+    "private to the file, whose listSeqOf gives it for each type of element",
+  "packages/collections/src/instances.ts#indexed":
+    "private to the file, whose functions give it for each type of element",
+  ...each(
+    "packages/graph/src/typeclass.ts",
+    "graphLike weightedGraphLike",
+    "passed: the package's functions don't ask for an instance"
+  ),
+  "packages/effect/src/macros/layer-graph.ts#layerGraphLike":
+    "passed, to those functions of @typesugar/graph",
   // Not exported: what the companions `Get.string`, `Put.string` and `Meta.string` hold.
   ...["get", "put", "meta"]
     .map((kind) =>
@@ -54,17 +67,42 @@ const PASSED_ONLY: Reasons = {
     .reduce((all, some) => ({ ...all, ...some })),
 };
 
+/** Functions that give an instance and have no tag on purpose, as the built package exports them. */
+const PASSED_ONLY_FUNCTIONS: Reasons = {
+  ...each(
+    "fp",
+    "getOptionFirstMonoid getOptionLastMonoid",
+    "a second and a third Monoid for Option, beside getOptionMonoid"
+  ),
+  ...each(
+    "fp",
+    "stateMonad readerMonad writerMonad validatedApplicative",
+    "gives Monad's methods written out for one type (MonadOf), which isn't the typeclass"
+  ),
+};
+
 /** Types of ours with one type argument that aren't typeclasses. */
 const NOT_TYPECLASSES: Reasons = {
   "packages/fp/src/data/list.ts#List": "data",
   "packages/fp/src/data/option.ts#Option": "data",
   "packages/fp/src/internal/combine-many.ts#Combine": "a function",
   "packages/parser/src/types.ts#Parser": "a parser",
+  "packages/sql/src/typed-fragment.ts#TypedFragment": "a query",
+  "packages/core/src/registry.ts#GenericRegistry": "a registry",
 };
 
 /** The same, for those that only the built packages have constants of. */
 const NOT_TYPECLASSES_IN_BUILDS: Reasons = {
   "math#CurrencyDef": "a currency",
+  "math#Money": "data",
+  "math#FixedDecimal": "data",
+  "math#Mod": "data",
+  "fp#IO": "an effect",
+  "contracts#Law": "a law of a typeclass",
+  "testing#MockFn": "a function",
+  "type-system#TypedBuilder": "a builder",
+  "type-system#OpaqueModuleResult": "what makes a type opaque",
+  "type-system#Refinement": "a check of a refined type",
   "std#SyntaxLabel": "a label: `let:`",
 };
 
@@ -72,9 +110,9 @@ const NOT_TYPECLASSES_IN_BUILDS: Reasons = {
 const inBuild = (id: string): string => id.replace(/^packages\/([^/]+)\/.*#/, "$1#");
 
 const HOW =
-  "An instance needs a tag to be used. Write /** @impl */ above the constant. In " +
-  "tests/untagged-instances.test.ts, give the reason in PASSED_ONLY if it is only ever passed by " +
-  "hand, or in NOT_TYPECLASSES if its type isn't a typeclass.";
+  "An instance needs a tag to be used. Write /** @impl */ above it. In " +
+  "tests/untagged-instances.test.ts, give the reason in PASSED_ONLY (or PASSED_ONLY_FUNCTIONS) if " +
+  "it is only ever passed by hand, or in NOT_TYPECLASSES if its type isn't a typeclass.";
 
 /** A file that is only in this test: what has to be found, and what doesn't. */
 const PROBE = "packages/std/src/untagged-probe.ts";
@@ -270,11 +308,19 @@ function summoned(pkg: string, constants: readonly Found[]) {
     nameable
       ? `${importedAs}<${argument}>`
       : `${importedAs}<typeof import("${pkg}").${name} extends ${importedAs}<infer F> ? F : never>`;
+  const imports = [`import "${pkg}";`, ...new Set(constants.flatMap(({ imports }) => imports))];
+  const { errors, found } = summon(imports, constants.map(type));
+  const isName = (text?: string): boolean => /^\w+$/.test(text ?? "");
+  const names = constants.map(({ name }, i) => [name, isName(found[i]) ? found[i] : undefined]);
+  return { errors, found: Object.fromEntries(names) };
+}
+
+/** What `summon` gives for each of `types` in a project with `imports`: a name, or a call. */
+function summon(imports: readonly string[], types: readonly string[]) {
   const text = [
     `import { summon } from "typesugar";`,
-    `import "${pkg}";`,
-    ...new Set(constants.flatMap(({ imports }) => imports)),
-    ...constants.map((c, i) => `export const got${i} = summon<${type(c)}>();`),
+    ...imports,
+    ...types.map((type, i) => `export const got${i} = summon<${type}>();`),
   ].join("\n");
   const file = path.join(root, "tests/__summon.ts");
   const { code, diagnostics } = new TransformationPipeline(
@@ -294,9 +340,7 @@ function summoned(pkg: string, constants: readonly Found[]) {
   ).transform(file);
   return {
     errors: [...new Set(diagnostics.map((d) => d.message))],
-    found: Object.fromEntries(
-      constants.map(({ name }, i) => [name, new RegExp(`got${i} = (\\w+);`).exec(code)?.[1]])
-    ),
+    found: types.map((_, i) => new RegExp(`got${i} = (.+);`).exec(code)?.[1]),
   };
 }
 
@@ -357,7 +401,13 @@ function instancesInBuilds(entries: readonly Entry[]): BuiltInstance[] {
   for (const { file } of entries) {
     const module = checker.getSymbolAtLocation(program.getSourceFile(file)!);
     if (!module) continue; // a module that exports nothing
-    for (const instance of scanner.scanModule(checker, module, file, program)) {
+    const functions = checker.getExportsOfModule(module).flatMap((exported) => {
+      const target =
+        exported.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exported) : exported;
+      const decl = target.declarations?.find(ts.isFunctionDeclaration);
+      return (decl && scanner.scanFunction(checker, decl, exported.name, program)) ?? [];
+    });
+    for (const instance of [...scanner.scanModule(checker, module, file, program), ...functions]) {
       const { typeclass, typeclassName, exportName, origin } = instance;
       const declared = typeclass?.declarations?.[0]?.getSourceFile().fileName;
       const [home, from] = [declared, origin?.getSourceFile().fileName].map((f) =>
@@ -413,7 +463,10 @@ describe("the instances that typesugar's packages declare", () => {
 
   it("have it in the packages as they are built, too", () => {
     const built = instancesInBuilds(builtEntries());
-    const passedOnly = new Set(Object.keys(PASSED_ONLY).map(inBuild));
+    const passedOnly = new Set([
+      ...Object.keys(PASSED_ONLY).map(inBuild),
+      ...Object.keys(PASSED_ONLY_FUNCTIONS),
+    ]);
     const notTypeclasses = new Set([
       ...Object.keys(NOT_TYPECLASSES).map(inBuild),
       ...Object.keys(NOT_TYPECLASSES_IN_BUILDS),
@@ -421,9 +474,12 @@ describe("the instances that typesugar's packages declare", () => {
     const typeclasses = built.filter(({ typeclass }) => !notTypeclasses.has(typeclass));
     expect(typeclasses.length).toBeGreaterThan(100);
     const missing = typeclasses.filter(({ id, tagged }) => !tagged && !passedOnly.has(id));
-    expect(new Set(missing.map(({ id, argument }) => `${id}: ${argument}`)), HOW).toEqual(
-      new Set()
-    );
+    expect(
+      new Set(missing.map(({ id, typeclass, argument }) => `${id}: ${typeclass}<${argument}>`)),
+      HOW
+    ).toEqual(new Set());
+    const untagged = new Set(built.filter(({ tagged }) => !tagged).map(({ id }) => id));
+    expect(Object.keys(PASSED_ONLY_FUNCTIONS).filter((id) => !untagged.has(id))).toEqual([]);
     const types = new Set(built.map(({ typeclass }) => typeclass));
     expect(Object.keys(NOT_TYPECLASSES_IN_BUILDS).filter((type) => !types.has(type))).toEqual([]);
   });
@@ -493,4 +549,63 @@ describe("the instances that typesugar's packages declare", () => {
       );
     }
   );
+
+  /** For each package, a type for each function that gives an instance, and what that is made with. */
+  const MADE: [pkg: string, imports: string, made: Record<string, string>][] = [
+    [
+      "fp",
+      `import type { Either, NonEmptyList, Option, RemoteData, Validated } from "@typesugar/fp";
+import type { Eq, Monoid, Ord, Semigroup, Show } from "@typesugar/std";`,
+      {
+        "Eq<Option<number>>": "getOptionEq(eqNumber)",
+        "Ord<Option<number>>": "getOptionOrd(ordNumber)",
+        "Show<Option<number>>": "getOptionShow(showNumber)",
+        "Semigroup<Option<string>>": "getOptionSemigroup(semigroupString)",
+        "Monoid<Option<string>>": "getOptionMonoid(semigroupString)",
+        "Eq<Either<string, number>>": "getEitherEq(eqString, eqNumber)",
+        "Ord<Either<string, number>>": "getEitherOrd(ordString, ordNumber)",
+        "Show<Either<string, number>>": "getEitherShow(showString, showNumber)",
+        "Semigroup<Either<number, string>>": "getEitherSemigroup(semigroupString)",
+        "Eq<NonEmptyList<number>>": "getNelEq(eqNumber)",
+        "Ord<NonEmptyList<number>>": "getNelOrd(ordNumber)",
+        "Show<NonEmptyList<number>>": "getNelShow(showNumber)",
+        "Semigroup<NonEmptyList<number>>": "getNelSemigroup()",
+        "Eq<Validated<string, number>>": "getValidatedEq(eqString, eqNumber)",
+        "Ord<Validated<string, number>>": "getValidatedOrd(ordString, ordNumber)",
+        "Show<Validated<string, number>>": "getValidatedShow(showString, showNumber)",
+        "Semigroup<Validated<string, string>>":
+          "getValidatedSemigroup(semigroupString, semigroupString)",
+        "Eq<RemoteData<string, number>>": "getRemoteDataEq(eqString, eqNumber)",
+        "Ord<RemoteData<string, number>>": "getRemoteDataOrd(ordString, ordNumber)",
+        "Show<RemoteData<string, number>>": "getRemoteDataShow(showString, showNumber)",
+      },
+    ],
+    [
+      "math",
+      `import type { FixedDecimal, InnerProduct, Money, Polynomial, USD, VectorSpace } from "@typesugar/math";
+import type { Eq, Numeric, Ord } from "@typesugar/std";`,
+      {
+        "Eq<FixedDecimal<2>>": "fixedEq()",
+        "Ord<FixedDecimal<2>>": "fixedOrd()",
+        "Eq<Money<typeof USD>>": "moneyEq()",
+        "Ord<Money<typeof USD>>": "moneyOrd()",
+        "Numeric<Polynomial<number>>": "numericPolynomial(numericNumber)",
+        "VectorSpace<number[], number>": "vectorSpaceArray(numericNumber)",
+        "InnerProduct<number[], number>": "innerProductArray(numericNumber)",
+      },
+    ],
+    [
+      "sql",
+      `import type { LegacyMeta } from "@typesugar/sql";`,
+      { "LegacyMeta<boolean[]>": "arrayMeta(booleanMeta)" },
+    ],
+  ];
+
+  it.each(MADE)("are made for a type, from %s as it is built", (pkg, imports, made) => {
+    const { errors, found } = summon([imports, `import "@typesugar/${pkg}";`], Object.keys(made));
+    expect(errors).toEqual([]);
+    // Each is made once, in a variable of the file.
+    const plain = found.map((text) => text?.replace(/^\((?:\w+ \?\?= )(.*)\)$/, "$1"));
+    expect(Object.fromEntries(Object.keys(made).map((type, i) => [type, plain[i]]))).toEqual(made);
+  });
 });

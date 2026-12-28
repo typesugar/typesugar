@@ -127,7 +127,7 @@ export function recordMacroImport(
  * Is `node` the name `parent` declares or selects (`const x`, `a.x`), not a
  * reference? The name of `{ x }` and `export { x }` refers to `x` as well.
  */
-function isNameOf(node: ts.Identifier, parent: ts.Node | undefined): boolean {
+export function isNameOf(node: ts.Identifier, parent: ts.Node | undefined): boolean {
   if (!parent || (parent as { name?: ts.Node }).name !== node) return false;
   if (ts.isShorthandPropertyAssignment(parent)) return false;
   return !(ts.isExportSpecifier(parent) && !parent.propertyName);
