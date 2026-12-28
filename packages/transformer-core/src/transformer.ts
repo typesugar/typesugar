@@ -7,7 +7,7 @@
  * Implementation is split across focused modules:
  *   - transformer-utils.ts: pure utility functions
  *   - import-resolution.ts: import tracking, cleanup, and macro resolution
- *   - specialization.ts: auto-specialization and return-type specialization
+ *   - specialization.ts: auto-specialization
  *   - macro-helpers.ts: JSDoc macros, decorator parsing/sorting, derives
  *   - rewriting.ts: extension methods, operators, HKT, tagged templates
  */
@@ -117,7 +117,6 @@ import {
 
 import {
   tryAutoSpecialize as tryAutoSpecializeFn,
-  tryReturnTypeDrivenSpecialize as tryReturnTypeDrivenSpecializeFn,
   isAloneAt,
   tryInlineDerivedInstanceCall as tryInlineDerivedInstanceCallFn,
   eliminateDeadDerivedInstances as eliminateDeadDerivedInstancesFn,
@@ -1669,16 +1668,6 @@ class MacroTransformer {
           ? derivedInlineResult
           : preserveSourceMap(derivedInlineResult, node);
       }
-
-      const returnTypeResult = tryReturnTypeDrivenSpecializeFn(
-        this.ctx,
-        this.verbose,
-        this.specCache,
-        node
-      );
-      if (returnTypeResult !== undefined) {
-        return this.visitRewrittenCall(returnTypeResult, node);
-      }
     }
 
     // Before a decorator or a contract block rebuilds the member.
@@ -1884,7 +1873,7 @@ class MacroTransformer {
     // @opaque constructor call erasure -- `Some(x)` -> `x`, `None()` -> `null`.
     // Dispatched here (after decorators/labels/JSDoc/tagged-templates/type-refs/
     // extension-method rewriting), matching legacy's position -- NOT earlier,
-    // alongside auto-specialize/derived-inline/return-type-specialize, so that
+    // alongside auto-specialize/derived-inline, so that
     // those checks get first crack at an identifier-callee call expression.
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
       const ctorResult = tryEraseOpaqueConstructorCallFn(

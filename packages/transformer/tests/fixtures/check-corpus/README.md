@@ -42,17 +42,12 @@ outside the CLI.
   and literal cases (false errors), and `match-switch.ts` (a macro bug).
 - **The expanded check** (`--check=expanded`, W1) passes every case but `match-switch.ts` (a macro
   bug). It registers no suppression rule on the corpus, and `build --check=expanded` reports the
-  same errors as `check`. Since W2 it reads `@opaque` and `@adt` types as declared: an implicit
+  same errors as `check`. Since W2 it reads `@opaque` types as declared: an implicit
   conversion between a type and its representation is an error there (the `@expanded` markers in
   `opaque-conversions.ts`), and what the JavaScript erases is still in the checked text, so
   `opaque-erasures.ts` checks clean. A member the expansion leaves behind is valid to TypeScript, so
   the check reports it itself, as TS9228 (`opaque-missed.ts`).
 - **W6:** the rule unit tests are deleted with their rules; their cases live on here.
-
-neverthrow F21 is a separate case in the test file, not here: it needs a macro package in
-`node_modules` (a class-based `Result` registered with `registerResultSource`). The expanded check
-passes it; today's check fails it (`it.fails` until the expanded check is the default, W6). The
-same fixture checks that an error only in a specialised copy is reported at the call.
 
 ## Cases and where they came from
 
@@ -60,7 +55,7 @@ same fixture checks that an error only in a specialised copy is reported at the 
 | ------------------------ | ---------------------------------------------------------- | --------------------------------------- |
 | `opaque-conversions.ts`  | TypeRewriteAssignment                                      | `opaque-assignment-suppression.test.ts` |
 | `opaque-violations.ts`   | none; misuse of an `@opaque` type                          | W1                                      |
-| `opaque-erasures.ts`     | none; every erasure point (helper modules `meters.ts`, `shapes.ts`) | new (W2)                     |
+| `opaque-erasures.ts`     | none; every erasure point (helper module `meters.ts`) | new (W2)                     |
 | `opaque-narrowing.ts`    | none; narrowing and optional chains through an erased accessor (helper module `boxes.ts`) | W2 review |
 | `opaque-missed.ts`       | none; members the expansion doesn't erase (TS9228), also marked in `boxes.ts` | W2 review |
 | `opaque-macro-types.ts`  | none; `@opaque` values of names a macro binds              | W2 review                               |
@@ -90,6 +85,7 @@ same fixture checks that an error only in a specialised copy is reported at the 
 | `test-calls.ts`          | none; the call forms `laws(…)` and `testCases(…)`          | new (PEP-070)                           |
 | `plain-errors.ts`        | none (ordinary errors)                                     | new                                     |
 | `placed-errors.ts`       | none; errors easy to lose or misplace in a rewritten file  | new                                     |
+| `specialised-copy.ts`    | none; an error only in a specialised copy, at its call     | new                                     |
 | `comptime.ts`            | none; host-dependent                                       | new                                     |
 
 Every rule but `DerivedDeclarationReference` hides something in today's check, and the runner checks

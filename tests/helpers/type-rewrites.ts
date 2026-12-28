@@ -1,7 +1,7 @@
 /**
  * Test helper: give a test file's own type a hand-written type rewrite.
  *
- * Production code derives rewrites from `@opaque` / `@adt` declarations
+ * Production code derives rewrites from `@opaque` declarations
  * (transformer-core's providers). Tests that exercise one erasure rule in
  * isolation (an inline pattern, a custom accessor) register a provider here
  * instead. The provider still answers per declaration, never through a

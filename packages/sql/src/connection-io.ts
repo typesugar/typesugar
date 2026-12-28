@@ -75,8 +75,7 @@ import {
 export type AnyQuery<A> = TypedQuery<readonly unknown[], A> | Query<A>;
 
 /**
- * Anything that can decode a row: a `Read<A>`, a `Codec<A>`, or a
- * `@derive(Meta)`-generated instance.
+ * Anything that can decode a row: a `Read<A>` or a `Codec<A>`.
  */
 export type RowReader<A> = Pick<Read<A>, "read">;
 

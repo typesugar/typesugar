@@ -282,16 +282,44 @@ console.log(f(4));
     expect(run(dir, "a.js")).toBe("7");
   });
 
-  it.skipIf(!fs.existsSync(tspc))("the same with a ts-patched tsc", async () => {
-    const plugins = [{ transform: "@typesugar/transformer", type: "program" }];
-    const { dir } = project("patched", TEXTS, { options: { ...globals, plugins } });
-    const output = await new Promise<string>((resolve) =>
+  const plugins = [{ transform: "@typesugar/transformer", type: "program" }];
+  const patched = { options: { ...globals, plugins } };
+  const runPatched = (dir: string) =>
+    new Promise<string>((resolve) =>
       execFile(process.execPath, [tspc, "-p", dir, "--pretty", "false"], { cwd: dir }, (_, out) =>
         resolve(out)
       )
     );
+
+  it.skipIf(!fs.existsSync(tspc))("the same with a ts-patched tsc", async () => {
+    const { dir } = project("patched", TEXTS, patched);
+    const output = await runPatched(dir);
     expect(found(output), output).toEqual(places("TS9062"));
     expect(output).toContain('Add `import { isEven } from "@typesugar/std"`');
     expect(run(dir, "imported.js")).toBe(`[3,true,"Ab",7]`);
+  });
+
+  it.skipIf(!fs.existsSync(tspc))("a Range has its methods with a ts-patched tsc", async () => {
+    const { dir } = project(
+      "patched-range",
+      {
+        "a.ts": `import { last, step, to, toArray, type Range } from "@typesugar/std";
+const odd: Range = (1).to(6).step(2);
+console.log(JSON.stringify([(1).to(3).toArray(), odd.toArray(), odd.last()]));
+`,
+        "forgotten.ts": `import { to } from "@typesugar/std";
+export const all = (1).to(3).toArray();
+`,
+        // Its import finds the declarations for require.
+        "b.cts": `import { toArray, type Range } from "@typesugar/std";
+export const all = (r: Range) => r.toArray();
+`,
+      },
+      patched
+    );
+    const output = await runPatched(dir);
+    expect(found(output), output).toEqual(["forgotten.ts(2,30) TS9062"]);
+    expect(output).toContain('Add `import { toArray } from "@typesugar/std"`');
+    expect(run(dir, "a.js")).toBe("[[1,2,3],[1,3,5],5]");
   });
 });

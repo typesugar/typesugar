@@ -1,10 +1,9 @@
-// Every point where the expansion erases an @opaque or @adt type, used as
+// Every point where the expansion erases an @opaque type, used as
 // declared: none is an error. The text the expanded check reads still has what
 // the JavaScript erases (PEP-060 item 3 W2), so it types every site as the
 // source does.
 import "typesugar";
 import { type Option, Some, None } from "@typesugar/fp";
-import { Circle, Empty, area, type Shape } from "./shapes";
 import { Meters } from "./meters";
 
 // Constructors and constants of a library @opaque type (a .d.ts in node_modules).
@@ -26,11 +25,6 @@ export const total: number = half(4).fold(
 // constructor and its identity accessor are erased here.
 export const length = Meters(3).add(Meters(4));
 export const raw: number = length.value;
-
-// An @adt null-represented variant, imported.
-export const empty: Shape = Empty;
-export const shapes: Shape[] = [Circle(1), Empty];
-export const sum = shapes.map(area).reduce((a, b) => a + b, 0);
 
 // Operands that `as` would split, or that end in a comment.
 declare const flag: boolean;
