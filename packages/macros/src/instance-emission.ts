@@ -16,6 +16,7 @@ import {
   declaringFiles,
   getOrCreateWeak,
   importOf,
+  isJavaScript,
   isTypeNodeNameableAt,
   typeToPortableTypeNode,
 } from "@typesugar/core";
@@ -52,8 +53,8 @@ export function buildFound(ctx: MacroContext, found: Found, site: UseSite): ts.E
   const container = containerOf(ctx, found, site);
   const annotation =
     container && instanceTypeNode(ctx, found.sought, container, otherTypesOf(ctx, found));
-  // In a `switch` clause without braces nothing always runs first, and a type that the file can't
-  // name can't be written: built at each use.
+  // In a `switch` clause without braces nothing always runs first, and there are types that the file
+  // can't write: built at each use.
   if (!annotation) return made;
   const f = ctx.factory;
   const isModule = ts.isSourceFile(container);
@@ -252,7 +253,7 @@ function declarationsIn(ctx: MacroContext, part: Part): Set<ts.Declaration> {
 
 /**
  * `type` as `at` can write it, by the names of its aliases where it can use them. Undefined if it
- * can't: an alias that holds itself has no other form.
+ * can't: an alias that holds itself has no other form, and JavaScript has no types.
  */
 export function writtenType(
   ctx: AskingContext,
@@ -260,16 +261,16 @@ export function writtenType(
   at: ts.Node
 ): ts.TypeNode | undefined {
   const { program, typeChecker: checker, sourceFile } = ctx;
+  if (isJavaScript(sourceFile)) return undefined;
   // The checker only uses an alias by itself where it is exported.
   const { UseAliasDefinedOutsideCurrentScope } = ts.NodeBuilderFlags;
-  const write = (flags?: ts.NodeBuilderFlags) =>
-    typeToPortableTypeNode(program, checker, sourceFile, type, at, flags);
-  const named = write(UseAliasDefinedOutsideCurrentScope);
-  if (named && isTypeNodeNameableAt(checker, named, at)) return named;
-  // The checker writes a type of another block by its name too.
-  const written = write();
-  const isWhole = written && !isCutShort(written) && isTypeNodeNameableAt(checker, written, at);
-  return isWhole ? written : undefined;
+  const write = (flags?: ts.NodeBuilderFlags) => {
+    const node = typeToPortableTypeNode(program, checker, sourceFile, type, at, flags);
+    // The checker writes a type of another block by its name too.
+    const isWhole = node && !isCutShort(node) && isTypeNodeNameableAt(checker, node, at);
+    return isWhole ? node : undefined;
+  };
+  return write(UseAliasDefinedOutsideCurrentScope) ?? write();
 }
 
 /** Has the checker written `any` for a part that would go on without end? */
