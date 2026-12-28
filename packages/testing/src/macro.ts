@@ -22,6 +22,7 @@ import {
   booleanLiteralValue,
   defineExpressionMacro,
   defineRetiredDecorator,
+  eraseTo,
   globalRegistry,
   hasSourceText,
   isSyntheticNode,
@@ -373,6 +374,14 @@ export const assertMacro = defineExpressionMacro({
       exprSource = sourceTextOf(source, sourceFile);
     }
 
+    const plainFail = (): ts.CallExpression =>
+      factory.createCallExpression(fail, undefined, [
+        factory.createStringLiteral(exprSource),
+        factory.createArrayLiteralExpression([]),
+        factory.createArrayLiteralExpression([]),
+        ...(customMessage ? [customMessage] : []),
+      ]);
+
     const isYield = (n: ts.Node) => ts.isYieldExpression(n);
     if (containsOwn(expr, isYield) || (customMessage && containsOwn(customMessage, isYield))) {
       // A `yield` can't move into the function the instrumented form needs:
@@ -381,13 +390,7 @@ export const assertMacro = defineExpressionMacro({
         callExpr,
         "assert(): the argument contains `yield`, so the failure message will not include a sub-expression diagram"
       );
-      const plain = [
-        factory.createStringLiteral(exprSource),
-        factory.createArrayLiteralExpression([]),
-        factory.createArrayLiteralExpression([]),
-        ...(customMessage ? [customMessage] : []),
-      ];
-      return factory.createLogicalOr(expr, factory.createCallExpression(fail, undefined, plain));
+      return factory.createLogicalOr(expr, plainFail());
     }
 
     const isAwait = (n: ts.Node) => ts.isAwaitExpression(n);
@@ -398,7 +401,7 @@ export const assertMacro = defineExpressionMacro({
     ];
     if (customMessage) failArgs.push(customMessage);
 
-    return iife(
+    const recording = iife(
       factory,
       [
         constStatement(
@@ -417,6 +420,25 @@ export const assertMacro = defineExpressionMacro({
       ],
       containsOwn(expr, isAwait) ||
         (customMessage !== undefined && containsOwn(customMessage, isAwait))
+    );
+    // TypeScript checks `(!(<expr>) ? __powerAssertFail(…) : undefined) as void`: an assignment
+    // around a part of the condition would lose what `r.ok && r.value` narrows and the
+    // parameter types of `(x) => …`, and an async function what is known of a `let`.
+    return eraseTo(factory, recording, () =>
+      factory.createParenthesizedExpression(
+        factory.createAsExpression(
+          factory.createParenthesizedExpression(
+            factory.createConditionalExpression(
+              factory.createLogicalNot(factory.createParenthesizedExpression(expr)),
+              undefined,
+              plainFail(),
+              undefined,
+              factory.createIdentifier("undefined")
+            )
+          ),
+          factory.createKeywordTypeNode(ts.SyntaxKind.VoidKeyword)
+        )
+      )
     );
   },
 });
