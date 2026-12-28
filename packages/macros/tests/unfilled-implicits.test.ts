@@ -38,21 +38,7 @@ describe("programHasImplicits", () => {
     ["a default", `import { implicit } from "typesugar"; function f(x = implicit()) {}`],
     ["under another name", `import { implicit as i } from "typesugar"; const f = (x = i()) => x;`],
     ["in a namespace", `import * as t from "typesugar"; class A { m(x = t.implicit()) {} }`],
-    ["in a pattern", `import { implicit } from "typesugar"; function f({ S = implicit() }) {}`],
-    [
-      "part of a default",
-      `import { implicit } from "typesugar"; function f(x = 1 ?? implicit()) {}`,
-    ],
   ])("%s", (_what, code) => expect(has({ "sugar.d.ts": SUGAR, "a.ts": code })).toBe(true));
-
-  it("called by a function of another file", () => {
-    const files = {
-      "sugar.d.ts": SUGAR,
-      "help.ts": `import { implicit } from "typesugar"; export const need = () => [implicit()];`,
-      "a.ts": `import { need } from "./help"; export function f(x = need()) {}`,
-    };
-    expect(has(files)).toBe(true);
-  });
 
   it("under a name that a package's declarations give it", () => {
     const files = {
@@ -113,6 +99,16 @@ describe("programHasImplicits", () => {
     ["none", `function f(x = g()) {} function g() { return 1; }`],
     ["the name only", `// implicit()\nfunction f(implicit = 1) {}`],
     ["a call that isn't a default", `import { implicit } from "typesugar"; const x = implicit();`],
+    // No call fills these in: TS9016 reports them where they are.
+    ["in a pattern", `import { implicit } from "typesugar"; function f({ S = implicit() }) {}`],
+    [
+      "part of a default",
+      `import { implicit } from "typesugar"; function f(x = 1 ?? implicit()) {}`,
+    ],
+    [
+      "in a function that a default calls",
+      `import { implicit } from "typesugar"; const need = () => [implicit()]; function f(x = need()) {}`,
+    ],
     [
       "another function of the name",
       `function implicit() { return 1; } function f(x = implicit()) {}`,

@@ -112,8 +112,8 @@ one, whose instances never fill this one's.
 
 In a generic function, mark typeclass parameters with `= implicit()` to have
 them filled in at each call site. (`= summon<Show<A>>()` does not work here: `A`
-is a type parameter, so there is no instance to find, and you get TS9001 with a
-hint to use `= implicit()` instead.)
+can be any type, so there is no instance to find. That is TS9001, which says to write
+`= implicit()`.)
 
 ```typescript
 import { implicit } from "@typesugar/typeclass";
@@ -234,9 +234,20 @@ type Print = <A>(value: A, S?: Implicit<Show<A>>) => void;
 
 The `.d.ts` that `typesugar build` writes for a library has it too, so the calls in a project that uses the library are filled in. See [Authoring libraries](./authoring-libraries.md) if something else writes yours.
 
-You can import `implicit` under another name or re-export it. A default that does more than call it (`cfg.show ?? implicit()`) and one inside a destructured parameter (`{ S = implicit() }`) aren't filled in: a call that leaves them out is an error, and one whose argument may not have `S` is a warning. So is an argument for `S` that may be `undefined` (`S?: Show<A>` passed on).
+You can import `implicit` under another name or re-export it. By itself it only throws, so a place where no call can fill it in is an error:
 
-Three kinds of call aren't looked at, so a default they leave out throws when it runs: `print.apply(…)`, a tagged template, and a call through a type whose signature has no `S` (`const p: (n: number) => void = print`).
+- A default that does more than call it (`cfg.show ?? implicit()`), one inside a destructured parameter (`{ S = implicit() }`), and one that an overload or the function's type doesn't show: [TS9016](/errors/TS9016), where the function is declared.
+- `undefined` as the argument for `S`: [TS9017](/errors/TS9017). It is a warning for a value that may be `undefined` (`S?: Show<A>` passed on).
+- The function as a value of a type without `S`, such as `const p: (n: number) => void = print`: [TS9018](/errors/TS9018). Write `(n) => print(n)`.
+
+In these places nothing says so, and a default that is left out throws when it runs:
+
+- `print.apply(…)`, `print.bind(…)()` and a tagged template;
+- what another function makes of `print`, such as `traced(print)`, where that takes any arguments;
+- a method that is called by way of an interface or a type parameter's bound which doesn't show `S`;
+- a value with a `satisfies`, which an async function gives or which goes into a union that has another member;
+- a function inside another value, or in an array that is spread (`[...[print]]`);
+- a default that TS9016 is about, in a package: only the package's own build reports it.
 
 ### Lists of Mixed Types {#mixed-lists}
 
@@ -354,7 +365,7 @@ export function mapLookup<K, V>(): Lookup<Map<K, V>, K, V> {
 
 The first type finds the instance, and TypeScript checks the others at the call. If an instance makes an `A[]` from a `Set<A>`, a `Set<number>` gives a `number[]` or a `readonly number[]`, but no `string[]`. Where several instances are for the first type, the one that can give what the call needs is used: one that makes a `Map` isn't used for a list. If only the types in their functions differ, as for a `Promise<A>` and a `Promise<A[]>`, that is TS9052, and you pass the one you mean.
 
-`summon` has no call for TypeScript to check, so write the instance's own types there: `summon<Convert<Set<number>, number[]>>()`, not `readonly number[]`. It has to be a type with a name: for an instance that makes a `{ run(): A }`, `summon` finds nothing. A type that is worked out from the first, such as `keyof R`, is taken as you write it.
+`summon` has no call for TypeScript to check, so write the instance's own types there: `summon<Convert<Set<number>, number[]>>()`, not `readonly number[]`. A type parameter inside an object type without a name can't be compared: for an instance that makes a `{ run(): A }`, `summon` finds nothing. A type that is worked out from the first, such as `keyof R`, is taken as you write it.
 
 **For every type under a bound.** `Parser<S, …>` for each `S` that extends `ZodType`, whichever of Zod's classes it is:
 
