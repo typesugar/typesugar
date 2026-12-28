@@ -130,7 +130,7 @@ The starting point was `query`, `execute`, `begin`, `commit`, `rollback` and `sa
 - After an error, Postgres answers `COMMIT` with success and rolls back. So when a statement in the transaction has failed, a `SELECT 1` goes before the `COMMIT`: it is refused if the transaction is gone, and `transact` fails.
 - An instance that throws, at any point, gives the connection back.
 
-`begin` is there for `{ ...betterSqlite3, begin: "BEGIN IMMEDIATE" }`, which a hand-written adapter can do today.
+`begin` is there for `{ ...betterSqlite3(), begin: "BEGIN IMMEDIATE" }`, which a hand-written adapter can do today.
 
 ### A client and a pool
 
@@ -142,7 +142,7 @@ A transaction needs one connection from its first statement to its last, and `po
 | `Transactor.fromConnection(new pg.Client())` | Programs run one after the other on it                              |
 | `Transactor.fromConnection(new pg.Pool())`   | TS9001: no `Connection<Pool>`                                       |
 
-`mysql2` is the exception: its types make a `Pool` a kind of `Connection`, so passing the instance by hand compiles, and the instance refuses the pool when it runs.
+`mysql2`'s types make a `Pool` a kind of `Connection`. So its instance is for a connection without a `getConnection`, and also refuses a pool when it runs, for code whose types don't say that it is one.
 
 A waiting line per connection makes the second row true, also across several `Transactor`s on one client. **Its cost:** a program that waits for another program on the same connection waits forever, as with a pool of one: `ConnectionIO.async(() => xa.run(other))`. Today the inner program joins the outer one's transaction. The documentation says to use `flatMap`.
 
@@ -189,7 +189,7 @@ Two columns with the same name in one row still collide, as they do in `pg` and 
 
 | Entry             | Instances for                                              | Checked against                                                                                                                                                                                                                                                                                 |
 | ----------------- | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/pg`             | `Pool`, `Client`, `PoolClient`                             | PGlite behind a socket: the real driver and Postgres's own code. It runs one session at a time, so not two at once                                                                                                                                                                              |
+| `/pg`             | `Pool`, `ClientBase` (`Client` and `PoolClient`)           | PGlite behind a socket: the real driver and Postgres's own code. It runs one session at a time, so not two at once                                                                                                                                                                              |
 | `/pglite`         | `PGlite`                                                   | PGlite                                                                                                                                                                                                                                                                                          |
 | `/better-sqlite3` | `Database`                                                 | SQLite                                                                                                                                                                                                                                                                                          |
 | `/node-sqlite`    | `DatabaseSync` (Node 22.16 or later)                       | SQLite                                                                                                                                                                                                                                                                                          |
@@ -263,17 +263,17 @@ No guide or README named any of them. The two copies had already drifted: `Meta.
 
 ## Plan
 
-| Wave | What                                                                                                                                                                                | Size | Waits for                                                      |
-| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- | -------------------------------------------------------------- |
-| 1    | The two typeclasses, the five driver entries, one program at a time on a connection, `DbConnection` deprecated. The instance is passed by hand: `Transactor.fromPool(pool, pgPool)` | M    | Nothing                                                        |
-| 2    | `Queryable.toSql`, with entries for Kysely and Drizzle                                                                                                                              | S    | Wave 1                                                         |
-| 3    | Instances are found by themselves: `Transactor.fromPool(pool)`, `ConnectionIO.fromQueryable(query)`                                                                                 | S    | PEP-076, Wave 1; #332 for Kysely; Wave 2 for `PGlite.create()` |
-| 4    | Tags on `Get`, `Put` and `Meta`; a `Meta` is a `Get` and a `Put`; the second API goes                                                                                               | S    | #332                                                           |
-| 5    | `@derive` takes a field of any type with an instance, and what it writes is found                                                                                                   | M    | PEP-076, Waves 2 and 3                                         |
+| Wave | What                                                                                                                                                                                  | Size | Waits for                                                      |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- | -------------------------------------------------------------- |
+| 1    | The two typeclasses, the five driver entries, one program at a time on a connection, `DbConnection` deprecated. The instance is passed by hand: `Transactor.fromPool(pool, pgPool())` | M    | Nothing                                                        |
+| 2    | `Queryable.toSql`, with entries for Kysely and Drizzle                                                                                                                                | S    | Wave 1                                                         |
+| 3    | Instances are found by themselves: `Transactor.fromPool(pool)`, `ConnectionIO.fromQueryable(query)`                                                                                   | S    | PEP-076, Wave 1; #332 for Kysely; Wave 2 for `PGlite.create()` |
+| 4    | Tags on `Get`, `Put` and `Meta`; a `Meta` is a `Get` and a `Put`; the second API goes                                                                                                 | S    | #332                                                           |
+| 5    | `@derive` takes a field of any type with an instance, and what it writes is found                                                                                                     | M    | PEP-076, Waves 2 and 3                                         |
 
 **Wave 3 needs the engine to see which parameters of a published function calls fill in.** A `.d.ts` keeps only `instance?: Connection<C>`, so the call would compile and the parameter be missing when it runs. PEP-076's Wave 1 adds a type that says it, `instance?: Implicit<Connection<C>>`, which a package built without the transformer, as sql is, writes in its source. After Wave 3, an instance can still be passed by hand, which is how a project without the transformer uses sql.
 
-PGlite's instance also needs PEP-076's Wave 2, instances with a bound: `PGlite.create()` gives `PGlite & {…its extensions}`, and `pglite<C extends PGlite>(): Connection<C>` covers them all. Until sql's instance is written that way, such a client takes it by hand.
+The drivers' instances have a bound, which PEP-076's Wave 2 allows: `PGlite.create()` gives `PGlite & {…its extensions}`, and `pglite<C extends PGlite>(): Connection<C>` covers them all. So do the others for a class that extends the driver's, and `pgClient` for a union such as `Client | PoolClient`. By hand they are called: `Transactor.fromPool(pool, pgPool())`.
 
 Each wave updates the guide, the README and the examples, and has a changeset.
 

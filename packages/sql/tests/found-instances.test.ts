@@ -32,6 +32,13 @@ describe("the instance for a driver's own client", () => {
     ["better-sqlite3", `import Database from "better-sqlite3";`, `new Database(":memory:")`],
     ["node-sqlite", `import { DatabaseSync } from "node:sqlite";`, `new DatabaseSync(":memory:")`],
     ["pglite", `import { PGlite } from "@electric-sql/pglite";`, `new PGlite()`],
+    // Its type is `PGlite & {…}`, with the extensions.
+    ["pglite", `import { PGlite } from "@electric-sql/pglite";`, `await PGlite.create()`],
+    [
+      "better-sqlite3",
+      `import Database from "better-sqlite3";\nclass Db extends Database { mine = 1; }`,
+      `new Db(":memory:")`,
+    ],
   ])("comes from @typesugar/sql/%s, and the program runs", async (entry, driver, client) => {
     const { exports } = await run(`
       import { ConnectionIO, Transactor } from "@typesugar/sql";
@@ -46,27 +53,28 @@ describe("the instance for a driver's own client", () => {
   it.each([
     ["pg", "fromPool", "new pg.Pool()", "pgPool"],
     ["pg", "fromConnection", "new pg.Client()", "pgClient"],
-    ["pg", "fromConnection", "await new pg.Pool().connect()", "pgPoolClient"],
+    ["pg", "fromConnection", "await new pg.Pool().connect()", "pgClient"],
     ["mysql2", "fromPool", "mysql.createPool({})", "mysqlPool"],
     ["mysql2", "fromConnection", "await mysql.createConnection({})", "mysqlConnection"],
-    [
-      "mysql2",
-      "fromConnection",
-      "await mysql.createPool({}).getConnection()",
-      "mysqlPoolConnection",
-    ],
+    ["mysql2", "fromConnection", "await mysql.createPool({}).getConnection()", "mysqlConnection"],
+    ["pg", "fromPool", "new MyPool()", "pgPool"],
+    ["pg", "fromConnection", "new MyClient()", "pgClient"],
+    ["pg", "fromConnection", "new pg.Client() as pg.ClientBase", "pgClient"],
+    ["pg", "fromConnection", "new pg.Client() as pg.Client | pg.PoolClient", "pgClient"],
   ])("comes from @typesugar/sql/%s: Transactor.%s(%s)", (entry, method, client, instance) => {
     const { code, errors } = expand(
       `import pg from "pg";
        import mysql from "mysql2/promise";
        import { Transactor } from "@typesugar/sql";
        import "@typesugar/sql/${entry}";
+       class MyClient extends pg.Client { mine = 1; }
+       class MyPool extends pg.Pool { mine = 1; }
        const client = ${client};
        export const xa = Transactor.${method}(client);`,
       { strict: true }
     );
     expect(errors).toEqual([]);
-    expect(code).toContain(`Transactor.${method}(client, ${instance})`);
+    expect(code).toMatch(new RegExp(`Transactor\\.${method}\\(client, .*${instance}\\(\\)`));
   });
 });
 
@@ -197,6 +205,19 @@ describe("the instances for a column's type", () => {
 });
 
 describe("what is passed by hand", () => {
+  it("doesn't compile for a mysql2 pool as a connection", () => {
+    const errors = (client: string) =>
+      typecheck(`
+        import type { Connection, Pool, PoolConnection } from "mysql2/promise";
+        import { Transactor } from "../src/index.js";
+        import { mysqlConnection } from "../src/drivers/mysql2.js";
+        export const xa = (it: ${client}) => Transactor.fromConnection(it, mysqlConnection());
+      `);
+    expect(errors("Connection")).toEqual([]);
+    expect(errors("PoolConnection")).toEqual([]);
+    expect(errors("Pool")).toEqual([expect.stringContaining("NotAPool")]);
+  });
+
   const unchanged = (body: string) => {
     const { code, errors } = expand(
       `import { ConnectionIO, QueryableCompanion, Transactor } from "@typesugar/sql";
@@ -212,8 +233,8 @@ describe("what is passed by hand", () => {
     const code = unchanged(`
       import type { Client } from "pg";
       import { pgClient } from "@typesugar/sql/pg";
-      export const xa = (it: Client) => Transactor.fromConnection(it, pgClient);`);
-    expect(code).toContain("Transactor.fromConnection(it, pgClient)");
+      export const xa = (it: Client) => Transactor.fromConnection(it, pgClient());`);
+    expect(code).toContain("Transactor.fromConnection(it, pgClient())");
   });
 
   // remove-in 0.7.0: with DbConnection and `make`

@@ -37,20 +37,20 @@ const compiled = (query: Compilable) => ConnectionIO.fromQueryable(query.compile
 const builders = {
   "Kysely on PGlite": kysely(
     new Kysely<Tables>({ dialect: new PostgresDialect({ pool: {} as never }) }),
-    Transactor.fromConnection(pg, pglite)
+    Transactor.fromConnection(pg, pglite())
   ),
   "Kysely on better-sqlite3": kysely(
     new Kysely<Tables>({ dialect: new SqliteDialect({ database: {} as never }) }),
-    Transactor.fromConnection(lite, betterSqlite3)
+    Transactor.fromConnection(lite, betterSqlite3())
   ),
   "Drizzle on PGlite": {
-    xa: Transactor.fromConnection(pg, pglite),
+    xa: Transactor.fromConnection(pg, pglite()),
     add: (id: number, fullName: string) => drizzle(pgDb.insert(onPg).values({ id, fullName })),
     above: (id: number) => drizzle(pgDb.select().from(onPg).where(gt(onPg.id, id))),
     remove: (id: number) => drizzle(pgDb.delete(onPg).where(eq(onPg.id, id)).returning()),
   },
   "Drizzle on better-sqlite3": {
-    xa: Transactor.fromConnection(lite, betterSqlite3),
+    xa: Transactor.fromConnection(lite, betterSqlite3()),
     add: (id: number, fullName: string) => drizzle(liteDb.insert(onLite).values({ id, fullName })),
     above: (id: number) => drizzle(liteDb.select().from(onLite).where(gt(onLite.id, id))),
     remove: (id: number) => drizzle(liteDb.delete(onLite).where(eq(onLite.id, id)).returning()),
@@ -96,7 +96,7 @@ describe("an instance of one's own", () => {
     const table: Queryable<{ table: string }> = {
       toSql: ({ table }) => ({ sql: `SELECT count(*) AS n FROM ${table}`, params: [] }),
     };
-    const xa = Transactor.fromConnection(lite, betterSqlite3);
+    const xa = Transactor.fromConnection(lite, betterSqlite3());
     const program = ConnectionIO.fromQueryable({ table: "sqlite_master" }, table);
     expect((await xa.run(program.map((rows) => rows[0].n))) as number).toBeGreaterThan(0);
   });
@@ -107,10 +107,10 @@ it("refuses a Drizzle placeholder without a value, rather than send the placehol
     .select()
     .from(onLite)
     .where(eq(onLite.id, drizzleSql.placeholder("id")));
-  const onLiteXa = Transactor.fromConnection(lite, betterSqlite3);
+  const onLiteXa = Transactor.fromConnection(lite, betterSqlite3());
   await expect(onLiteXa.run(drizzle(byId))).rejects.toThrow('No value for placeholder "id"');
 
-  const onPgXa = Transactor.fromConnection(pg, pglite);
+  const onPgXa = Transactor.fromConnection(pg, pglite());
   // Drizzle looks the name up with `in`, which an object literal's prototype would answer.
   for (const name of ["name", "constructor"]) {
     const insert = pgDb.insert(onPg).values({ id: 9, fullName: drizzleSql.placeholder(name) });
@@ -128,7 +128,7 @@ it("calls a deprecated instance's `execute` as its method", async () => {
     }),
     { log: (line: string) => logged.push(line) }
   );
-  const xa = Transactor.fromConnection(lite, betterSqlite3);
+  const xa = Transactor.fromConnection(lite, betterSqlite3());
   const program = ConnectionIO.fromQueryable("SELECT 1", own);
   expect(await xa.run(program)).toBe(1);
   expect(logged).toEqual(["SELECT 1"]);

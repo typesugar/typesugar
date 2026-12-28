@@ -16,4 +16,6 @@ const users = await xa.run(
 );
 ```
 
+The instances are also for a class of your own that extends the driver's, and for a client from `PGlite.create()`.
+
 A forgotten import is an error when you build (TS9001), and so is a pool passed to `fromConnection`. An instance passed by hand still works, and is how a project without the transformer uses sql.

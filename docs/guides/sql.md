@@ -971,13 +971,16 @@ const transactor = Transactor.fromPool(new pg.Pool());
 
 There is an entry for each of these drivers:
 
-| Driver           | Import from                     | `fromPool`  | `fromConnection`                                             |
-| ---------------- | ------------------------------- | ----------- | ------------------------------------------------------------ |
-| `pg`             | `@typesugar/sql/pg`             | `pgPool`    | `pgClient`; `pgPoolClient` for a client taken from a pool    |
-| `mysql2/promise` | `@typesugar/sql/mysql2`         | `mysqlPool` | `mysqlConnection`; `mysqlPoolConnection` for one from a pool |
-| `better-sqlite3` | `@typesugar/sql/better-sqlite3` |             | `betterSqlite3`                                              |
-| `node:sqlite`    | `@typesugar/sql/node-sqlite`    |             | `nodeSqlite` (Node 22.16 or later)                           |
-| PGlite           | `@typesugar/sql/pglite`         |             | `pglite`                                                     |
+| Driver           | Import from                     | `fromPool`    | `fromConnection`                                    |
+| ---------------- | ------------------------------- | ------------- | --------------------------------------------------- |
+| `pg`             | `@typesugar/sql/pg`             | `pgPool()`    | `pgClient()`, also for a client taken from a pool   |
+| `mysql2/promise` | `@typesugar/sql/mysql2`         | `mysqlPool()` | `mysqlConnection()`, also for one taken from a pool |
+| `better-sqlite3` | `@typesugar/sql/better-sqlite3` |               | `betterSqlite3()`                                   |
+| `node:sqlite`    | `@typesugar/sql/node-sqlite`    |               | `nodeSqlite()` (Node 22.16 or later)                |
+| PGlite           | `@typesugar/sql/pglite`         |               | `pglite()`                                          |
+
+The last two columns name the instances. They are also for a class of your own that extends the driver's,
+and for a client from `PGlite.create()`, whose type has its extensions too.
 
 Drivers are optional peer dependencies: install the one you use. `mysql2` has to be 3.24.0
 or later, because earlier versions send the number in `LIMIT ${n}` in a form that MySQL 8 refuses. Its
@@ -992,14 +995,9 @@ The instance goes into a call. To give the function to other code, write one tha
 `(pool: Pool) => Transactor.fromPool(pool)`. `Transactor.fromPool` or `Transactor.fromConnection` itself,
 where a function that takes only the pool or client is wanted, isn't reported, and throws when it runs.
 
-**Pass the instance yourself**, the name in the last two columns, as the second argument:
-`Transactor.fromPool(new pg.Pool(), pgPool)`, with `pgPool` from `@typesugar/sql/pg`, in two cases:
-
-- **The type isn't the driver's own class.** That is a client from `PGlite.create()`, whose type also has
-  the extensions (`new PGlite()` is fine), a subclass of a driver's class, `pg.ClientBase`, or a union such
-  as `Client | PoolClient`.
-- **You don't use the transformer.** TypeScript alone doesn't report a missing instance: the call throws
-  when it runs, and the error says what to pass.
+**Without the transformer, pass the instance yourself**, from the last two columns, as the second argument:
+`Transactor.fromPool(new pg.Pool(), pgPool())`, with `pgPool` from `@typesugar/sql/pg`. TypeScript alone doesn't
+report a missing instance: the call throws when it runs, and the error says what to pass.
 
 **`fromPool`** gives each program a connection of its own, from its first statement to its last. If
 a `BEGIN` or `ROLLBACK` fails, the connection is closed, not given back.
