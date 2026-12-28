@@ -136,7 +136,7 @@ error TS9018: `table.label` loses its instance `L` here. A call of it would thro
 
 **How a loss is found** where nothing is written: typesugar compares the type of the value with that of its place, as far as they have functions. TypeScript still says whether one fits the other. The comparison goes into members, elements, results, parameters and type arguments. It stops where a type is inside itself for the third time, and after 500 pairs of types for one value: two classes with 20 generic methods each have no end otherwise. We first thought of a text for TypeScript in which the parameter is required, so that it finds the loss itself. We didn't build that. It needs one more program and a second check of each file that uses such a function. Every call has to be filled in in it, and published `.d.ts` files have to be changed for it. It also misses `as F`, and refuses `satisfies` and a place with `L?: Implicit<…>`, which are right.
 
-**The speed.** On the generated projects of PEP-072, a `check` with Wave 1 takes @@SPEED@@ the instructions that it took before.
+**The speed.** On the generated projects of PEP-072 (16 and 60 files), a `check` with Wave 1 takes 0.97 to 1.01 times the instructions that it took before, with TypeScript 6's checker or 7.1's. Most values cost little: their place says no type, or they are only data. Which functions take an instance is asked only for files that can have one, so a library's `.d.ts` isn't read for `catch(console.error)`.
 
 ## `import "typesugar/0"`
 

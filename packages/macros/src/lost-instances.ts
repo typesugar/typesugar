@@ -8,7 +8,13 @@
  */
 
 import * as ts from "typescript";
-import { declaringFiles, getOrCreateWeak } from "@typesugar/core";
+import {
+  declaringFileOf,
+  declaringFiles,
+  getOrCreateWeak,
+  hasRestParameter,
+} from "@typesugar/core";
+import { mayDeclareImplicits } from "./implicit-files.js";
 import { insideImplicitType, isImplicitParameter } from "./implicit-names.js";
 import { takesInstance, valueParameters } from "./implicit-params.js";
 
@@ -131,15 +137,11 @@ export function findLostInstance(
   };
 
   const inSignatures = (from: ts.Type, to: ts.Type, isClass: boolean): LostInstance | undefined => {
-    // A function has no more than its calls.
-    if (isClass && from.symbol?.flags & (ts.SymbolFlags.Function | ts.SymbolFlags.Method)) {
-      return undefined;
-    }
     const kind = isClass ? ts.SignatureKind.Construct : ts.SignatureKind.Call;
     const own = checker.getSignaturesOfType(from, kind);
     const calls = own.length > 0 ? checker.getSignaturesOfType(to, kind) : [];
     // One overload without an instance may be the one that the place calls.
-    const hasInstance = own.every((s) => takesInstance(checker, s));
+    const hasInstance = own.every(hasOne);
     return first(calls, (place) => {
       const index = hasInstance ? leftOut(own[0], place) : undefined;
       if (index !== undefined) {
@@ -152,12 +154,18 @@ export function findLostInstance(
     });
   };
 
+  /** The file is asked about first: most, such as that of `console.error`, needn't be parsed for this. */
+  const hasOne = (signature: ts.Signature): boolean => {
+    const file = declaringFileOf(signature);
+    return !!file && mayDeclareImplicits(program, file) && takesInstance(checker, signature);
+  };
+
   /** In what the function gives, and in what it takes: there the place gives the value. */
   const inSignature = (own: ts.Signature, place: ts.Signature) =>
     behind({ to: "result" }, inType(own.getReturnType(), place.getReturnType())) ??
     first(own.parameters.slice(0, place.parameters.length), (symbol, i) => {
       const other = place.parameters[i];
-      if (isRest(symbol) || isRest(other)) return undefined;
+      if (isRest(own, i) || isRest(place, i)) return undefined;
       return behind({ to: "parameter", symbol }, inType(typeOf(other), typeOf(symbol)));
     });
 
@@ -172,22 +180,15 @@ export function findLostInstance(
       const others = argumentsOf(checker, to);
       return first(argumentsOf(checker, from), (t, i) => inElement(t, others[i]));
     };
-    if (
-      isReference(to) &&
-      isReference(from) &&
-      checker.isTupleType(to) &&
-      checker.isTupleType(from)
-    ) {
-      return inArguments();
-    }
-    if (isReference(to) && checker.isArrayType(to)) {
+    if (checker.isTupleType(to) && checker.isTupleType(from)) return inArguments();
+    if (checker.isArrayType(to)) {
       return inElement(
         checker.getIndexTypeOfType(from, ts.IndexKind.Number),
         checker.getIndexTypeOfType(to, ts.IndexKind.Number)
       );
     }
     // `Promise<F>`, `Map<string, F>`: what is in it, without their methods. An `Element` has nothing in it.
-    if (isLibrary(program, from.symbol) && isLibrary(program, to.symbol)) {
+    if (isOfLibrary(program, from) && isOfLibrary(program, to)) {
       if (argumentsOf(checker, from).length === 0) return undefined;
       if (from.symbol === to.symbol) return inArguments();
     }
@@ -229,7 +230,7 @@ export function findLostInstance(
   const isPassed = (place: ts.Signature, i: number): boolean => {
     const symbol = place.parameters[i];
     const decl = symbol?.valueDeclaration;
-    if (!symbol || place.parameters.slice(0, i + 1).some(isRest)) return false;
+    if (!symbol || isRest(place, i)) return false;
     return !(decl && ts.isParameter(decl) && (decl.questionToken || decl.initializer));
   };
 
@@ -269,22 +270,22 @@ function record(
   results.set(from, ofFrom.set(to, lost));
 }
 
-/** Types in which there are no functions. */
-const without = new WeakMap<ts.TypeChecker, Set<ts.Type>>();
+const typesOfData = new WeakMap<ts.TypeChecker, Set<ts.Type>>();
 /** Of what is looked at in one type. One with more counts as having a function. */
 const MAX_LOOKED_AT = 100;
 
 /** Is there a function in a value of `type`? Most values are data, and lose nothing in any place. */
 function holdsFunctions(program: ts.Program, checker: ts.TypeChecker, type: ts.Type): boolean {
-  const known = getOrCreateWeak(without, checker, () => new Set<ts.Type>());
+  const known = getOrCreateWeak(typesOfData, checker, () => new Set<ts.Type>());
   // A type can be inside itself.
   const seen = new Set<ts.Type>();
   const has = (one: ts.Type): boolean => {
     if (!canHoldFunctions(one) || known.has(one) || seen.has(one)) return false;
     if (seen.add(one).size > MAX_LOOKED_AT) return true;
-    if (one.isUnion()) return one.types.some(has);
-    // What is in an array, a `Map` or a `Promise`, without their methods.
-    if (checker.isTupleType(one) || isLibrary(program, one.symbol)) {
+    // The members of `number & { brand: "Id" }` would include those of a number.
+    if (one.isUnionOrIntersection()) return one.types.some(has);
+    // What is in a tuple, an array, a `Map` or a `Promise`, without their methods.
+    if (checker.isTupleType(one) || isOfLibrary(program, one)) {
       return argumentsOf(checker, one).some(has);
     }
     return (
@@ -308,16 +309,21 @@ export function canHoldFunctions({ flags }: ts.Type): boolean {
 const argumentsOf = (checker: ts.TypeChecker, type: ts.Type): readonly ts.Type[] =>
   isReference(type) ? checker.getTypeArguments(type) : [];
 
-const isLibrary = (program: ts.Program, symbol: ts.Symbol | undefined): boolean =>
-  !!symbol && declaringFiles(symbol).some((file) => program.isSourceFileDefaultLibrary(file));
+const isLibrary = (program: ts.Program, symbol: ts.Symbol): boolean =>
+  declaringFiles(symbol).some((file) => program.isSourceFileDefaultLibrary(file));
+
+/** Is it a `Map` or a `Date`, not a `Partial<T>`, which has the members of `T`? */
+const isOfLibrary = (program: ts.Program, { symbol }: ts.Type): boolean =>
+  !!symbol && !!(symbol.flags & ts.SymbolFlags.Interface) && isLibrary(program, symbol);
 
 /** Is it made from a generic type? An array and a tuple are, too. */
 const isReference = (type: ts.Type): type is ts.TypeReference =>
   !!(type.flags & ts.TypeFlags.Object) &&
   !!((type as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference);
 
-const isRest = ({ valueDeclaration: d }: ts.Symbol): boolean =>
-  !!d && ts.isParameter(d) && !!d.dotDotDotToken;
+/** Does `...rest` take the argument at `i`? The checker says so without reading the declaration. */
+const isRest = (signature: ts.Signature, i: number): boolean =>
+  hasRestParameter(signature) && i >= signature.parameters.length - 1;
 
 /**
  * What `find` gives for the first that it gives something for. One that the place passes something

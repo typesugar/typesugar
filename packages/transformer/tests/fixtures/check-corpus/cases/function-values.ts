@@ -51,6 +51,7 @@ interface Bus {
 declare const bus: Bus;
 declare const algorithms: { label(a: number, L?: Implicit<Label<number>>): string };
 declare let changing: typeof labelOf;
+declare function tag(texts: TemplateStringsArray, f: F): string;
 
 // The function itself, in a place that says how it is called.
 export const variable: F = /*!TS9018*/labelOf;
@@ -68,6 +69,10 @@ let assigned: F | undefined;
 assigned = /*!TS9018*/labelOf;
 assigned ??= /*!TS9018*/labelOf;
 export const last = assigned;
+export const tagged = tag`${/*!TS9018*/labelOf}`;
+export function* yielded(): Generator<F> {
+  yield /*!TS9018*/labelOf;
+}
 bus.addEventListener("saved", /*!TS9018*/labelOf);
 export const exported: F = /*!TS9018*/algorithms.label;
 export const overloaded: F = /*!TS9018*/over;
@@ -92,6 +97,8 @@ export const api: { label: F } = /*!TS9018*/table;
 export const nested: { inner: { label: F } } = { inner: /*!TS9018*/table };
 export const spread: { label: F } = { .../*!TS9018*/table };
 export const cases: { label: F } = /*!TS9018*/table as { label: F };
+const partial: Partial<typeof table> = table;
+export const partly: Partial<{ label: F }> = /*!TS9018*/partial;
 const promised = Promise.resolve(fmtNum);
 export const awaited: Promise<F> = /*!TS9018*/promised;
 const named = new Map([["a", fmtNum]]);
