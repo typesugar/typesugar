@@ -39,7 +39,7 @@
  *     : ConnectionIO.execute(insertDefaultUser).map(() => null));
  *
  * // Execute with transaction
- * const transactor = Transactor.fromPool(new pg.Pool(), pgPool); // pgPool: "@typesugar/sql/pg"
+ * const transactor = Transactor.fromPool(new pg.Pool()); // with import "@typesugar/sql/pg"
  * const result = await transactor.transact(program);
  * ```
  *

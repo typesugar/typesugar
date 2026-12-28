@@ -11,6 +11,7 @@ import {
   globalExpansionTracker,
   answerNow,
   collectFileDependencies,
+  type ResolvedImport,
   hashFileOnDisk,
   settledFileStamp,
   globalRegistry,
@@ -122,7 +123,6 @@ import {
   type ResultRecord,
   type LeadsTo,
   type ProjectState,
-  type ResolvedImport,
 } from "./result-record.js";
 import { ProjectFiles, type FileFacts } from "./project-files.js";
 import { jsxRuntimeOf, filesForAll, moduleSpecifiersIn } from "./module-graph.js";
@@ -1703,6 +1703,7 @@ export class TransformationPipeline {
       },
       files: macroReadFiles,
       answers,
+      imports: askedImports,
       ofWholeProject,
       notCacheable,
     } = collectFileDependencies(
@@ -1711,6 +1712,8 @@ export class TransformationPipeline {
       // between would store what the old contents gave as current.
       (file) => readHashes.set(file, this.readFileHash(file, false))
     );
+
+    imports.push(...askedImports);
 
     const reads = crossFileReadsOf(this.program, sourceFile);
     // A package's module that another file's import brought into the Program, or may bring.
