@@ -182,7 +182,7 @@ describe("resolveGraph", () => {
   });
 
   it("reports one cycle without listing all of them, which grow exponentially", () => {
-    // Listing them takes seconds for 11 layers, and more layers would hang the run.
+    // Listing them takes seconds for 11 layers, over the limit below. More would hang the run.
     const services = Array.from({ length: 11 }, (_, i) => `S${i}`);
     const layers = services.map((s) =>
       makeLayer(
@@ -193,7 +193,7 @@ describe("resolveGraph", () => {
     );
 
     expect(() => resolveGraph(["S0"], makeLookup(layers))).toThrow(CircularDependencyError);
-  });
+  }, 1_000);
 
   it("records an ambiguous service once when it is asked for twice", () => {
     const layers = [makeLayer("prodLive", "Database"), makeLayer("testLive", "Database")];
