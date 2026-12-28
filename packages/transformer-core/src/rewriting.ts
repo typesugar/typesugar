@@ -14,11 +14,10 @@ import {
   transformHKTDeclaration,
   getOperatorCandidates,
   getTypeclassesDeclaringMethod,
-  resolveInstance,
   reportNearInstance,
   resolveOperatorInstance,
+  buildInstanceReferenceAt,
   reportOtherUse,
-  resolveDictionaryInScope,
   companionAssignedBefore,
   scanWarnings,
   derivedTypeclassesOf,
@@ -101,7 +100,7 @@ import {
   type ConstructorRewrite,
   type MethodInlinePattern,
   extractTypeArgumentsContent,
-  cloneWithoutComments,
+  cloneMoved,
   rewrittenArgumentCount,
   eraseTo,
   skipErasures,
@@ -122,9 +121,7 @@ import { moduleSpecifierFor, whyUnreachable, type Unreachable } from "./module-s
 import { extensionImportEnv, startsMacroChain } from "./import-resolution.js";
 import { generatedScopesOf } from "./generated-scope.js";
 import { chainsOf, type TypeOf } from "./optional-chain.js";
-// Circular with method-sugar.ts (which imports buildInstanceReferenceExpression
-// from here); both bindings are only used at call time.
-import { derivesMethod, returnedByMethod, rewrittenSugarCall } from "./method-sugar.js";
+import { returnedByMethod, rewrittenSugarCall } from "./method-sugar.js";
 import {
   emitOperatorSyntaxNotActivatedHint,
   findInactiveOperatorMatch,
@@ -949,13 +946,10 @@ function rewrittenCall(
 ): RewrittenCall | undefined {
   const extended = rewrittenExtendCall(ctx, call);
   if (extended) return extended;
-  const extension = rewrittenExtensionCall(ctx, resolveExtensionFromImports, call, receiverType);
-  if (!extension) return rewrittenSugarCall(ctx, call, receiverType);
-  // Which of the two `extend(p).show()` calls, where a function `show` is in scope too, depends on
-  // whether the instance is there yet: it isn't above the `@derive(Show)` of a type in a function.
-  const { expression: receiver, name } = call.expression;
-  const isExtend = extendedValue(ctx.typeChecker, receiver) !== undefined;
-  return isExtend && derivesMethod(ctx, receiverType, name.text) ? {} : extension;
+  return (
+    rewrittenExtensionCall(ctx, resolveExtensionFromImports, call, receiverType) ??
+    rewrittenSugarCall(ctx, call, receiverType)
+  );
 }
 
 /**
@@ -1598,18 +1592,8 @@ export function tryRewriteTypeclassOperator(
   const left = ts.visitNode(node.left, visit) as ts.Expression;
   const right = ts.visitNode(node.right, visit) as ts.Expression;
 
-  // Emit instanceRef.method(left, right). The export name may be a companion path
-  // (e.g. "Point.Eq"). If the instance was resolved via a cross-module scan
-  // (not local scope), ensure its base name is actually imported -- otherwise
-  // the emitted reference can be dangling. Uses the identifier ensureImport
-  // returns (which may be a conflict-safe alias) rather than a fresh one.
-  const instName = matched.resolved.exportName;
-  let importedIdentifier: ts.Identifier | undefined;
-  if (matched.resolved.importSpecifier && matched.resolved.source !== "local-scope") {
-    const importName = instName.includes(".") ? instName.split(".")[0] : instName;
-    importedIdentifier = ctx.ensureImport(importName, matched.resolved.importSpecifier);
-  }
-  const instanceRef = buildInstanceReferenceExpression(factory, instName, importedIdentifier);
+  // `Point.Eq.equals(left, right)`, with the instance as this place can name it.
+  const instanceRef = buildInstanceReferenceAt(ctx, matched.resolved, node);
   const methodAccess = factory.createPropertyAccessExpression(instanceRef, matched.method);
   if ((nullableLeft || nullableRight) && COMPARISON_OPERATORS.has(node.operatorToken.kind)) {
     return preserveSourceMap(
@@ -1617,8 +1601,8 @@ export function tryRewriteTypeclassOperator(
         ctx,
         node.operatorToken.kind as ts.BinaryOperator,
         methodAccess,
-        cloneWithoutComments(left),
-        cloneWithoutComments(right),
+        cloneMoved(left),
+        cloneMoved(right),
         nullableLeft,
         nullableRight
       ),
@@ -1626,8 +1610,8 @@ export function tryRewriteTypeclassOperator(
     );
   }
   const rewritten = factory.createCallExpression(methodAccess, undefined, [
-    cloneWithoutComments(left),
-    cloneWithoutComments(right),
+    cloneMoved(left),
+    cloneMoved(right),
   ]);
   return preserveSourceMap(rewritten, node);
 }
@@ -1826,8 +1810,8 @@ function buildNullSafeComparison(
   const param = (base: string) => (base === taken ? `${base}_` : base);
   const lName = inline ? undefined : param("l");
   const rName = inline ? undefined : param("r");
-  const l = (): ts.Expression => (lName ? f.createIdentifier(lName) : cloneWithoutComments(left));
-  const r = (): ts.Expression => (rName ? f.createIdentifier(rName) : cloneWithoutComments(right));
+  const l = (): ts.Expression => (lName ? f.createIdentifier(lName) : cloneMoved(left));
+  const r = (): ts.Expression => (rName ? f.createIdentifier(rName) : cloneMoved(right));
   const and = (a: ts.Expression, b: ts.Expression) =>
     f.createBinaryExpression(a, ts.SyntaxKind.AmpersandAmpersandToken, b);
   const or = (a: ts.Expression, b: ts.Expression) =>
@@ -1979,12 +1963,7 @@ export function tryRewriteTypeclassUnaryOperator(
 
   let matched: { typeclass: TypeclassRef; method: string; resolved: ResolvedInstance } | undefined;
   for (const candidate of candidates) {
-    // A type parameter's dictionary in scope (generic code); else the
-    // instance for the operand's type, as before (no use site).
-    const result =
-      (operandType.flags & ts.TypeFlags.TypeParameter
-        ? resolveDictionaryInScope(ctx, candidate.typeclass, operandType, node)
-        : undefined) ?? resolveInstance(ctx, candidate.typeclass, operandType);
+    const result = resolveOperatorInstance(ctx, candidate.typeclass, operandType, node);
     if (!result) continue;
     if (result.kind === "ambiguous") {
       ctx.reportError(
@@ -2012,7 +1991,7 @@ export function tryRewriteTypeclassUnaryOperator(
     reportOtherUse(ctx, node, node, { text: opString, candidates, types: [operandType] });
   if (!matched) {
     const use = `'${opString}' on '${typeName}'`;
-    if (reportNearInstance(ctx, node, use, candidates, [operandType])) return undefined;
+    if (reportNearInstance(ctx, node, use, candidates, [operandType], node)) return undefined;
     reportChange();
     if (!mayHint) return undefined;
     let inactive: { typeclass: TypeclassRef; method: string } | undefined;
@@ -2045,43 +2024,13 @@ export function tryRewriteTypeclassUnaryOperator(
 
   const factory = ctx.factory;
   const operand = ts.visitNode(node.operand, visit) as ts.Expression;
-  const instName = matched.resolved.exportName;
-  let importedIdentifier: ts.Identifier | undefined;
-  if (matched.resolved.importSpecifier && matched.resolved.source !== "local-scope") {
-    const importName = instName.includes(".") ? instName.split(".")[0] : instName;
-    importedIdentifier = ctx.ensureImport(importName, matched.resolved.importSpecifier);
-  }
-  const instanceRef = buildInstanceReferenceExpression(factory, instName, importedIdentifier);
+  const instanceRef = buildInstanceReferenceAt(ctx, matched.resolved, node);
   const rewritten = factory.createCallExpression(
     factory.createPropertyAccessExpression(instanceRef, matched.method),
     undefined,
-    [cloneWithoutComments(operand)]
+    [cloneMoved(operand)]
   );
   return preserveSourceMap(rewritten, node);
-}
-
-/**
- * Build the reference expression for a resolved companion/instance export name --
- * a dotted companion path (`"Point.Eq"`) becomes a property access on its base
- * (`Point.Eq`); a bare name (`"eqPoint"`) becomes a plain identifier.
- *
- * `baseIdentifier`, if provided, is used for the base of a dotted path (or as
- * the whole reference for a bare name) instead of a fresh identifier -- callers
- * that already resolved a hygienic (possibly aliased) identifier via
- * `ctx.ensureImport`/`ctx.safeRef` should pass it here so the emitted reference
- * matches whatever was actually imported.
- */
-export function buildInstanceReferenceExpression(
-  factory: ts.NodeFactory,
-  instName: string,
-  baseIdentifier?: ts.Identifier
-): ts.Expression {
-  const dotIndex = instName.indexOf(".");
-  if (dotIndex === -1) {
-    return baseIdentifier ?? factory.createIdentifier(instName);
-  }
-  const base = baseIdentifier ?? factory.createIdentifier(instName.slice(0, dotIndex));
-  return factory.createPropertyAccessExpression(base, instName.slice(dotIndex + 1));
 }
 
 // ---------------------------------------------------------------------------

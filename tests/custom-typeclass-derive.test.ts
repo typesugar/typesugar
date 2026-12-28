@@ -129,6 +129,28 @@ interface Pair { x: number; y: number; }
     expect(result.code).toContain("Eq");
   });
 
+  it("implicit() for `this` keeps the functions as the derivation wrote them", () => {
+    registerGenericDerivation(PRETTY, {
+      typeclassName: "Pretty",
+      fieldTypeclass: PRETTY,
+      hasFieldInstance: () => true,
+      deriveProduct: (_ctx, typeName) =>
+        `({ pretty(a: ${typeName}) { return a.name + arguments.length; } })`,
+    });
+    const code = `
+import { implicit } from "typesugar";
+/** @typeclass */
+interface Pretty<A> { pretty(a: A): string }
+const text = <A>(a: A, P: Pretty<A> = implicit()): string => P.pretty(a);
+class Widget { name = "w"; text(): string { return text(this); } }
+    `.trim();
+
+    const result = transformCode(code, { fileName: "test.ts" });
+
+    expect(result.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    expect(result.code).toMatch(/pretty\(a: this\) \{/);
+  });
+
   it("@derive(Pretty) fails gracefully for unsupported field types", () => {
     const code = `
 interface Pretty<A> { pretty(a: A): string }

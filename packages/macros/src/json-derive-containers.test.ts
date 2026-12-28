@@ -551,7 +551,9 @@ describe("Json of a type with a Set, Map or Date", () => {
     const { code } = derive(`
       interface Part { a: string[] }
       export interface T { id: number; part: Part; list?: Part[] }`);
-    expect(code).toContain("toJson: (a: T): unknown => ({ id: a.id, part: a.part, list: a.list })");
+    expect(code).toContain(
+      "toJson(a: T): unknown { return { id: a.id, part: a.part, list: a.list }; }"
+    );
     expect(code).toContain("return obj as unknown as T");
     expect(code).not.toContain("fail");
   });
@@ -592,7 +594,7 @@ describe("Debug of a type with a Set or Map", () => {
   it("has the code it had for a type without any", () => {
     const { code } = derive(`export interface T { id: number; at: Date }`, "Debug");
     expect(code).toBe(
-      "({ debug: (a: T): string => `T { id: ${JSON.stringify(a.id)}, at: ${JSON.stringify(a.at)} }` })"
+      "({ debug(a: T): string { return `T { id: ${JSON.stringify(a.id)}, at: ${JSON.stringify(a.at)} }`; } })"
     );
   });
 });

@@ -21,125 +21,49 @@
  * Build first: `pnpm --filter @typesugar/transformer build`.
  */
 
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { spawn } from "node:child_process";
+import { describe, it, expect, beforeAll } from "vitest";
 import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { JsonDocument } from "../src/json-output.js";
+import { CLI_TIMEOUT, cliProjects, hasBuild } from "./cli-project.js";
+import { asText, marksIn, type ErrorPlace, type Model } from "./error-marks.js";
 
-const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const cliPath = path.join(pkgRoot, "dist", "cli.js");
-const casesDir = path.join(pkgRoot, "tests", "fixtures", "check-parity");
+const casesDir = fileURLToPath(new URL("fixtures/check-parity/", import.meta.url));
 const caseFiles = fs.readdirSync(casesDir).filter((f) => f.endsWith(".ts"));
+const textOf = (file: string) => fs.readFileSync(casesDir + file, "utf-8");
 
-type Model = "source" | "expanded";
-const MARKER = /\/\*!TS(\d+)(?:@(source|expanded))?\*\//g;
-
-/** Markers in a row are about the one token after them. */
-const REST_OF_ROW = /^(?:\/\*!TS\d+(?:@(?:source|expanded))?\*\/)*/;
-
-/** `TS<code>@<line>:<column>`, 1-based, for each marker that applies to `model`. */
-function marked(text: string, model: Model): string[] {
-  return [...text.matchAll(MARKER)]
-    .filter((m) => m[2] === undefined || m[2] === model)
-    .map((m) => {
-      const end = m.index + m[0].length;
-      const before = text.slice(0, end + REST_OF_ROW.exec(text.slice(end))![0].length);
-      return `TS${m[1]}@${before.split("\n").length}:${before.length - before.lastIndexOf("\n")}`;
-    })
-    .sort();
-}
-
-interface Diagnostic {
-  file?: string;
-  line?: number;
-  column?: number;
-  code: number;
-  category: string;
-}
-
-let dir: string;
-
-/** The errors `typesugar check` reports in the project, by file. */
-function check(model: Model): Promise<Map<string, string[]>> {
-  const setsFile = path.join(dir, `${model}.json`);
-  return new Promise((resolve, reject) => {
-    const child = spawn(
-      process.execPath,
-      [cliPath, "check", ...(model === "expanded" ? ["--check=expanded"] : [])],
-      {
-        cwd: dir,
-        timeout: 120_000,
-        stdio: ["ignore", "pipe", "pipe"],
-        env: { ...process.env, TYPESUGAR_DIAGNOSTIC_SETS: setsFile },
-      }
-    );
-    let output = "";
-    child.stdout.on("data", (chunk: Buffer) => (output += chunk.toString()));
-    child.stderr.on("data", (chunk: Buffer) => (output += chunk.toString()));
-    child.on("error", reject);
-    child.on("close", () => {
-      if (!fs.existsSync(setsFile)) {
-        reject(new Error(`no diagnostic sets written:\n${output}`));
-        return;
-      }
-      const sets = JSON.parse(fs.readFileSync(setsFile, "utf-8"));
-      const byFile = new Map<string, string[]>();
-      for (const d of sets.reported as Diagnostic[]) {
-        if (d.category !== "error") continue;
-        const file = d.file ?? "(no file)";
-        byFile.set(file, [...(byFile.get(file) ?? []), `TS${d.code}@${d.line}:${d.column}`].sort());
-      }
-      resolve(byFile);
-    });
-  });
-}
-
-describe.skipIf(!fs.existsSync(cliPath))("the default check against --check=expanded", () => {
-  let reported: Record<Model, Map<string, string[]>>;
+describe.skipIf(!hasBuild)("the default check against --check=expanded", () => {
+  const project = cliProjects();
+  let reported: Record<Model, (ErrorPlace & { file: string | null })[]>;
 
   beforeAll(async () => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-parity-"));
-    fs.symlinkSync(path.resolve(pkgRoot, "../../node_modules"), path.join(dir, "node_modules"));
-    fs.cpSync(casesDir, path.join(dir, "src"), { recursive: true });
-    fs.writeFileSync(path.join(dir, "package.json"), `{"type":"module","private":true}`);
-    fs.writeFileSync(
-      path.join(dir, "tsconfig.json"),
-      JSON.stringify({
-        compilerOptions: {
-          target: "ES2022",
-          module: "ESNext",
-          moduleResolution: "Bundler",
-          strict: true,
-          skipLibCheck: true,
-          types: [],
-          outDir: "out",
-          rootDir: "src",
-        },
-        include: ["src"],
-      })
-    );
-    const [source, expanded] = await Promise.all([check("source"), check("expanded")]);
+    const texts = Object.fromEntries(caseFiles.map((f) => [f, textOf(f)]));
+    const options = { module: "ESNext", moduleResolution: "Bundler", types: [] };
+    const { cli } = project("cases", texts, { options });
+    const errorsOf = async (...args: string[]) => {
+      const { diagnostics }: JsonDocument = JSON.parse(
+        (await cli("check", "--json", ...args)).stdout
+      );
+      return diagnostics
+        .filter((d) => d.severity === "error")
+        .map(({ file, code, start }) => ({ file, code: Number(code!.slice(2)), ...start }));
+    };
+    const [source, expanded] = await Promise.all([errorsOf(), errorsOf("--check=expanded")]);
     reported = { source, expanded };
-  }, 180_000);
-
-  afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+  }, CLI_TIMEOUT);
 
   it("no error is outside the cases", () => {
-    const files = caseFiles.map((f) => `src/${f}`);
     for (const errors of Object.values(reported)) {
-      expect([...errors.keys()].filter((f) => !files.includes(f))).toEqual([]);
+      expect(errors.filter(({ file }) => file === null || !caseFiles.includes(file))).toEqual([]);
     }
   });
 
-  for (const f of caseFiles) {
-    it(`${f}: the checks differ only where marked`, () => {
-      const text = fs.readFileSync(path.join(casesDir, f), "utf-8");
-      expect({
-        source: reported.source.get(`src/${f}`) ?? [],
-        expanded: reported.expanded.get(`src/${f}`) ?? [],
-      }).toEqual({ source: marked(text, "source"), expanded: marked(text, "expanded") });
+  it.each(caseFiles)("%s: the checks differ only where marked", (file) => {
+    const said = (model: Model) => asText(reported[model].filter((d) => d.file === file));
+    const marked = (model: Model) => asText(marksIn(textOf(file), model));
+    expect({ source: said("source"), expanded: said("expanded") }).toEqual({
+      source: marked("source"),
+      expanded: marked("expanded"),
     });
-  }
+  });
 });

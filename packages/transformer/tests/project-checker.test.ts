@@ -676,6 +676,7 @@ export interface User { id: Id; name: string }
           ...{ program, options, host, rootNames: fileNames, reuse: undefined },
           expandedText: () => undefined,
           withoutDirectives: () => false,
+          isWhole: () => true,
         })
       );
       expect(expanded.getSemanticDiagnostics()).toEqual([]);
@@ -980,8 +981,8 @@ export const eqLater = derived<Eq<Later>>();
     expect(diagnostics).toEqual([]);
     const inherited =
       "a.id === b.id && a.added === b.added && a.deep === b.deep && a.far === b.far";
-    expect(code).toContain(`=> ${inherited},`);
-    expect(code).toContain(`=> a.own === b.own && ${inherited},`);
+    expect(code).toContain(`{ return ${inherited}; }`);
+    expect(code).toContain(`{ return a.own === b.own && ${inherited}; }`);
   });
 
   /** A project whose tsconfig names the package `globals` in `types`, and derives for what that declares. */
@@ -1010,7 +1011,7 @@ export const eqRow = derived<Eq<Row>>();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { code } = pipelineOf(path.resolve(main, "../..")).transform(main);
     expect(warn).not.toHaveBeenCalled();
-    expect(code).toContain("=> a.id === b.id,");
+    expect(code).toContain("{ return a.id === b.id; }");
   });
 
   const REFERENCE = `/// <reference types="other" />\n`;
@@ -1053,7 +1054,7 @@ export namespace JSX { interface IntrinsicElements { p: {} } }
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { code } = pipelineOf(path.resolve(main, "../..")).transform(main);
     expect(warn).not.toHaveBeenCalled();
-    expect(code).toContain("=> a.runtime === b.runtime && a.own === b.own,");
+    expect(code).toContain("{ return a.runtime === b.runtime && a.own === b.own; }");
   });
 
   it("asks TypeScript 6 where TypeScript 7 merges global declarations in another order", () => {
@@ -1064,7 +1065,7 @@ export namespace JSX { interface IntrinsicElements { p: {} } }
     });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { code } = pipelineOf(path.resolve(main, "../..")).transform(main);
-    expect(code).toContain("=> a.runtime === b.runtime && a.own === b.own,");
+    expect(code).toContain("{ return a.runtime === b.runtime && a.own === b.own; }");
     expect(warn).toHaveBeenCalledWith(
       expect.stringMatching(/can't be used: with TypeScript 7\S+, it loads .* in another order/)
     );
@@ -1087,7 +1088,7 @@ export namespace JSX { interface IntrinsicElements { p: {} } }
     );
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { code } = pipelineOf(path.resolve(main, "../..")).transform(main);
-    expect(code).toContain("=> a.id === b.id,");
+    expect(code).toContain("{ return a.id === b.id; }");
     expect(warn).toHaveBeenCalledWith(
       expect.stringMatching(
         /can't be used: with TypeScript 7\S+, it also loads .*seven\/index\.d\.ts/
