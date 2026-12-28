@@ -286,6 +286,13 @@ const faulty: Record<string, [source: string, error: string]> = {
 const r = seq: { t << [true, false]; } yield: { conv(t) };`,
     "No instance found for `Conv<boolean, unknown>`",
   ],
+  // Nothing has compared it with the `true` beside `t`.
+  "instance-for-one-of-two-types-with-hidden-type": [
+    `${CONV}function pair<A, B>(a: A, b: B, C: Conv<A, B> = implicit()): B[] { return [C.conv(a), b]; }
+const t = "outer";
+const r = seq: { t << [1, 2]; } yield: { pair(t, true) };`,
+    "No instance found for `Conv<number, true>`",
+  ],
   "wrong-use": [
     `${WITH_BOX}const r = par: { a << Box.of(1); b << Box.of("x"); } yield: { b.nope + a };`,
     "error TS2339: Property 'nope' does not exist on type 'string'",

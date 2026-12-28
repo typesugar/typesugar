@@ -1,4 +1,4 @@
-// Members of an @opaque or @adt type the expansion leaves in the code. They
+// Members of an @opaque type the expansion leaves in the code. They
 // don't exist at run time, and the declared types accept them, so the expanded
 // check reports each itself (TS9228).
 import "typesugar";

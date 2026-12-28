@@ -4,19 +4,21 @@
  * Verifies that an external typeclass (not a builtin) can:
  * 1. Register a GenericDerivation strategy
  * 2. Work with @derive just like builtin typeclasses
- * 3. Use resolveFieldInstance for field-level instance lookup
+ * 3. Write a syntax tree, and find its fields' instances with writeFieldInstance
  *
  * This proves the framework is general — no special-casing of builtin names.
  */
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import * as path from "path";
+import type * as ts from "typescript";
 import { packageNameOfFile } from "@typesugar/core";
 import { transformCode } from "@typesugar/transformer/pipeline";
 import {
-  registerGenericDerivation,
   makePrimitiveChecker,
-  resolveFieldInstance,
+  registerGenericDerivation,
+  writeFieldInstance,
+  type FieldInstances,
 } from "@typesugar/macros";
 
 // ============================================================================
@@ -168,8 +170,95 @@ interface Complex { data: Map<string, number>; }
   });
 });
 
-describe("resolveFieldInstance public API", () => {
-  it("is exported and callable", () => {
-    expect(typeof resolveFieldInstance).toBe("function");
+describe("a strategy that writes a syntax tree", () => {
+  const here = (name: string) => ({ module: PRETTY.module, name });
+
+  /** `Row` needs a `Cell` for each field: `{ cells: [cellMoney, orNull(cellMoney)] }`. */
+  registerGenericDerivation(here("Row"), {
+    typeclassName: "Row",
+    fieldTypeclass: null,
+    hasFieldInstance: () => true,
+    deriveProduct(ctx, _typeName, meta, { type, typeNode }) {
+      const f = ctx.factory;
+      const cells: FieldInstances = {
+        typeclass: here("Cell"),
+        alsoFrom: here("Both"),
+        makeFrom: ({ type }) => {
+          const rest = ctx.typeChecker.getNonNullableType(type);
+          const make = (cell: ts.Expression) =>
+            f.createCallExpression(f.createIdentifier("orNull"), undefined, [cell]);
+          return rest === type ? undefined : { type: rest, make };
+        },
+      };
+      const all = meta.fieldNames!.map((name) => {
+        const field = ctx.typeChecker.getTypeOfSymbol(type.getProperty(name)!);
+        return writeFieldInstance(ctx, cells, name, field);
+      });
+      const list = f.createArrayLiteralExpression(all);
+      return f.createObjectLiteralExpression([
+        f.createPropertyAssignment("cells", list),
+        f.createPropertyAssignment(
+          "of",
+          f.createAsExpression(f.createNull(), f.createUnionTypeNode([typeNode()]))
+        ),
+      ]);
+    },
+  });
+
+  const derive = (fields: string, instances: string, after = "") => {
+    const code = `
+interface Row<A> { cells: unknown[]; of: A }
+interface Cell<A> { show(a: A): string }
+interface Both<A> extends Cell<A> { read(s: string): A }
+declare function orNull<A>(cell: Cell<A>): Cell<A | null>;
+class Money { cents = 1 }
+class Point { x = 1 }
+${instances}
+/** @derive(Row) */
+interface Order { ${fields} }
+${after}`;
+    const { code: out, diagnostics } = transformCode(code, {
+      fileName: "test.ts",
+      compilerOptions: { strict: true },
+    });
+    const errors = diagnostics.filter((d) => d.severity === "error").map((d) => d.message);
+    return { code: out, errors };
+  };
+  const cell = "/** @impl */ const cellMoney: Cell<Money> = { show: String };";
+  const both = (name: string, type: string) =>
+    `/** @impl */ const ${name}: Both<${type}> = { show: String, read: () => new ${type}() };`;
+  const list = "/** @impl */ declare function cells<A>(one: Cell<A>): Cell<A[]>;";
+
+  it("gets each field's instance as summon finds it, and what to do where none fits", () => {
+    const { code, errors } = derive(
+      "price: Money; off: Money | null; at: Point; all: (Point | null)[]",
+      [cell, both("bothMoney", "Money"), both("bothPoint", "Point"), list].join("\n")
+    );
+    expect(errors).toEqual([]);
+    expect(code).toMatch(
+      /cells: \[cellMoney, orNull\(cellMoney\), bothPoint, \(\w+ \?\?= cells\(.*\)\)\]/
+    );
+    expect(code).toContain("null as Order");
+  });
+
+  it.each([
+    ["is missing", "price: Money", "", /Row.*Order[^]*Cell<Money>/],
+    [
+      "is missing, for the part that isn't null",
+      "at: Point | null",
+      cell,
+      /Row.*Order[^]*Cell<Point>/,
+    ],
+    ["comes later", "price: Money", "", /Row.*Order[^]*cellMoney/, cell],
+    ["ties", "price: Money", `${cell}\n${cell.replace("cellMoney", "other")}`, /Cell<Money>/],
+    [
+      "ties for the other typeclass",
+      "at: Point",
+      `${both("a", "Point")}\n${both("b", "Point")}`,
+      /Both<Point>/,
+    ],
+  ])("reports a field whose instance %s", (_, fields, instances, message, after = "") => {
+    const { errors } = derive(fields, instances, after);
+    expect(errors).toEqual([expect.stringMatching(message)]);
   });
 });

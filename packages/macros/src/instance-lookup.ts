@@ -898,6 +898,18 @@ function lookUpPart(
   return typeof apart === "function" ? { sought, apart } : apart;
 }
 
+/** {@link findInstance}, for a derive that says in `search` what it does where nothing fits. */
+export function findPart(
+  ctx: AskingContext,
+  sought: InstanceType,
+  search: Search,
+  steps: readonly Step[] = []
+): Part | Failure {
+  const part = lookUpPart(ctx, sought, search, steps);
+  if (isFailure(part) || isTakenApart(part) || !search.at) return part;
+  return tooEarly(ctx, part, search.at, steps) ?? part;
+}
+
 /** The alias that ends the walk from the type, if an instance is for a use of it. */
 function unfollowedAlias(
   ctx: AskingContext,

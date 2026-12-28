@@ -193,9 +193,8 @@ console.log("WriteUser.write:", params);
  *   publishedAt: Date | null;
  * }
  *
- * // This generates:
- * // export const ReadPost: Read<Post> = Read.make([...], (fields) => fields as Post);
- * // export const WritePost: Write<Post> = Write.make([...], [...]);
+ * Post.Read.read(row);
+ * Post.Write.write(post);
  *
  * // With column mappings:
  * // - authorId -> author_id
@@ -349,8 +348,7 @@ console.log("\n=== Implicit Resolution ===");
 
 // The transformer replaces `summon<Read<User>>()` with the instance that is in
 // scope: `ReadUser` of section 4, which has an `@impl` tag. If there is none, it
-// is a compile error. What `@derive(Read)` writes for `Post` has no tag: use
-// `ReadPost` by its name.
+// is a compile error. With `@derive(Read)` on `User` it would be `User.Read`.
 const summonedReader = summon<Read<User>>();
 console.log("Summoned Read<User>:", summonedReader ? "Found!" : "Not found");
 console.log("Summoned Read<User>.columns:", summonedReader?.columns);

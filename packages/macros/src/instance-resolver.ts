@@ -2415,6 +2415,18 @@ function isForAlias(
   return !!alias && !!own && isSameDeclaration(alias, own);
 }
 
+/** Is `inst` for the type of `valueType` itself, by its alias or its one declaration? Not for a base of it. */
+function isForDeclarationOf(
+  checker: ts.TypeChecker,
+  inst: ScannedInstance,
+  valueType: ts.Type | undefined
+): boolean {
+  if (isForAlias(checker, inst, valueType)) return true;
+  const symbol = valueType?.getSymbol();
+  const [own, ...others] = comparableDeclarations(checker, inst) ?? [];
+  return !!symbol && !!own && others.length === 0 && isSameDeclaration(own, symbol);
+}
+
 /**
  * Result of {@link resolveDoNotationInstance}: where the instance lives plus
  * its do-notation emission metadata (PEP-052 Wave 3).
@@ -2578,13 +2590,18 @@ function resolveDoNotationInstanceUncached(
     valueType && instanceCoversType(ctx.typeChecker, inst, valueType, name);
   const find = (match: (inst: ScannedInstance) => boolean) =>
     findScannedInScope(ctx, tc, match, scanner);
-  // Exact brand spelling, or a namespace's, wins over the `BF`/`_BTag` conventions, so a
+  // The bind's own type, whatever its tag calls that (`Lib.Task`, or `T` for an `import { Task as T }`),
+  // the exact brand spelling, or a namespace's, wins over the `BF`/`_BTag` conventions, so a
   // genuine type named e.g. `RateF` can never shadow a `Rate` instance (or
-  // vice versa) just by scan order. Within one of them, two instances are
-  // ambiguous.
+  // vice versa) just by scan order. Within one of them, the nearest instance is used, and two as
+  // near are ambiguous.
   const findNamed = (name: string, ok: (inst: ScannedInstance) => boolean) =>
-    find((inst) => typeNameParts(inst.forTypeString)[0] === name && ok(inst)) ??
-    find((inst) => brandMatchesForType(inst.forTypeString, name) && ok(inst));
+    find(
+      (inst) =>
+        (typeNameParts(inst.forTypeString)[0] === name ||
+          isForDeclarationOf(ctx.typeChecker, inst, valueType)) &&
+        ok(inst)
+    ) ?? find((inst) => brandMatchesForType(inst.forTypeString, name) && ok(inst));
   // The best match first: an instance for the bind's alias itself. By the alias's
   // name, not the brand, which may be what the bind calls: `Task` in `Task.load()`.
   const alias = valueType?.aliasSymbol;
