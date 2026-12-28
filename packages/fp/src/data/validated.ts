@@ -588,6 +588,7 @@ export function sequenceNel<E, A>(arr: ValidatedNel<E, A>[]): ValidatedNel<E, A[
 
 /**
  * Eq instance for Validated
+ * @impl
  */
 export function getEq<E, A>(EE: Eq<E>, EA: Eq<A>): Eq<Validated<E, A>> {
   const eq: Eq<Validated<E, A>> = {
@@ -604,6 +605,7 @@ export function getEq<E, A>(EE: Eq<E>, EA: Eq<A>): Eq<Validated<E, A>> {
 /**
  * Ord instance for Validated (Invalid < Valid).
  * Includes comparison methods for operator rewriting via @op JSDoc tags.
+ * @impl
  */
 export function getOrd<E, A>(OE: Ord<E>, OA: Ord<A>): Ord<Validated<E, A>> {
   const compare = (x: Validated<E, A>, y: Validated<E, A>): Ordering => {
@@ -624,6 +626,7 @@ export function getOrd<E, A>(OE: Ord<E>, OA: Ord<A>): Ord<Validated<E, A>> {
 
 /**
  * Show instance for Validated
+ * @impl
  */
 export function getShow<E, A>(SE: Show<E>, SA: Show<A>): Show<Validated<E, A>> {
   return {
@@ -633,6 +636,7 @@ export function getShow<E, A>(SE: Show<E>, SA: Show<A>): Show<Validated<E, A>> {
 
 /**
  * Semigroup instance for Validated
+ * @impl
  */
 export function getSemigroup<E, A>(SE: Semigroup<E>, SA: Semigroup<A>): Semigroup<Validated<E, A>> {
   return {
