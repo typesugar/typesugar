@@ -84,7 +84,7 @@ interface CreateUserInput {
 }
 
 const userSchema = typeInfo<CreateUserInput>();
-console.log("Schema:", userSchema.name, "—", userSchema.fields?.length, "fields");
+console.log("Schema:", userSchema.name, "—", userSchema.fields.length, "fields");
 
 // Build runtime validator from compile-time schema
 function makeValidator(schema: { fields?: Array<{ name: string; type: string }> }) {

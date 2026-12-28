@@ -71,6 +71,8 @@
  * @packageDocumentation
  */
 
+import type { TypeInfo } from "@typesugar/macros";
+
 // Declare global `expect` for runtime fallback (provided by vitest/jest)
 declare const expect: any;
 
@@ -90,48 +92,8 @@ export {
 // Type-Aware Assertion Diagnostics
 // ============================================================================
 
-/**
- * Type information structure used for enhanced assertion diagnostics.
- * Populated at compile time via the `typeInfo<T>()` macro.
- */
-export interface TypeInfo {
-  name: string;
-  kind:
-    | "interface"
-    | "class"
-    | "type"
-    | "enum"
-    | "primitive"
-    | "union"
-    | "intersection"
-    | "array"
-    | "tuple"
-    | "function";
-  fields?: FieldInfo[];
-  methods?: MethodInfo[];
-  typeParameters?: string[];
-}
-
-export interface FieldInfo {
-  name: string;
-  type: string;
-  optional: boolean;
-  readonly: boolean;
-}
-
-export interface MethodInfo {
-  name: string;
-  parameters: ParameterInfo[];
-  returnType: string;
-  isAsync: boolean;
-  isStatic: boolean;
-}
-
-export interface ParameterInfo {
-  name: string;
-  type: string;
-  optional: boolean;
-}
+// What `typeInfo<T>()` returns
+export type { TypeInfo, FieldInfo, MethodInfo, ParameterInfo } from "@typesugar/macros";
 
 /**
  * Get compile-time type information for a type.

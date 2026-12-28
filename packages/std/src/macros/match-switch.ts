@@ -95,6 +95,7 @@ import {
   reportMissingCases,
   withBuiltinExtractorsFor,
   payloadAccess,
+  presentElement,
   type MatchCoverage,
   type PatternInfo,
 } from "./match.js";
@@ -534,14 +535,19 @@ function collectPaths(
     case "variable":
       out.read.set(p.name, base);
       return;
-    case "array":
+    case "array": {
+      const testsLength = isExactArray(p) || restBeforeEnd(p);
       p.elements.forEach((el, i) => {
         const variable = elementVariables.get(el.pattern);
-        const read = () =>
-          variable ? f.createIdentifier(variable.text) : elementAccess(f, p, i, base);
+        const read = () => {
+          if (variable) return f.createIdentifier(variable.text);
+          const element = elementAccess(f, p, i, base);
+          return testsLength && !el.isRest ? presentElement(f, element, el.pattern) : element;
+        };
         collectPaths(f, el.pattern, read, out);
       });
       return;
+    }
     case "type-constructor":
       // `Date(d)` binds the whole (tested) value.
       collectPaths(f, p.binding, base, out);

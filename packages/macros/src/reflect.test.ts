@@ -748,7 +748,11 @@ describe("typeInfo<T>()'s declared type", () => {
     // TypeInfo-typed parameter rejected the result.
     const take = (info: TypeInfo): string => info.kind;
     const call = (): TypeInfo => typeInfoStub<{ a: number }>();
+    // Always there, so neither needs a `?.`.
+    const names = ({ fields, methods }: TypeInfo): string[] =>
+      [...fields, ...methods].map((m) => m.name);
     expect(typeof take).toBe("function");
+    expect(typeof names).toBe("function");
     expect(() => call()).toThrow(/must be processed by the typesugar transformer/);
   });
 });
@@ -898,8 +902,8 @@ describe("one builder for typeInfo<T>() and @reflect", () => {
     const meta = reflected(
       `interface Base<T> { b: T }\ninterface Repo extends Base<number> { get(id: string): string; onDone: () => void }`
     );
-    expect(meta.methods!.map((m) => m.name)).toEqual(["get"]);
-    expect(meta.fields!.map((f) => [f.name, f.type]).sort()).toEqual([
+    expect(meta.methods.map((m) => m.name)).toEqual(["get"]);
+    expect(meta.fields.map((f) => [f.name, f.type]).sort()).toEqual([
       ["b", "number"],
       ["onDone", "() => void"],
     ]);
@@ -949,8 +953,8 @@ type Rec = { a: 1 };`;
 
 describe("what a type's members are", () => {
   const members = (info: TypeInfo) => [
-    info.fields!.map((f) => f.name).sort(),
-    info.methods!.map((m) => m.name).sort(),
+    info.fields.map((f) => f.name).sort(),
+    info.methods.map((m) => m.name).sort(),
   ];
 
   it("a branded union or boolean has its brand only", () => {
@@ -1055,7 +1059,7 @@ type Copy<T> = { [K in keyof T]: T[K] };`;
 
   it("a type guard's return type is its predicate", () => {
     const meta = reflected(`interface G { isText(x: unknown): x is string }`);
-    expect(meta.methods![0].returnType).toBe("x is string");
+    expect(meta.methods[0].returnType).toBe("x is string");
   });
 
   it("a base two declarations name is listed once, a whole enum is one variant", () => {
@@ -1086,8 +1090,8 @@ class P {
 
   it("symbol, #private, private and protected members are left out", () => {
     const info = infoOf("P", P);
-    expect(info.fields!.map((f) => f.name).sort()).toEqual(["__@quoted", "open", "shown"]);
-    expect(info.methods!.map((m) => m.name)).toEqual(["use"]);
+    expect(info.fields.map((f) => f.name).sort()).toEqual(["__@quoted", "open", "shown"]);
+    expect(info.methods.map((m) => m.name)).toEqual(["use"]);
     expect(reflected(P).fields).toEqual(info.fields);
   });
 

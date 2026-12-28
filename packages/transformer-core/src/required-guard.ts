@@ -18,7 +18,7 @@
 
 import * as ts from "typescript";
 import { collectValueReferences, commentPlaceholderFor } from "./import-resolution.js";
-import { isProjectSource } from "@typesugar/core";
+import { isProjectSource, resolveModuleFileName } from "@typesugar/core";
 
 /** The import to write in an application. */
 export const REQUIRED_GUARD_MODULE = "typesugar/required";
@@ -32,6 +32,19 @@ const GUARD_MODULES: ReadonlySet<string> = new Set([
   REQUIRED_GUARD_MODULE,
   "@typesugar/core/required",
 ]);
+
+/** The specifier of the guard that `sourceFile` can resolve, if any. */
+export function resolvableGuardModule(
+  program: ts.Program,
+  sourceFile: ts.SourceFile
+): string | undefined {
+  return [...GUARD_MODULES].find((m) => resolveModuleFileName(program, m, sourceFile));
+}
+
+/** Does `sourceFile` have a guard import of its own? */
+export function hasRequiredGuard(sourceFile: ts.SourceFile): boolean {
+  return sourceFile.statements.some(isRequiredGuardImport);
+}
 
 /** Whether `specifier` names the guard module. */
 export function isRequiredGuardModule(specifier: string): boolean {
@@ -84,7 +97,7 @@ function isModuleSyntax(stmt: ts.Statement): boolean {
  * count: what they publish is already transformed.
  */
 export function isCoveredByRequiredGuard(sourceFile: ts.SourceFile, program: ts.Program): boolean {
-  if (sourceFile.statements.some(isRequiredGuardImport)) return true;
+  if (hasRequiredGuard(sourceFile)) return true;
   const file = program.getSourceFile(sourceFile.fileName);
   return file !== undefined && coveredFiles(program).has(file);
 }
@@ -100,7 +113,7 @@ function coveredFiles(program: ts.Program): ReadonlySet<ts.SourceFile> {
   const cached = coveredByProgram.get(program);
   if (cached) return cached;
   const files = program.getSourceFiles().filter((f) => isProjectSource(program, f));
-  const covered = new Set(files.filter((f) => f.statements.some(isRequiredGuardImport)));
+  const covered = new Set(files.filter(hasRequiredGuard));
   if (covered.size > 0) {
     const loadedBy = new Map<ts.SourceFile, ts.SourceFile[]>();
     for (const file of files) {

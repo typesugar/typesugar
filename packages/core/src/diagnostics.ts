@@ -1779,6 +1779,33 @@ as a value. A macro package says which of its macros can't, with mustExpand.`,
   seeAlso: "https://typesugar.org/errors/TS9236",
 };
 
+export const TS9237: DiagnosticDescriptor = {
+  code: 9237,
+  severity: "error",
+  category: DiagnosticCategory.MacroSyntax,
+  messageTemplate: "@{macro} does nothing here: the file doesn't import {module}",
+  explanation: `A file brings the macros it uses into scope by importing them, a JSDoc tag's macro
+too. Without an import, the tag is only a comment. For @opaque that goes wrong at run
+time, and in other files: a value of the type is its underlying value, but m.value and
+m.method() stay as they are written, so the one is undefined and the other throws.
+
+Add the import to the file that declares the type:
+
+  import "typesugar/required";
+
+  /** @opaque number */
+  export interface Meters { readonly value: number }
+
+Any import of typesugar will do. This one also makes a build without the transformer
+fail. A package that can't depend on \`typesugar\` writes "@typesugar/core/required".
+
+If the tag isn't typesugar's, put its name in backticks, or write
+"use no typesugar macros" at the top of the file. If the package is built without the
+transformer and the tag is for its users, write // @ts-no-typesugar macros on the line
+of the declaration.`,
+  seeAlso: "https://typesugar.org/errors/TS9237",
+};
+
 // ============================================================================
 // Error Catalog: HKT Issues (9300-9399)
 // ============================================================================
@@ -2424,6 +2451,7 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9231, TS9231],
   [9232, TS9232],
   [9233, TS9233],
+  [9237, TS9237],
   [9236, TS9236],
 
   // HKT Issues (9300-9399)

@@ -584,6 +584,8 @@ export function clearDerivationCaches(): void {
 interface MirrorTypes {
   fieldTypes: ts.Type[];
   optional: boolean[];
+  /** {@link DataProperty.key} of each field. */
+  keys: ReadonlyArray<string | undefined>;
   variantTypes?: ts.Type[];
   /** The type the mirror describes (the product, or the union for a sum). */
   self: ts.Type;
@@ -943,7 +945,7 @@ function deriveViaGeneric(
           functionFieldsIn(ctx, strategy, self).length === 0;
       if (takesFields) {
         meta = { kind: "product", fieldNames: [], fieldTypes: [] };
-        mirrorTypes.set(meta, { fieldTypes: [], optional: [], self });
+        mirrorTypes.set(meta, { fieldTypes: [], optional: [], keys: [], self });
       }
     }
     if (!meta) return noStructure(typeSymbol);
@@ -1284,7 +1286,11 @@ function isComputedProperty(prop: ts.Symbol): boolean {
 /** A data (non-method) property of a type. */
 interface DataProperty {
   readonly name: string;
-  /** The symbol that is its key, as an expression; its `name` is then for messages. */
+  /**
+   * Its key as an expression, where `value.name` can't read it: a symbol (its
+   * `name` is then for messages), or the name of a private or protected field,
+   * which TypeScript lets other code read as `value["name"]` only.
+   */
   readonly key?: string;
   readonly type: ts.Type;
   readonly optional: boolean;
@@ -1318,11 +1324,20 @@ function dataProperties(
     }
     out.push({
       name: prop.name,
+      key: hiddenKey(prop),
       type: propType,
       optional: (prop.flags & ts.SymbolFlags.Optional) !== 0,
     });
   }
   return out;
+}
+
+/** {@link DataProperty.key} of a private or protected field. */
+function hiddenKey(prop: ts.Symbol): string | undefined {
+  const hidden = ts.ModifierFlags.Private | ts.ModifierFlags.Protected;
+  return prop.declarations?.some((d) => ts.getCombinedModifierFlags(d) & hidden)
+    ? JSON.stringify(prop.name)
+    : undefined;
 }
 
 /** The fields {@link dataProperties} leaves out because their values are functions. */
@@ -1334,6 +1349,7 @@ function functionProperties(ctx: MacroContext, type: ts.Type): DataProperty[] {
     )
     .map((p) => ({
       name: p.name,
+      key: hiddenKey(p),
       type: ctx.typeChecker.getTypeOfSymbol(p),
       optional: (p.flags & ts.SymbolFlags.Optional) !== 0,
     }))
@@ -1670,6 +1686,7 @@ function extractMetaFromSymbol(
     mirrorTypes.set(meta, {
       fieldTypes: common.map((p) => p.type),
       optional: common.map((p) => p.optional),
+      keys: common.map((p) => p.key),
       variantTypes: [...unionTypes],
       self: type,
       unionProblem: "problem" in found ? found.problem : undefined,
@@ -1689,6 +1706,7 @@ function extractMetaFromSymbol(
   mirrorTypes.set(meta, {
     fieldTypes: props.map((p) => p.type),
     optional: props.map((p) => p.optional),
+    keys: props.map((p) => p.key),
     self: type,
   });
   return meta;
@@ -1717,9 +1735,14 @@ function access(obj: string, name: string): string {
   return IDENT_RE.test(name) ? `${obj}.${name}` : `${obj}[${JSON.stringify(name)}]`;
 }
 
-/** {@link access}, for a field that may have a symbol as its key. */
+/** {@link access}, for a field that may need its key in brackets. */
 function accessField(obj: string, field: Pick<DataProperty, "name" | "key">): string {
   return field.key === undefined ? access(obj, field.name) : `${obj}[${field.key}]`;
+}
+
+/** {@link accessField}, for the field that `meta` lists at `i`. */
+function accessListed(obj: string, meta: GenericMeta, i: number): string {
+  return accessField(obj, { name: meta.fieldNames![i], key: mirrorTypes.get(meta)?.keys[i] });
 }
 
 /** An object-literal key: `name` or `"content-type"`. */
@@ -2393,8 +2416,8 @@ function fieldEq(
   name: string,
   types: ts.Type[] | undefined
 ): string | null {
-  const x = access("a", name);
-  const y = access("b", name);
+  const x = accessListed("a", meta, i);
+  const y = accessListed("b", meta, i);
   if (types) {
     const optional = mirrorTypes.get(meta)?.optional[i];
     return inField(name, () => eqExpr(ctx, types[i], x, y, { optional }));
@@ -2592,7 +2615,7 @@ registerBuiltinDerivation("Show", {
 
     const types = mirrorTypes.get(meta);
     const parts = meta.fieldNames.map((name, i) => {
-      const [text, x] = [meta.fieldTypes![i], access("a", name)];
+      const [text, x] = [meta.fieldTypes![i], accessListed("a", meta, i)];
       const showExpr = types
         ? inField(name, () =>
             showExprOf(ctx, types.fieldTypes[i], x, { optional: types.optional[i] }, text)
@@ -2726,6 +2749,7 @@ registerBuiltinDerivation("Ord", {
     if (types) refuseUnwrittenOrder(ctx, types.self);
     const fields = meta.fieldNames.map((name, i) => ({
       name,
+      key: types?.keys[i],
       shape: types
         ? inField(name, () => ordShape(ctx, types.fieldTypes[i], types.optional[i]))
         : ordShapeFromText(meta.fieldTypes![i]),
@@ -2803,7 +2827,7 @@ registerBuiltinDerivation("Hash", {
     const types = mirrorTypes.get(meta);
     const hashSteps = meta.fieldNames.map((name, i) => {
       const optional = types?.optional[i] === true;
-      const [text, x] = [meta.fieldTypes![i], access("a", name)];
+      const [text, x] = [meta.fieldTypes![i], accessListed("a", meta, i)];
       const hashExpr = types
         ? inField(name, () => hashExprOf(ctx, types.fieldTypes[i], x, { optional }, text))
         : primitiveHashExpr(text, x, nullsHidden(ctx));
@@ -3532,7 +3556,7 @@ function cloneProductBody(g: CloneGen, t: ts.Type, x: string, path: string): str
   const parts: string[] = [`...${x}`];
   const props = dataProperties(ctx, t, false, true);
   for (const p of [...props, ...functionProperties(ctx, t)]) {
-    const acc = access(x, p.name);
+    const acc = accessField(x, p);
     const pPath = `${path}[${JSON.stringify(p.name)}]`;
     if (p.optional) {
       // Overridden only when present, so an absent field stays absent.
@@ -4506,11 +4530,11 @@ registerBuiltinDerivation("Debug", {
 
   deriveProduct(ctx, typeName, meta) {
     if (!meta.fieldNames) return null;
+    const types = mirrorTypes.get(meta);
     const fields = [
-      ...meta.fieldNames.map((name) => ({ name, key: undefined })),
+      ...meta.fieldNames.map((name, i) => ({ name, key: types?.keys[i] })),
       ...unlistedSymbols(ctx, meta).filter((f) => !isFunctionType(f.type)),
     ];
-    const types = mirrorTypes.get(meta);
     const g = types && debugGen(ctx, types.self);
     const pairs = fields
       .map((f, i) => {
@@ -4751,8 +4775,8 @@ registerBuiltinDerivation("Semigroup", {
     const combines: string[] = [];
     for (let i = 0; i < meta.fieldNames.length; i++) {
       const name = meta.fieldNames[i];
-      const x = access("a", name);
-      const y = access("b", name);
+      const x = accessListed("a", meta, i);
+      const y = accessListed("b", meta, i);
       const c = inField(name, () =>
         types
           ? combineExpr(ctx, STD_SEMIGROUP, types.fieldTypes[i], x, y, {
@@ -4765,7 +4789,7 @@ registerBuiltinDerivation("Semigroup", {
     }
     for (const f of unlistedFunctions(ctx, meta)) {
       const c = inField(f.name, () =>
-        combineExpr(ctx, STD_SEMIGROUP, f.type, access("a", f.name), access("b", f.name))
+        combineExpr(ctx, STD_SEMIGROUP, f.type, accessField("a", f), accessField("b", f))
       );
       if (c === null) return null;
       combines.push(`${objKey(f.name)}: ${c}`);
@@ -4792,8 +4816,8 @@ registerBuiltinDerivation("Monoid", {
     const combines: string[] = [];
     for (let i = 0; i < meta.fieldNames.length; i++) {
       const name = meta.fieldNames[i];
-      const x = access("a", name);
-      const y = access("b", name);
+      const x = accessListed("a", meta, i);
+      const y = accessListed("b", meta, i);
       const [e, c] = inField(name, () => {
         const text = meta.fieldTypes![i];
         if (!types) return [emptyExprFromText(text), combineExprFromText(text, x, y)];
@@ -4810,7 +4834,7 @@ registerBuiltinDerivation("Monoid", {
     for (const f of unlistedFunctions(ctx, meta)) {
       const [e, c] = inField(f.name, () => [
         emptyExpr(ctx, f.type),
-        combineExpr(ctx, STD_MONOID, f.type, access("a", f.name), access("b", f.name)),
+        combineExpr(ctx, STD_MONOID, f.type, accessField("a", f), accessField("b", f)),
       ]);
       if (e === null || c === null) return null;
       empties.push(`${objKey(f.name)}: ${e}`);

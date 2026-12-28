@@ -50,6 +50,8 @@ import {
   TS9060,
   TS9102,
   TS9104,
+  TS9237,
+  importEdit,
   isJSDocTagAtLineStart,
   jsDocTagPosition,
   textBesideTag,
@@ -78,6 +80,12 @@ import {
   isMacroModuleImport,
   isMacroNameRegistered,
 } from "./import-resolution.js";
+
+import {
+  hasRequiredGuard,
+  REQUIRED_GUARD_MODULE,
+  resolvableGuardModule,
+} from "./required-guard.js";
 
 // ---------------------------------------------------------------------------
 // JSDoc macro tags
@@ -185,7 +193,11 @@ export function isMacroTagName(sf: ts.SourceFile | undefined, name: string): boo
   // item 8): the file's imports pick one.
   const macro = lookupMacroByName(sf, name, "attribute");
   if (macro?.kind !== "attribute" || !macro.module || macro.form === "decorator") return false;
-  return sf !== undefined && fileImportsModule(sf, macro.module);
+  if (sf === undefined) return false;
+  // A package that `typesugar` depends on can only import core's guard.
+  return (
+    fileImportsModule(sf, macro.module) || (macro.module === "typesugar" && hasRequiredGuard(sf))
+  );
 }
 
 export function isJSDocMacroTargetNode(
@@ -220,7 +232,51 @@ export function hasJSDocMacroTags(node: ts.Node): boolean {
     const name = jsDocTagMacroName(tag, node);
     if (name && isJSDocTagAtLineStart(tag)) return true;
   }
-  return ignoredTags(node).length > 0;
+  return ignoredTags(node).length > 0 || tagsWithoutImport(node).length > 0;
+}
+
+/**
+ * The tags on `node` that are surely a macro's, in a file that doesn't import
+ * its package (`isUseWithoutImport`). The macro is found by its bare name
+ * (listed in CLAUDE.md): that only words an error, and never runs it.
+ */
+function tagsWithoutImport(node: ts.Node): { tag: ts.JSDocTag; macro: AttributeMacro }[] {
+  const file = sourceFileOf(node);
+  if (!file) return [];
+  return ts.getJSDocTags(node).flatMap((tag) => {
+    if (!isJSDocTagAtLineStart(tag) || jsDocTagMacroName(tag, node)) return [];
+    const macro = globalRegistry
+      .getCandidates(tag.tagName.text, "attribute")
+      .find((m) => m.kind === "attribute" && m.isUseWithoutImport?.(node));
+    return macro?.kind === "attribute" && !isMacroOptedOut(file, node, macro)
+      ? [{ tag, macro }]
+      : [];
+  });
+}
+
+function reportTagsWithoutImport(ctx: MacroContextImpl, node: ts.Node): void {
+  for (const { tag, macro } of tagsWithoutImport(node)) {
+    const isBuiltIn = macro.module === "typesugar";
+    const module = isBuiltIn ? resolvableGuardModule(ctx.program, ctx.sourceFile) : macro.module;
+    const wanted = module ?? REQUIRED_GUARD_MODULE;
+    const error = ctx
+      .diagnostic(TS9237)
+      .at(tag)
+      .withArgs({ macro: macro.name, module: macro.module })
+      .help(`Add \`import "${wanted}";\` to this file.`);
+    const edit = module && importEdit(ctx.sourceFile, module, [], { first: true });
+    if (edit) {
+      error.fix({
+        id: "add-import",
+        description: `Add import "${module}"`,
+        preferred: true,
+        // The tag may be another tool's.
+        safe: false,
+        edits: [edit],
+      });
+    }
+    error.emit();
+  }
 }
 
 /** The tags whose macro reads the text after them (`@impl Eq<Point>`): there it is no prose. */
@@ -466,6 +522,7 @@ export function jsDocSources(
     decorators.flatMap((d) => (d.isDerive ? d.args.filter(ts.isIdentifier) : [])).map((a) => a.text)
   );
   for (const { tag, message } of ignoredTags(node)) ctx.reportWarning(tag, message);
+  reportTagsWithoutImport(ctx, node);
   for (const tag of ts.getJSDocTags(node)) {
     const macroName = jsDocTagMacroName(tag, node);
     if (!macroName) continue;

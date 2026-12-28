@@ -303,6 +303,9 @@ Macros matched by bare name, for a stated reason:
 - `isMacro` in `macros/src/rewritten-syntax.ts`, where its caller has no resolver to give, asks whether any
   registered macro has the name that a call in a method's body uses, or is a member of that name (`config.when`).
   It only ends an inlining: a method that merely shares the name is called instead of copied.
+- `tagsWithoutImport` in `transformer-core/src/macro-helpers.ts`: a JSDoc tag in a file that doesn't import the macro's
+  package, when the macro says that the tag is surely its own (`isUseWithoutImport`, today only `@opaque <type>` on an
+  interface). It only words an error (TS9237): the tag still does nothing.
 
 JSDoc tags matched by bare name, for a stated reason:
 

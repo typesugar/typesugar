@@ -154,8 +154,8 @@ interface TypeInfo {
     | "array"
     | "tuple"
     | "function";
-  fields?: FieldInfo[];
-  methods?: MethodInfo[];
+  fields: FieldInfo[];
+  methods: MethodInfo[];
   typeParameters?: string[];
   extends?: string[];
   modifiers?: string[];

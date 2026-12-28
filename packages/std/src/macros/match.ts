@@ -3230,6 +3230,19 @@ function collectBindings(
       ];
 
     case "array":
+      if (needsOwnName(f, pattern, accessor)) {
+        const list = extractorContext!.generateUniqueName("_list");
+        return [
+          f.createVariableStatement(
+            undefined,
+            f.createVariableDeclarationList(
+              [f.createVariableDeclaration(list, undefined, undefined, accessor)],
+              ts.NodeFlags.Const
+            )
+          ),
+          ...collectBindings(f, pattern, list, accessorType),
+        ];
+      }
       return arrayParts(f, pattern, accessor, accessorType).flatMap((part) =>
         collectBindings(f, part.pattern, part.read())
       );
@@ -3780,7 +3793,7 @@ function arrayParts(
           bounds
         );
       }
-      return f.createElementAccessExpression(
+      const read = f.createElementAccessExpression(
         accessor,
         restAt === -1 || i < restAt
           ? f.createNumericLiteral(i)
@@ -3792,8 +3805,75 @@ function arrayParts(
                 f.createNumericLiteral(elements.length - i)
               )
       );
+      return length === undefined ? presentElement(f, read, e.pattern) : read;
     },
   }));
+}
+
+/** Does `xs[0]` have `undefined` in its type, whatever test is before it? */
+const readsMayMiss = (): boolean =>
+  extractorContext?.program.getCompilerOptions().noUncheckedIndexedAccess === true;
+
+/**
+ * `read`, an element of an array whose length was tested, for `pattern`: without the
+ * `undefined` of `noUncheckedIndexedAccess`. A variable gets the element's own type, which can
+ * have a `null` or an `undefined`. For a pattern with parts it is `xs[0]!`, which TypeScript
+ * still narrows; the pattern tests for null itself.
+ */
+export function presentElement(
+  f: ts.NodeFactory,
+  read: ts.Expression,
+  pattern: PatternInfo
+): ts.Expression {
+  if (!readsMayMiss() || pattern.kind === "literal") return read;
+  if (pattern.kind !== "variable") return f.createNonNullExpression(read);
+  const type = typeOfRead(f, read);
+  return type ? f.createAsExpression(read, type) : read;
+}
+
+/** Does `pattern` bind an element of `list`, and no type query can say what type that has? */
+function needsOwnName(
+  f: ts.NodeFactory,
+  pattern: PatternInfo & { kind: "array" },
+  list: ts.Expression
+): boolean {
+  return (
+    readsMayMiss() &&
+    withoutNestedRests(pattern).some((e) => !e.isRest && e.pattern.kind === "variable") &&
+    !typeOfRead(f, list)
+  );
+}
+
+/**
+ * The type of `e` as a type node: `typeof m.cells`, which is narrowed where it is written, and of
+ * an element `(typeof m)[0]`, which has no `undefined` of `noUncheckedIndexedAccess`. Undefined
+ * for a field of an element: `(typeof m)[0]["cells"]` is an error where only some of a union's
+ * members have it.
+ */
+function typeOfRead(f: ts.NodeFactory, e: ts.Expression): ts.TypeNode | undefined {
+  if (ts.isParenthesizedExpression(e)) return typeOfRead(f, e.expression);
+  if (ts.isAsExpression(e)) return e.type;
+  if (ts.isNonNullExpression(e)) {
+    const type = typeOfRead(f, e.expression);
+    return type && f.createIntersectionTypeNode([type, f.createTypeLiteralNode([])]);
+  }
+  if (ts.isElementAccessExpression(e) && !ts.isStringLiteral(e.argumentExpression)) {
+    const list = typeOfRead(f, e.expression);
+    const { argumentExpression: at } = e;
+    const index = ts.isNumericLiteral(at)
+      ? f.createLiteralTypeNode(at)
+      : f.createKeywordTypeNode(ts.SyntaxKind.NumberKeyword);
+    return list && f.createIndexedAccessTypeNode(f.createParenthesizedType(list), index);
+  }
+  const name = entityNameOf(f, e);
+  return name && f.createTypeQueryNode(name);
+}
+
+function entityNameOf(f: ts.NodeFactory, e: ts.Expression): ts.EntityName | undefined {
+  if (ts.isIdentifier(e)) return e;
+  if (!ts.isPropertyAccessExpression(e) || !ts.isIdentifier(e.name)) return undefined;
+  const left = entityNameOf(f, e.expression);
+  return left && f.createQualifiedName(left, e.name);
 }
 
 /** A custom extractor's arguments: one reads the whole result, several read its elements. */
