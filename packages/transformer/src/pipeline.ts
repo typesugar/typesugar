@@ -1949,14 +1949,17 @@ export class TransformationPipeline {
   }
 
   /**
-   * Would {@link transform} give the result it gave before? For a host that keeps a result until
-   * its files change, such as Rollup's watch: it can rest on more, such as what is installed.
+   * The files whose kept result {@link transform} would give again. For a host that keeps a result
+   * until its files change, such as Rollup's watch: it can rest on more, such as what is installed.
+   * Asked for all at once, as most of what they are compared with is the same.
    */
-  stillHolds(fileName: string): boolean {
-    const file = path.normalize(fileName);
+  currentFiles(): string[] {
     return this.withProjectConfig(() => {
-      const hash = this.getContentHash(file, true);
-      return hash !== undefined && this.checkCache(file, hash, this.now()) !== null;
+      const now = this.now();
+      return this.cache.filesWhose((_, file) => {
+        const hash = this.getContentHash(file, true);
+        return hash !== undefined && this.checkCache(file, hash, now) !== null;
+      });
     });
   }
 
@@ -2880,16 +2883,23 @@ export class TransformationPipeline {
   }
 
   /**
-   * How things are now, for a record to be compared with. Its key is taken once, and the project
-   * looked at again once.
+   * How things are now, for records to be compared with. Its key is taken once, each import is looked
+   * up once, and the project looked at again once.
    */
   private now(): CurrentState {
     let loaded: ReadonlyMap<string, string> | undefined;
     let hasLookedAgain = false;
+    const led = new Map<string, string | null>();
     return this.withProjectConfig(() => ({
       key: this.currentKey(),
       hashOf: (dep, stored) => this.currentDependencyHash(dep, stored),
-      leadsTo: this.leadsTo,
+      leadsTo: (file, spec, mode) => {
+        // Every record has the imports of the packages that the files share.
+        const place = packagePlace(file, spec, mode);
+        let to = led.get(place);
+        if (to === undefined) led.set(place, (to = this.leadsTo(file, spec, mode)));
+        return to;
+      },
       project: (lookAgain) => {
         if (lookAgain && !hasLookedAgain) {
           this.projectFiles?.forget();

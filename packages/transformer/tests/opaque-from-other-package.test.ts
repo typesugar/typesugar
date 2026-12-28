@@ -277,6 +277,7 @@ export declare const tip: Tip;
         if (isAskedEarly) pipeline.transform(c);
         pipeline.invalidate(b);
         const isNamed = pipeline.getDependents(b).has(a);
+        if (isNamed) expect(pipeline.currentFiles()).not.toContain(a);
         const { code, diagnostics } = pipeline.transform(a);
         return [isNamed, code.includes("doubled(load)"), ...diagnostics.map((d) => d.code)];
       };

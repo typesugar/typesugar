@@ -367,10 +367,13 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
   const shouldTransformCachedModule = ({ id }: { id: string }): true | null => {
     if (!includes(id)) return null; // Null asks the next plugin.
     const file = path.normalize(fileOf(id));
-    const having = views.filter((view) => view.code.has(file));
-    const holds = having.length > 0 && having.every(({ pipeline }) => pipeline.stillHolds(file));
-    return holds ? null : true;
+    current ??= new Map(views.map((view) => [view, new Set(view.pipeline.currentFiles())]));
+    const having = [...current].filter(([view]) => view.code.has(file));
+    const isKept = having.length > 0 && having.every(([, files]) => files.has(file));
+    return isKept ? null : true;
   };
+  /** The files of each view whose result still held when this build first asked. */
+  let current: ReadonlyMap<View, ReadonlySet<string>> | undefined;
   const verbose = options?.verbose ?? false;
   const framework: string = meta?.framework ?? "unknown";
   const emitJs = needsEmitJs(framework);
@@ -642,6 +645,7 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
     },
 
     buildStart() {
+      current = undefined;
       const configChanged = [...configTexts].some(([f, text]) => ts.sys.readFile(f) !== text);
       if (setupError || configChanged) reset();
       // unplugin has no watchChange for esbuild. esbuild reads each file from

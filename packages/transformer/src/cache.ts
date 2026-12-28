@@ -254,10 +254,10 @@ export class TransformCache {
     return this.depGraph.getTransitiveDependents(fileName);
   }
 
-  /** The files whose record is one that `isMeant`. */
-  filesWhose(isMeant: (record: ResultRecord) => boolean): string[] {
+  /** The files with a kept result whose record is one that `isMeant`. */
+  filesWhose(isMeant: (record: ResultRecord, fileName: string) => boolean): string[] {
     return [...this.transformed]
-      .filter(([, { record }]) => isMeant(record))
+      .filter(([fileName, { record }]) => isMeant(record, fileName))
       .map(([fileName]) => fileName);
   }
 
