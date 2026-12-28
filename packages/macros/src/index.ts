@@ -146,15 +146,6 @@ export {
   analyzeForFlattening,
   SpecializationCache,
   createHoistedSpecialization,
-  getResultAlgebras,
-  registerResultAlgebra,
-  getResultSources,
-  registerResultSource,
-  resultAlgebraKey,
-  resultSourceKey,
-  type ResultAlgebra,
-  type ResultSource,
-  type DeclarationRef,
   type DictMethodMap,
   type DictMethod,
   type InlineFailureReason,
@@ -200,9 +191,8 @@ export {
 } from "./implicit-params.js";
 export { moveAddedInstances, recordAddedInstances } from "./added-instances.js";
 export { refusedArgument } from "./deciding-messages.js";
-export { mayDeclareImplicits } from "./implicit-files.js";
+export { mayDeclareImplicits, mayTakeImplicits } from "./implicit-files.js";
 export {
-  programHasImplicits,
   reportHiddenInstance,
   reportUndefinedInstances,
   reportUnfillableDefaults,

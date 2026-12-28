@@ -219,8 +219,8 @@ function isMacro(
   if (ts.isPropertyAccessExpression(callee) && !isNamespace(checker, callee.expression)) {
     return globalRegistry.getAll().some((macro) => macro.name.endsWith(`.${name.text}`));
   }
-  const declarations = symbol?.getDeclarations() ?? [];
-  return isMacroName(name.text) && declarations.every((d) => d.getSourceFile().isDeclarationFile);
+  if (!isMacroName(name.text)) return false; // Before the declarations: to read them parses their files.
+  return (symbol?.getDeclarations() ?? []).every((d) => d.getSourceFile().isDeclarationFile);
 }
 
 /** Is `expression` a namespace import (`import * as T from "typesugar"`)? */

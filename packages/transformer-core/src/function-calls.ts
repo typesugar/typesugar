@@ -51,6 +51,7 @@ import {
   decidingInstances,
   type FillableCall,
   madeTypes,
+  mayTakeImplicits,
   recordAddedInstances,
   type ResolvedInstance,
   takesDecidingInstance,
@@ -738,7 +739,9 @@ function asker(program: ts.Program): (call: FillableCall) => boolean {
       const type = checker.getNonNullableType(checker.getTypeOfSymbolAtLocation(symbol, name));
       const isNew = ts.isNewExpression(call);
       const signatures = isNew ? type.getConstructSignatures() : type.getCallSignatures();
-      const functions = signatures.map((s) => s.getDeclaration() as ts.SignatureDeclaration);
+      const functions = signatures
+        .filter((s) => mayTakeImplicits(program, s))
+        .map((s) => s.getDeclaration() as ts.SignatureDeclaration);
       known.set(symbol, (takes = takesDecidingInstance(checker, functions)));
     }
     return takes;
@@ -984,7 +987,7 @@ class CallSearch {
     if (!companion) return undefined;
     const { entry, name } = companion;
     const signatures = companionType(program, entry, name)?.getCallSignatures() ?? [];
-    if (!signatures.some((s) => takesInstance(checker, s))) return "none";
+    if (!signatures.some((signature) => takesInstance(scope, signature))) return "none";
     const module = companionModuleSpecifier(scope, entry, name);
     if (module) return { root: this.bindings().ensureImport(name, module).text };
     this.lacksImport = true;

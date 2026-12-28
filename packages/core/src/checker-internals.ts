@@ -310,7 +310,8 @@ export function usesParameter(checker: ts.TypeChecker, type: ts.Type, except?: t
   return uses(type);
 }
 
-const isMappedType = (type: ts.Type): boolean =>
+/** Is `type` one like `{ [K in Keys]: V }`? */
+export const isMappedType = (type: ts.Type): boolean =>
   (type.flags & ts.TypeFlags.Object) !== 0 &&
   ((type as ts.ObjectType).objectFlags & ts.ObjectFlags.Mapped) !== 0;
 

@@ -24,7 +24,6 @@ import {
   type Erasure,
   erasureOf,
   isJavaScriptOnly,
-  type KeptImport,
   ownErasureOf,
   recordErasure,
   recordWrittenStatement,
@@ -36,7 +35,6 @@ export {
   checkedAsWrittenWith,
   type LeftOut,
   recordJavaScriptOnly,
-  type KeptImport,
 } from "./erasure-table.js";
 
 /**
@@ -48,7 +46,7 @@ export function eraseTo(
   factory: ts.NodeFactory,
   value: ts.Expression,
   keep: Erasure["keep"],
-  options?: Pick<Erasure, "isRead" | "isUnsure" | "imports"> & {
+  options?: Pick<Erasure, "isRead" | "isUnsure"> & {
     /** It is a whole initializer, argument or element, which an operator can't be next to. */
     readonly isAlone?: boolean;
   }
@@ -168,7 +166,7 @@ export interface CheckedTree {
  * erased: its own text is that one.
  */
 export function withKeptForms(file: ts.SourceFile): CheckedTree | undefined {
-  const { kept, above, imports } = findKept(file);
+  const { kept, above } = findKept(file);
   if (kept.size === 0) return undefined;
   // Local to this call: a kept node can be one the program owns.
   const reads = new Map<ts.Node, Pick<Erasure, "isUnsure">>();
@@ -207,23 +205,20 @@ export function withKeptForms(file: ts.SourceFile): CheckedTree | undefined {
     }
     made.set(node, form);
   }
-  let out = madeOf(file) as ts.SourceFile;
-  if (imports.length > 0) out = withImports(out, imports);
+  const out = madeOf(file) as ts.SourceFile;
   let erasedReads: ErasedReads | undefined;
   return { file: out, erasedReads: () => (erasedReads ??= erasedReadsIn(out, reads)) };
 }
 
 /**
- * The erased expressions in `file`, each with what it stood for; every node
- * with one below it; and what those need imported.
+ * The erased expressions in `file`, each with what it stood for, and every node
+ * with one below it.
  */
 function findKept(file: ts.SourceFile): {
   kept: ReadonlyMap<ts.Node, { form: ts.Node; erasure?: Erasure }>;
   above: ReadonlySet<ts.Node>;
-  imports: readonly KeptImport[];
 } {
   const kept = new Map<ts.Node, { form: ts.Node; erasure?: Erasure }>();
-  const imports = new Map<string, KeptImport>();
   // A macro can use one node in two places.
   const parents = new Map<ts.Node, ts.Node[]>();
   const stack: ts.Node[] = [file];
@@ -252,7 +247,6 @@ function findKept(file: ts.SourceFile): {
     const form = erasure.keep(value);
     const placed = erasure.detached ? cloneNodeDeep(form) : form;
     kept.set(node, { form: placed, erasure });
-    for (const i of erasure.imports ?? []) imports.set(i.as, i);
     push(placed);
   }
   const above = new Set<ts.Node>();
@@ -264,38 +258,7 @@ function findKept(file: ts.SourceFile): {
       up.push(parent);
     }
   }
-  return { kept, above, imports: [...imports.values()] };
-}
-
-/** `file` with `imports` added after its own (or at its start, after its directives). */
-function withImports(file: ts.SourceFile, imports: readonly KeptImport[]): ts.SourceFile {
-  const f = ts.factory;
-  const added = imports.map((i) =>
-    f.createImportDeclaration(
-      undefined,
-      f.createImportClause(
-        undefined,
-        undefined,
-        f.createNamedImports([
-          f.createImportSpecifier(false, f.createIdentifier(i.name), f.createIdentifier(i.as)),
-        ])
-      ),
-      f.createStringLiteral(i.module)
-    )
-  );
-  const { statements } = file;
-  let at = 0;
-  statements.forEach((s, i) => {
-    if (ts.isImportDeclaration(s)) at = i + 1;
-  });
-  while (
-    at < statements.length &&
-    ts.isExpressionStatement(statements[at]) &&
-    ts.isStringLiteral((statements[at] as ts.ExpressionStatement).expression)
-  ) {
-    at++;
-  }
-  return f.updateSourceFile(file, [...statements.slice(0, at), ...added, ...statements.slice(at)]);
+  return { kept, above };
 }
 
 // ---------------------------------------------------------------------------
