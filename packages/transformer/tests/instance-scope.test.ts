@@ -5,25 +5,17 @@
  */
 import * as std from "@typesugar/std";
 import { describe, expect, it } from "vitest";
-import { run, transformAll, typecheck } from "./external-types-harness.js";
+import { mainOf, ran, run } from "./external-types-harness.js";
 
 const HEAD = `import { implicit, summon } from "typesugar";
 import type { Clone, Eq } from "@typesugar/std";
 function same<A>(a: A, b: A, E: Eq<A> = implicit()): boolean { return E.equals(a, b); }
 `;
 
-function transformed(source: string): { code: string; said: string } {
-  const { code, diagnostics } = transformAll({ "main.ts": HEAD + source });
-  return { code: code["main.ts"], said: diagnostics["main.ts"].join("\n") };
-}
+const transformed = (source: string) => mainOf({ "main.ts": HEAD + source });
 
-/** What the program exports as `out`. It has to be right, and to type-check after the transform. */
-function outOf(source: string): unknown {
-  const { code, said } = transformed(source);
-  expect(said).toBe("");
-  expect(typecheck({ "main.ts": code })).toEqual([]);
-  return run({ "main.ts": code }, "main.ts", { "@typesugar/std": std }).out;
-}
+/** What the program exports as `out`. */
+const outOf = (source: string): unknown => ran({ "main.ts": HEAD + source }).out;
 
 describe("the companion of a type that a function declares", () => {
   const LOCAL = `function f() {

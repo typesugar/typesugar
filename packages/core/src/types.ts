@@ -790,6 +790,9 @@ export function labelsOfMacro(macro: LabelMacro): readonly string[] {
   return macro.triggerLabels ?? [];
 }
 
+/** The folder of the version of `pkg` whose macro is being registered, where that is known. */
+export type FolderOf = (pkg: string) => string | undefined;
+
 /** Union of all macro types */
 export type MacroDefinition =
   | ExpressionMacro
@@ -831,8 +834,11 @@ export interface MacroRegistry {
    * package of its `syntaxModule`): how a label a file imports resolves to a
    * macro (PEP-066 §6). Labeled-block macros and attribute macros with
    * `triggerLabels` both answer here.
+   *
+   * `files` are those that the import leads to, which say which version of the package is meant, as
+   * for {@link copyFor}. Undefined when that version's macros aren't loaded.
    */
-  getLabelMacro(pkg: string, exportName: string): LabelMacro | undefined;
+  getLabelMacro(pkg: string, exportName: string, files?: Iterable<string>): LabelMacro | undefined;
 
   /**
    * The label macros whose `syntaxModule` is exactly `specifier`: the
@@ -860,12 +866,44 @@ export interface MacroRegistry {
   ): MacroDefinition | undefined;
 
   /**
+   * Runs `load`, which loads a macro package. `folderOf` is asked about each macro it registers.
+   * A macro whose identity is held by one that was registered outside `loadFrom` is left out.
+   */
+  loadFrom<T>(folderOf: FolderOf, load: () => T): T;
+
+  /**
+   * Tells that the package in `folder` has the macros that were loaded for the one in `loadedFor`:
+   * another version of it, whose macros are in one package that both depend on.
+   */
+  shareMacros(folder: string, loadedFor: string): void;
+
+  /** The folders of the packages that have a macro which {@link loadFrom} loaded. */
+  loadedFolders(): ReadonlySet<string>;
+
+  /**
+   * A file of each macro package that the loader finds for an import of `specifier` in `file`. The
+   * loader sets it; without one, none is found.
+   */
+  filesFoundFor: (specifier: string, file: string) => readonly string[];
+
+  /**
+   * The version of `macro` that `files` lead to (`filesOfImport`): the first that is loaded.
+   * Undefined when that version has no such macro, or none of those that they lead to is loaded: the
+   * function that the import leads to is no macro then. `macro` itself when no file is one of the
+   * package's, and for a labeled-block macro: {@link getLabelMacro} says which version it is.
+   */
+  copyFor<M extends MacroDefinition>(macro: M, files: Iterable<string>): M | undefined;
+
+  /**
    * Every macro of `kind` registered under `name` (its `name`, its
    * `exportName`, or — for labeled blocks — one of its labels), in
    * registration order. More than one means several modules provide the
    * name; disambiguate by the file's imports.
    */
   getCandidates(name: string, kind: MacroDefinition["kind"]): readonly MacroDefinition[];
+
+  /** Is any macro of `kind` registered? */
+  hasKind(kind: MacroDefinition["kind"]): boolean;
 
   /** Get all registered macros */
   getAll(): MacroDefinition[];
@@ -951,11 +989,6 @@ export interface OfferedMethod {
   readonly typeclasses: readonly TypeclassRef[];
   /** Those that only inherit it: `Ord`, for the `equals` of an `Eq`. */
   readonly inheriting: readonly TypeclassRef[];
-  /** The import that 0.5 called. */
-  readonly imported?: {
-    readonly exportName: string;
-    readonly declaration: ts.VariableDeclaration;
-  };
 }
 
 // ============================================================================

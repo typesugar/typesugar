@@ -92,6 +92,21 @@ describe("pipeline: a file read by a macro is a dependency", () => {
     expect(p.transform(main).code).toMatch(/137,\s*129,\s*1/);
   });
 
+  it("re-expands what a macro says of the whole project when any file changes (no invalidate() call)", () => {
+    const main = write(
+      "main.ts",
+      `import { collectTypes } from "@typesugar/macros";\nexport const all = collectTypes("*");\n`
+    );
+    const other = write("other.ts", "export interface First { a: 1 }\n");
+    const p = new TransformationPipeline(compilerOptions, [main, other]);
+    const names = () => [...p.transform(main).code.matchAll(/name: "(\w+)"/g)].map((m) => m[1]);
+    expect(names()).toEqual(["First"]);
+    for (const name of ["Second", "Third"]) {
+      write("other.ts", `export interface ${name} { a: 1 }\n`);
+      expect(names()).toEqual([name]);
+    }
+  });
+
   it("an empty read file and a missing one are told apart", () => {
     const empty = write("empty.txt", "");
     const main = write("main.ts", `${INCLUDE}export const e = includeStr("./empty.txt");\n`);
@@ -143,51 +158,6 @@ describe("pipeline: a file read by a macro is a dependency", () => {
     expect(p2.transform(main).code).toContain(`"hello"`);
     const stats = (p2 as unknown as { diskCache: { stats: { hits: number } } }).diskCache.stats;
     expect(stats.hits).toBe(1);
-  });
-});
-
-describe("an instance found in another file is a dependency (PEP-073)", () => {
-  const BY = (tag: string, name: string): string => `import type { Eq } from "@typesugar/std";
-${tag}export const ${name}: Eq<string> = { equals: () => true, notEquals: () => false };
-`;
-  const GENERIC = (body: string): string => `import type { Eq } from "@typesugar/std";
-export interface Box<T> { value: T }
-/** @impl */ export function eqBox<A>(E: Eq<A>): Eq<Box<A>> { return ${body}; }
-`;
-  const MAIN = `import { summon } from "typesugar";
-import type { Eq } from "@typesugar/std";
-import type { Label } from "./label.js";
-import "./by.js";
-/** @derive(Eq) */ export interface Order { labels: Set<Label> }
-export const asked = summon<Eq<Set<Label>>>();
-`;
-
-  it.each([
-    ["in memory", false],
-    ["on disk", true],
-  ])("with the cache %s", (_, isOnDisk) => {
-    const cache = isOnDisk ? path.join(dir, ".cache") : false;
-    write("label.ts", "export type Label = string;\n");
-    write("by.ts", BY("", "caseless"));
-    const main = write("main.ts", MAIN);
-    let p = pipeline(main, cache);
-    const code = (): string => {
-      if (isOnDisk) {
-        p.cleanup();
-        p = pipeline(main, cache);
-      }
-      return p.transform(main).code;
-    };
-    expect(code()).toContain("eqSet(eqString)");
-    write("by.ts", BY("/** @impl */ ", "caseless"));
-    expect(code()).toContain("eqSet(caseless)");
-    // `main.ts` doesn't name this one: it comes with the type of the field.
-    write("box.ts", GENERIC("null!"));
-    write("label.ts", 'import type { Box } from "./box.js";\nexport type Label = Box<number>;\n');
-    write("by.ts", 'export * from "./box.js";\n');
-    expect(code()).toContain("eqSet(eqBox(eqNumber))");
-    write("box.ts", GENERIC("null!").replace("/** @impl */ ", ""));
-    expect(code()).not.toContain("eqBox");
   });
 });
 

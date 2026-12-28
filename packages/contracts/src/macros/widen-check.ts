@@ -20,6 +20,7 @@ import {
   registerFileCheck,
   type MacroContext,
 } from "@typesugar/core";
+import { canHoldRefined } from "@typesugar/type-system/macros";
 import {
   canWidenRefinement,
   resolveRefinement,
@@ -36,7 +37,8 @@ const INSTEAD =
 
 /** Report every `widen` and `widenTo` in the file that no `@widens` tag backs. */
 export function checkWidening(ctx: MacroContext): void {
-  const { sourceFile, typeChecker } = ctx;
+  const { program, sourceFile, typeChecker } = ctx;
+  if (!canHoldRefined(program, sourceFile)) return;
   const uses = new ImportedUses(typeChecker, sourceFile, TYPE_SYSTEM, WIDENING);
   if (uses.isEmpty) return;
   const visit = (node: ts.Node): void => {

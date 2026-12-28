@@ -10,6 +10,7 @@
 
 import * as ts from "typescript";
 import {
+  declaringFiles,
   deriveNamesOf,
   isSyntheticNode,
   type MacroContext,
@@ -104,9 +105,9 @@ function usesOf(ctx: MacroContext, sf: ts.SourceFile, typeclass: TypeclassRef): 
       uses.needed.add(type);
       if (type.isUnionOrIntersection()) pending.push(...type.types);
       pending.push(...(type.aliasTypeArguments ?? typeArgumentsOf(checker, type)));
-      const ofProject = (type.aliasSymbol ?? type.symbol)?.declarations?.some(
-        (d) => !ctx.program.isSourceFileDefaultLibrary(d.getSourceFile())
-      );
+      const symbol: ts.Symbol | undefined = type.aliasSymbol ?? type.symbol;
+      const ofProject =
+        symbol && declaringFiles(symbol).some((f) => !ctx.program.isSourceFileDefaultLibrary(f));
       if (!ofProject || !(type.flags & ts.TypeFlags.Object)) continue;
       for (const p of checker.getPropertiesOfType(type)) {
         if (!(p.flags & ts.SymbolFlags.Method)) {

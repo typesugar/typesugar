@@ -29,9 +29,11 @@ import * as path from "path";
 import {
   OPAQUE_IDENTITY_TAG,
   ResolutionScopeTracker,
+  collectedFrom,
   getModuleExportSymbols,
   isInOptedOutScope,
   isJSDocTagAtLineStart,
+  mayHaveTag,
   onlyValueOf,
   registerTypeRewriteProvider,
   scanImportsForScope,
@@ -42,6 +44,9 @@ import {
   type TypeRewriteEntry,
   type TypeRewriteProvider,
   isProjectSource,
+  keepWithTags,
+  mentions,
+  fileOfModule,
 } from "@typesugar/core";
 import {
   deriveAdtTypeRewrite,
@@ -100,7 +105,7 @@ const sourceOpaqueProvider: TypeRewriteProvider = {
   name: "@opaque (source)",
   fallback: true,
   mayDeclareIn: (sourceFile, program) =>
-    isProjectSource(program, sourceFile) && sourceFile.text.includes("@opaque"),
+    isProjectSource(program, sourceFile) && mentions(sourceFile, "@opaque"),
   derive(declaration, program) {
     if (!ts.isInterfaceDeclaration(declaration)) return undefined;
     if (!macroWouldRun(declaration, "opaque", program)) return undefined;
@@ -114,7 +119,7 @@ const adtProvider: TypeRewriteProvider = {
   name: "@adt",
   fallback: true,
   mayDeclareIn: (sourceFile, program) =>
-    isProjectSource(program, sourceFile) && sourceFile.text.includes("@adt"),
+    isProjectSource(program, sourceFile) && mentions(sourceFile, "@adt"),
   derive(declaration, program) {
     if (!ts.isTypeAliasDeclaration(declaration)) return undefined;
     if (!macroWouldRun(declaration, "adt", program)) return undefined;
@@ -129,7 +134,7 @@ const adtProvider: TypeRewriteProvider = {
 const dtsOpaqueProvider: TypeRewriteProvider = {
   name: "@opaque (.d.ts)",
   fallback: true,
-  mayDeclareIn: (sourceFile) => sourceFile.isDeclarationFile && sourceFile.text.includes("@opaque"),
+  mayDeclareIn: (sourceFile) => sourceFile.isDeclarationFile && mayHaveTag(sourceFile, "@opaque"),
   derive(declaration, program) {
     const dtsFile = declaration.getSourceFile();
     const underlying = dtsOpaqueTagType(declaration);
@@ -139,17 +144,17 @@ const dtsOpaqueProvider: TypeRewriteProvider = {
     // `exports` leaves out, a local `types.d.ts`) has no such module: its
     // methods can't be rewritten, so uses of them are reported (TS9228).
     const sourceModule = packageSpecifierFor(program, dtsFile);
-    const checker = program.getTypeChecker();
-    const typeSymbol = checker.getSymbolAtLocation(declaration.name);
-    if (!typeSymbol) return undefined;
-    return deriveDtsOpaqueRewrite(
-      declaration,
-      underlying,
-      typeSymbol,
-      dtsFile,
-      sourceModule,
-      program
-    );
+    // Everything else is read from the file, what it imports, and what tags name.
+    const what = `@opaque at ${declaration.pos} from ${sourceModule ?? "nowhere"}`;
+    const found = keepWithTags(program, what, dtsFile.fileName, () => {
+      const typeSymbol = program.getTypeChecker().getSymbolAtLocation(declaration.name);
+      return (
+        typeSymbol &&
+        deriveDtsOpaqueRewrite(declaration, underlying, typeSymbol, dtsFile, sourceModule, program)
+      );
+    });
+    if (found?.warning) console.warn(found.warning);
+    return found?.entry;
   },
   representation: dtsOpaqueTagType,
 };
@@ -174,7 +179,7 @@ function deriveDtsOpaqueRewrite(
   dtsFile: ts.SourceFile,
   sourceModule: string | undefined,
   program: ts.Program
-): TypeRewriteEntry {
+): { entry: TypeRewriteEntry; warning?: string } {
   const checker = program.getTypeChecker();
   // "Is the type" by symbol identity: a type reference is resolved through
   // the checker to its declaration (`Option<never>` for a `type Option<A> =
@@ -239,16 +244,15 @@ function deriveDtsOpaqueRewrite(
   const value = ts.isInterfaceDeclaration(declaration)
     ? valueAccessorOf(declaration, underlying, program)
     : undefined;
-  if (value?.problem === "unknown") {
-    // The library's author would see an error; a consumer can only be told.
-    console.warn(
-      `[typesugar] can't tell what 'value' of the @opaque type '${declaration.name.text}' ` +
+  // The library's author would see an error; a consumer can only be told.
+  const warning =
+    value?.problem === "unknown"
+      ? `[typesugar] can't tell what 'value' of the @opaque type '${declaration.name.text}' ` +
         `(${dtsFile.fileName}) reads: TypeScript finds no type for its tag, '${underlying}'. ` +
         `Reads of it give the representation.`
-    );
-  }
+      : undefined;
 
-  return {
+  const entry: TypeRewriteEntry = {
     typeName: declaration.name.text,
     underlyingTypeText: underlying,
     // With no module to import from, there is nothing that would be imported.
@@ -262,6 +266,7 @@ function deriveDtsOpaqueRewrite(
     // Consumers rewrite; the library's own compiled code is not ours to touch.
     transparent: false,
   };
+  return { entry, warning };
 }
 
 /** `type` is the opaque type itself, or a union with it as a member. */
@@ -421,7 +426,7 @@ function collectPackageImports(program: ts.Program): PackageImport[] {
       let entryFile: ts.SourceFile | undefined;
       try {
         moduleSymbol = checker.getSymbolAtLocation(spec);
-        entryFile = moduleSymbol?.declarations?.find((d): d is ts.SourceFile => ts.isSourceFile(d));
+        entryFile = fileOfModule(moduleSymbol);
       } catch {
         entryFile = undefined;
       }
@@ -454,11 +459,10 @@ function reExportedDtsFiles(entry: ts.SourceFile, program: ts.Program): ts.Sourc
     seen.add(file.fileName);
     if (!file.isDeclarationFile) continue;
     out.push(file);
-    for (const stmt of file.statements) {
-      if (!ts.isExportDeclaration(stmt) || !stmt.moduleSpecifier) continue;
-      if (!ts.isStringLiteral(stmt.moduleSpecifier)) continue;
-      if (!stmt.moduleSpecifier.text.startsWith(".")) continue;
-      const target = resolveRelativeDts(file.fileName, stmt.moduleSpecifier.text, program);
+    // As the program collected them: a file's statements may not be parsed yet (PEP-072).
+    for (const { parent, text } of collectedFrom(file).imports ?? []) {
+      if (!parent || !ts.isExportDeclaration(parent) || !text.startsWith(".")) continue;
+      const target = resolveRelativeDts(file.fileName, text, program);
       if (target && !seen.has(target.fileName)) stack.push(target);
     }
   }

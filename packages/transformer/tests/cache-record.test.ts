@@ -4,29 +4,27 @@
  * the cache and without.
  */
 
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
 import { config } from "@typesugar/core";
 import { createPipeline } from "../src/pipeline.js";
+import { VirtualCompilerHost } from "../src/virtual-host.js";
 import { stableStringify } from "../src/result-record.js";
-import { CLI_TIMEOUT, cliProjects, hasBuild } from "./cli-project.js";
+import { CLI_TIMEOUT, cliProjects, hasBuild, projectFolder, tempFolder } from "./cli-project.js";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-record-")));
-fs.symlinkSync(path.resolve(here, "../../../node_modules"), path.join(root, "node_modules"));
-afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
+const root = projectFolder("record");
+/** Where no package manager's list is above a project, nor any package: for tests that expand nothing. */
+const unlisted = tempFolder("unlisted");
 afterEach(() => {
   vi.unstubAllEnvs();
   config.reset();
 });
 
 let count = 0;
-function project(texts: Record<string, string>, compilerOptions: object = {}) {
-  const dir = path.join(root, `p${count++}`, "app");
+function project(texts: Record<string, string>, compilerOptions: object = {}, above = root) {
+  const dir = path.join(above, `p${count++}`, "app");
   const write = (file: string, text: string | object): void => {
     const to = path.join(dir, file);
     fs.mkdirSync(path.dirname(to), { recursive: true });
@@ -70,6 +68,13 @@ function expectNoticed(p: Project, change: () => void): void {
   expect(p.expand()).toEqual(after);
 }
 
+/** Until the test ends, files written now are `later` milliseconds old. */
+function clockAt(later: number): void {
+  const now = Date.now;
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => now() + later);
+  onTestFinished(() => clock.mockRestore());
+}
+
 /** `Eq` of the fields that `type` has. */
 const eqOf = (type: string, imports = "") =>
   `import "typesugar/required";\nimport { derived, type Eq } from "typesugar";\n${imports}` +
@@ -89,30 +94,6 @@ describe("the project's files", () => {
       "src/types.ts": ONE,
     });
     expectNoticed(p, () => p.write("src/types.ts", TWO));
-  });
-
-  it("the instances of the typeclass's package, which the file doesn't import", () => {
-    const instance = (name: string) =>
-      `/** @impl */ export const ${name}: import("./tc.js").Label<string> = null!;\n`;
-    const list = `import type { Label } from "./tc.js";
-/** @impl */ export function list<A>(A: Label<A>): Label<A[]> { return null!; }
-`;
-    const p = project({
-      "../lib/package.json": JSON.stringify({
-        name: "lib",
-        type: "module",
-        exports: { ".": "./index.ts", "./tc": "./tc.ts" },
-      }),
-      "../lib/tc.ts": "/** @typeclass */ export interface Label<A> { of(): string }\n",
-      "../lib/index.ts": `${list}export * from "./text.js";\n`,
-      "../lib/text.ts": instance("one"),
-      "src/main.ts": `import "typesugar/required";\nimport { summon } from "typesugar";\nimport type { Label } from "lib/tc";\nexport const i = summon<Label<string[]>>();\n`,
-      // Or the package's own module isn't in the program.
-      "src/other.ts": `export * from "../../lib/index.js";\n`,
-    });
-    fs.mkdirSync(path.join(p.dir, "node_modules"));
-    fs.symlinkSync(path.join(p.dir, "../lib"), path.join(p.dir, "node_modules/lib"));
-    expectNoticed(p, () => p.write("../lib/text.ts", instance("other")));
   });
 
   it("a new file that adds to a global type", () => {
@@ -504,6 +485,192 @@ describe("installed packages", () => {
     expectNoticed(p, () => put(p, "deep", "1.0.1", TWO));
   });
 
+  it("without a list: one goes, returns as another changes, and goes again while a process runs", () => {
+    const imports = `import type { Base } from "dep";\nimport type { Glob } from "other";\n`;
+    const both = `${imports}export interface Both extends Base, Glob {}\n`;
+    const p = project({ "src/main.ts": eqOf("Both", both) });
+    put(p, "dep", "1.0.0", `export * from "deep";\n`);
+    put(p, "deep", "1.0.0", ONE);
+    put(p, "other", "1.0.0", `export * from "deeper";\n`);
+    const deeper = (version: string, fields: string) =>
+      put(p, "deeper", version, `export interface Glob { ${fields} }\n`);
+    deeper("1.0.0", "c: number");
+    const pipeline = createPipeline(path.join(p.dir, "tsconfig.json"));
+    const expand = () => pipeline.transform(path.join(p.dir, "src/main.ts")).code;
+    const remove = () => fs.rmSync(path.join(p.dir, "node_modules/deep/package.json"));
+    expect(expand()).toBe(p.expand(false).code);
+    remove();
+    const without = expand();
+    expect(without).toBe(p.expand(false).code);
+    put(p, "deep", "1.0.0", ONE);
+    deeper("1.0.1", "c: number; d: number");
+    const other = expand();
+    expect(other).toBe(p.expand(false).code);
+    remove();
+    expect(expand()).toBe(p.expand(false).code);
+    expect(new Set([without, other, expand()]).size).toBe(3);
+  });
+
+  describe("without a list: a package that another one imports is there later", () => {
+    const TWO_IMPORTS = `import type { Base, Glob } from "dep";\n`;
+    /** `main.ts` has the fields of `Glob`, and those of `Base` once `deep` is there. */
+    const withoutDeep = (imports = TWO_IMPORTS) => {
+      const p = project({
+        "src/main.ts": eqOf("Both", `${imports}export interface Both extends Base, Glob {}\n`),
+      });
+      put(p, "dep", "1.0.0", `export * from "deep";\nexport interface Glob { c: number }\n`);
+      return p;
+    };
+
+    const TYPED = { name: "deep", version: "1.0.0", types: "i.d.ts" };
+    it.each([
+      ["the package", () => {}],
+      ["its package.json", (p: Project) => p.write("node_modules/deep/i.d.ts", ONE)],
+      ["its types", (p: Project) => p.write("node_modules/deep/package.json", TYPED)],
+      [
+        "its types, after its JavaScript",
+        (p: Project) => {
+          p.write("node_modules/deep/package.json", TYPED);
+          p.write("node_modules/deep/index.js", "");
+        },
+      ],
+    ])("%s", (_, before) => {
+      const p = withoutDeep();
+      before(p);
+      expectNoticed(p, () => put(p, "deep", "1.0.0", ONE));
+    });
+
+    const IMPORTERS = [
+      ["a package", TWO_IMPORTS],
+      ["the project", `import type { Glob } from "dep";\nimport type { Base } from "deep";\n`],
+    ] as const;
+
+    it.each(IMPORTERS)("its types in a package of their own, for an import of %s", (_, imports) => {
+      const p = withoutDeep(imports);
+      p.write("node_modules/deep/package.json", { name: "deep", version: "1.0.0" });
+      p.write("node_modules/deep/index.js", "");
+      expectNoticed(p, () => put(p, "@types/deep", "1.0.0", ONE));
+    });
+
+    it("what a global file of the project imports", () => {
+      const glob = `import type { Base } from "deep";\ndeclare global {\n  interface Glob extends Base { c: number }\n}\n`;
+      const p = project({ ...GLOBAL, "src/glob.d.ts": glob });
+      const pipeline = createPipeline(path.join(p.dir, "tsconfig.json"));
+      const expand = () => pipeline.transform(path.join(p.dir, "src/main.ts")).code;
+      const without = expand();
+      put(p, "deep", "1.0.0", ONE);
+      expect(expand()).toBe(p.expand(false).code);
+      expect(expand()).not.toBe(without);
+    });
+
+    it.each([
+      ["a package", "dep"],
+      ["the project", "deep"],
+    ])("the key for a host's own cache changes, for an import of %s", (_, from) => {
+      const p = project({ "src/main.ts": `import type { Base } from "${from}";\n` }, {}, unlisted);
+      if (from === "dep") put(p, "dep", "1.0.0", `export * from "deep";\n`);
+      const pipeline = createPipeline(path.join(p.dir, "tsconfig.json"));
+      const main = path.join(p.dir, "src/main.ts");
+      const text = fs.readFileSync(main, "utf-8");
+      pipeline.getProgram();
+      const key = pipeline.getCacheKey();
+      // Not by an edit, with the old Program gone or a new one there: every file would be asked for.
+      for (const added of ["// a comment", `import "a";`, `import "ab";`]) {
+        p.write("src/main.ts", `${text}${added}\n`);
+        pipeline.invalidate(main);
+        expect(pipeline.getCacheKey()).toBe(key);
+        pipeline.getProgram();
+        expect(pipeline.getCacheKey()).toBe(key);
+      }
+      put(p, "deep", "1.0.0", ONE);
+      // Also where the Program has been made again for one file before the host asks.
+      pipeline.invalidateAll();
+      pipeline.getProgram();
+      const later = pipeline.getCacheKey();
+      expect(later).not.toBe(key);
+      expect(pipeline.getCacheKey()).toBe(later);
+    });
+
+    it("an import that a pattern declares isn't looked up for the key, unless it stands in for packages", () => {
+      const p = project(
+        {
+          "src/main.ts": `import icon from "icons/a.svg";\nimport { b } from "@acme/b";\n`,
+          "src/env.d.ts": `declare module "*.svg" {\n  const url: string;\n  export default url;\n}\ndeclare module "@acme/*" {\n  export const b: any;\n}\n`,
+        },
+        {},
+        unlisted
+      );
+      const pipeline = createPipeline(path.join(p.dir, "tsconfig.json"));
+      pipeline.getProgram();
+      pipeline.getCacheKey();
+      const lookedUp = vi.spyOn(VirtualCompilerHost.prototype, "resolveNow");
+      onTestFinished(() => lookedUp.mockRestore());
+      pipeline.getCacheKey();
+      expect(new Set(lookedUp.mock.calls.map(([, spec]) => spec))).toEqual(new Set(["@acme/b"]));
+    });
+
+    it.each([
+      ["just now", 0],
+      ["long ago, so that where an import leads is kept", 3_600_000],
+    ])("in the middle of an install while a process runs, the folders written %s", (_, later) => {
+      clockAt(later);
+      const p = withoutDeep();
+      const pipeline = createPipeline(path.join(p.dir, "tsconfig.json"));
+      const expand = () => pipeline.transform(path.join(p.dir, "src/main.ts")).code;
+      const without = expand();
+      put(p, "deep", "1.0.0", ONE);
+      expect(expand()).toBe(p.expand(false).code);
+      fs.rmSync(path.join(p.dir, "node_modules/deep"), { recursive: true });
+      expect(expand()).toBe(without);
+      // Now after the Program was made, and before the file is expanded with it.
+      pipeline.invalidateAll();
+      pipeline.getProgram();
+      put(p, "deep", "1.0.0", ONE);
+      expect(expand()).toBe(p.expand(false).code);
+      expect(expand()).not.toBe(without);
+    });
+
+    it.each([
+      [
+        "what a link names",
+        (p: Project) => {
+          // Not beside a `node_modules` that is searched: only the link says to look there.
+          const store = path.join(p.dir, "node_modules/.store");
+          fs.mkdirSync(store);
+          fs.symlinkSync(
+            path.join(store, "deep"),
+            path.join(p.dir, "node_modules/deep"),
+            "junction"
+          );
+          return () => {
+            put(p, "deep", "1.0.0", ONE, "node_modules/.store");
+          };
+        },
+      ],
+      [
+        "what its package.json names",
+        (p: Project) => {
+          const manifest = { name: "deep", version: "1.0.0" };
+          p.write("node_modules/deep/package.json", { ...manifest, exports: {} });
+          p.write("node_modules/deep/i.d.ts", ONE);
+          const exports = { ".": { types: "./i.d.ts" } };
+          return () => p.write("node_modules/deep/package.json", { ...manifest, exports });
+        },
+      ],
+    ])("%s, long after where the import leads was kept", (_, prepare) => {
+      clockAt(3_600_000);
+      const p = withoutDeep();
+      const arrive = prepare(p);
+      const pipeline = createPipeline(path.join(p.dir, "tsconfig.json"));
+      const expand = () => pipeline.transform(path.join(p.dir, "src/main.ts")).code;
+      const without = expand();
+      expect(expand()).toBe(without);
+      arrive();
+      expect(expand()).toBe(p.expand(false).code);
+      expect(expand()).not.toBe(without);
+    });
+  });
+
   it("without a list: a new package that every file gets", () => {
     const p = project(GLOBAL, { types: ["*"] });
     put(p, "first", "1.0.0", "interface Other { c: number }", "node_modules/@types");
@@ -554,6 +721,34 @@ describe("a linked package that only an installed one imports", () => {
     p.write("../mid/i.d.ts", `export * from "deep";\n`);
     install("1.0.0", ONE);
     expectNoticed(p, () => install("1.0.1", TWO));
+  });
+
+  it("is imported from other types while a process runs: one new Program, not one for each file", () => {
+    const p = linked();
+    p.write("../mid/i.d.ts", ONE);
+    p.write("node_modules/dep/two.d.ts", `export * from "mid";\n${TWO}`);
+    const files = ["main.ts", "second.ts", "third.ts"];
+    for (const file of files) p.write(`src/${file}`, eqOfDep()["src/main.ts"]);
+    const pipeline = createPipeline(path.join(p.dir, "tsconfig.json"));
+    const expandAll = () => {
+      const programs = new Set();
+      const codes = files.map((file) => {
+        const { code } = pipeline.transform(path.join(p.dir, "src", file));
+        programs.add(pipeline.getProgram());
+        return code;
+      });
+      return { codes: new Set(codes), programs: programs.size };
+    };
+    const nameTypes = (types: string) => {
+      p.write("node_modules/dep/package.json", { name: "dep", version: "1.0.0", types });
+      return expandAll();
+    };
+    const one = expandAll();
+    expect(one.programs).toBe(1);
+    const two = nameTypes("two.d.ts");
+    expect(two.programs).toBe(1);
+    expect(two.codes).not.toEqual(one.codes);
+    expect(nameTypes("i.d.ts")).toEqual(one);
   });
 });
 

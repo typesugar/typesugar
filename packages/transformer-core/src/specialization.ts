@@ -12,6 +12,7 @@ import { keptConstructorsOf } from "./rewriting.js";
 
 import {
   getInstanceMethodsForDeclaration,
+  mayHaveInstanceMethods,
   getPrimitiveIntrinsicMethods,
   SpecializationCache,
   createHoistedSpecialization,
@@ -26,11 +27,13 @@ import {
   getInstanceName,
   rewrittenSyntax,
   tryExtractInstanceFromSource as sharedTryExtractInstanceFromSource,
+  mayNameInstance,
   collectMethodFreeNames,
   collectMethodLocalBindings,
   forEachMethodFreeReference,
   getOpMapForTypeclass,
   isImplicitDefault,
+  implTagOf,
   implicitFillInTarget,
   dictionaryOperatorDispatch,
   activatedOperatorTypeclasses,
@@ -58,9 +61,13 @@ import {
   resolveModuleInProgram,
   TS9602,
   type MacroDefinition,
+  declarationsWithCode,
+  declaringFiles,
+  isDeclaredOnlyInDefaultLib,
   eraseStatement,
   eraseTo,
   recordJavaScriptOnly,
+  mentions,
 } from "@typesugar/core";
 import {
   isDeclaredInside,
@@ -844,6 +851,9 @@ function methodsForResolvedDeclaration(
       return undefined;
     }
   }
+  if (!declaringFiles(target).some((file) => mayHaveInstanceMethods(ctx.program, file))) {
+    return undefined;
+  }
   for (const decl of target.declarations ?? []) {
     const entry = ownMethods(ctx, getInstanceMethodsForDeclaration(ctx.program, decl), decl);
     if (entry) return entry;
@@ -862,6 +872,7 @@ function resolveDictForIdentifier(
   let extractFrom: ts.Expression | undefined;
 
   if (!isSyntheticNode(ident) && ident.parent) {
+    if (!mayNameInstance(ident)) return undefined;
     try {
       symbol = ctx.typeChecker.getSymbolAtLocation(ident);
     } catch (error) {
@@ -908,16 +919,15 @@ function resolveDictForIdentifier(
       if (r === "error") return undefined;
       if (r) symbol = r;
     }
-    const decl = symbol?.declarations?.[0];
-    if (decl) {
-      const declName = (decl as { name?: ts.Node }).name;
-      if (declName && ts.isIdentifier(declName) && !isSyntheticNode(declName)) {
-        extractFrom = declName;
-      }
-    }
   }
 
-  if (symbol && (symbol.declarations?.length ?? 0) > 0) {
+  // `console`, `document`: no instance, whatever it is called.
+  if (symbol && isDeclaredOnlyInDefaultLib(symbol)) return undefined;
+  if (!extractFrom && location) {
+    const declName = (symbol?.declarations?.[0] as { name?: ts.Node } | undefined)?.name;
+    if (declName && ts.isIdentifier(declName) && !isSyntheticNode(declName)) extractFrom = declName;
+  }
+  if (symbol && declaringFiles(symbol).length > 0) {
     const primitive = allowIntrinsics ? getPrimitiveIntrinsicMethods(name) : undefined;
     if (primitive && isTypesugarPrimitive(ctx, symbol, extractFrom ?? location ?? ctx.sourceFile)) {
       return primitive;
@@ -957,6 +967,11 @@ function instanceMethodsOf(ctx: MacroContextImpl): InlineOptions["methodsOf"] {
 // Function body resolution
 // ---------------------------------------------------------------------------
 
+/**
+ * The body of the function `node` names, if it is declared in `node`'s file. Another file's isn't
+ * copied: its literals would be printed from this file's text. An imported name has no body here,
+ * but `L.f` of `import * as L` is the function itself, so the file is compared.
+ */
 function resolveBodyFromSymbol(
   typeChecker: ts.TypeChecker,
   node: ts.Node,
@@ -965,10 +980,10 @@ function resolveBodyFromSymbol(
   try {
     const symbol = typeChecker.getSymbolAtLocation(node);
     if (!symbol) return undefined;
-    const declarations = symbol.getDeclarations();
-    if (!declarations || declarations.length === 0) return undefined;
 
-    for (const decl of declarations) {
+    const file = ts.getOriginalNode(node).getSourceFile();
+    for (const decl of declarationsWithCode(symbol)) {
+      if (decl.getSourceFile() !== file) continue;
       if (ts.isVariableDeclaration(decl) && decl.initializer) {
         if (ts.isArrowFunction(decl.initializer) || ts.isFunctionExpression(decl.initializer)) {
           return decl.initializer;
@@ -988,24 +1003,30 @@ function resolveBodyFromSymbol(
 }
 
 /**
- * Was the callee brought into this file by an import (an alias symbol)?
- * Auto-specialization does not follow imports ({@link resolveBodyFromSymbol}),
- * so TS9602 says that instead of advising a different declaration form.
- * A checker failure here answers false (the generic message); the same
- * lookup failing in resolveAutoSpecFunctionBody has already warned.
+ * Is the function that `fnExpr` names declared in another file, so that it isn't copied
+ * ({@link resolveBodyFromSymbol})? A member of an interface says nothing of where its function is.
+ * This only decides what TS9602 says, so a checker failure is a no.
  */
-function isImportedCallee(typeChecker: ts.TypeChecker, fnExpr: ts.Expression): boolean {
+function isFromAnotherFile(typeChecker: ts.TypeChecker, fnExpr: ts.Expression): boolean {
   if (isSyntheticNode(fnExpr)) return false;
   try {
-    const symbol = typeChecker.getSymbolAtLocation(fnExpr);
-    return symbol !== undefined && (symbol.flags & ts.SymbolFlags.Alias) !== 0;
+    const named = typeChecker.getSymbolAtLocation(fnExpr);
+    if (!named) return false;
+    const isAlias = (named.flags & ts.SymbolFlags.Alias) !== 0;
+    const symbol = isAlias ? typeChecker.getAliasedSymbol(named) : named;
+    // Of a module that the host can't resolve, only the import is known.
+    if (!symbol.declarations?.length) return isAlias;
+    const file = ts.getOriginalNode(fnExpr).getSourceFile();
+    return symbol.declarations.every(
+      (decl) => decl.getSourceFile() !== file && !ts.isTypeElement(decl)
+    );
   } catch {
     return false;
   }
 }
 
 /**
- * The function a call's callee denotes, if its body can be read. `onFailure`
+ * The function a call's callee denotes, if its body is in this file. `onFailure`
  * is told when the checker fails resolving it (the call is then not
  * specialized).
  */
@@ -1512,23 +1533,21 @@ function outOfReachInstance(
       ? callLocation && resolveGeneratedReference(ctx, e, callLocation)
       : checker.getSymbolAtLocation(e);
     if (sym && sym.flags & ts.SymbolFlags.Alias) sym = checker.getAliasedSymbol(sym);
-    const decls = sym?.declarations ?? [];
-    if (decls.length === 0) return undefined;
-    const files = decls.map((d) => d.getSourceFile());
+    const files = sym ? declaringFiles(sym) : [];
+    if (files.length === 0 || isDeclaredOnlyInDefaultLib(sym!)) return undefined;
     const where = files.every((f) => f.isDeclarationFile)
       ? "declaration"
       : files.every((f) => isOtherPackage(ctx, f))
         ? "package"
         : undefined;
     if (!where) return undefined;
-    // Marked as an instance in its declaration (`/** @impl Schema<...> */`
-    // survives into the emitted .d.ts) ...
-    if (decls.some((d) => ts.getJSDocTags(d).some((t) => t.tagName.text === "impl"))) {
-      return where;
-    }
-    // ... or typed as a known typeclass (`Functor<OptionF>`).
+    // Typed as a known typeclass (`Functor<OptionF>`) ...
     const type = isSyntheticNode(e) ? checker.getTypeOfSymbol(sym!) : checker.getTypeAtLocation(e);
-    return isTypeclassType(ctx, type) ? where : undefined;
+    if (isTypeclassType(ctx, type)) return where;
+    // ... or marked as an instance in its declaration (`/** @impl Schema<...> */`
+    // survives into the emitted .d.ts).
+    const mayBeMarked = files.some((f) => mentions(f, "@impl"));
+    return mayBeMarked && sym!.declarations!.some(implTagOf) ? where : undefined;
   } catch (error) {
     warnCheckerFailure(ctx, arg, "auto-specialization (where an instance is declared)", error);
     return undefined;
@@ -1587,7 +1606,7 @@ function moduleExport(
     moduleSymbol = file && ctx.typeChecker.getSymbolAtLocation(file);
   }
   if (!moduleSymbol) return undefined;
-  return ctx.typeChecker.getExportsOfModule(moduleSymbol).find((s) => s.name === name);
+  return ctx.typeChecker.tryGetMemberInModuleExports(name, moduleSymbol);
 }
 
 const symbolIds = new WeakMap<ts.Symbol, number>();
@@ -1904,7 +1923,7 @@ export function tryAutoSpecialize(
     // and the spread may pass the caller's own.
     if (ts.isSpreadElement(arg)) break;
     const argName = getInstanceName(arg);
-    if (!argName) continue;
+    if (!argName || (ts.isIdentifier(arg) && !mayNameInstance(arg))) continue;
 
     let methods = tryExtractInstanceFromSource(ctx, arg);
 
@@ -2000,15 +2019,15 @@ export function tryAutoSpecialize(
     warnCheckerFailure(ctx, node, `specializing the call to '${fnName}' (resolving its body)`, e)
   );
   if (!fnBody) {
-    const imported = isImportedCallee(ctx.typeChecker, node.expression);
-    if (!isQuiet() && !(imported && makesInstance(ctx, node))) {
+    const isElsewhere = isFromAnotherFile(ctx.typeChecker, node.expression);
+    if (!isQuiet() && !(isElsewhere && makesInstance(ctx, node))) {
       skippedSpecialization(
         ctx,
         node,
         fnName,
-        imported
-          ? `the function is imported, and only a function declared in the same file is ` +
-              `specialized (its body could reference that module's private helpers). ` +
+        isElsewhere
+          ? `the function is declared in another file, and only a function of the file with the ` +
+              `call is specialized (its body could reference that module's private helpers). ` +
               `The call keeps dictionary passing, which is correct.`
           : isWrittenAsMethod(ctx.typeChecker, markerNode)
             ? `a call written as a method isn't specialized. For a hot path, declare the ` +

@@ -1,4 +1,5 @@
 ---
+"@typesugar/collections": minor
 "@typesugar/core": minor
 "@typesugar/macros": minor
 "@typesugar/transformer": minor
