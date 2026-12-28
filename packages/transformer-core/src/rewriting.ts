@@ -26,6 +26,7 @@ import {
   operandTypeOf,
   rewrittenTypeOf,
   isOperandUnknown,
+  mayRightBeNullish,
   rewrittenOperandType,
   isPrimitiveTypedBinary,
   isPrimitiveByFlags,
@@ -1450,8 +1451,9 @@ export function tryRewriteTypeclassOperator(
     return operandTypeFailed(error);
   }
   if ((rightType.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) !== 0) return undefined;
-  const nullableRight = admitsNullish(rightType);
+  let nullableRight: boolean;
   try {
+    nullableRight = mayRightBeNullish(ctx, node, rightType);
     if (nullableRight) rightType = ctx.typeChecker.getNonNullableType(rightType);
   } catch (error) {
     return operandTypeFailed(error);

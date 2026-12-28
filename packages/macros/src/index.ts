@@ -85,6 +85,7 @@ export {
   operandTypeOf,
   rewrittenTypeOf,
   isOperandUnknown,
+  mayRightBeNullish,
   rewrittenOperandType,
   operatorRewriteResult,
   dictionaryOperatorDispatch,

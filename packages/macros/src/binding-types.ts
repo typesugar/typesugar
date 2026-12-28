@@ -6,12 +6,13 @@
  */
 
 import * as ts from "typescript";
-import { hasRestParameter, isSyntheticNode } from "@typesugar/core";
+import { acceptsArgumentCount, hasRestParameter, isSyntheticNode } from "@typesugar/core";
 import { boundByComprehension } from "./diagnostic-suppression-rules.js";
 import { BOOLEAN_RESULT_OPERATORS } from "./operators.js";
 import { operatorInstance, operatorResult } from "./rewritten-syntax.js";
 import { isTypeReference } from "./same-type.js";
 import { isSameLiteral } from "./tag-agreement.js";
+import { returnedBy } from "./sugared-types.js";
 import { matchTypeParameters, mentions, type ReportParameter } from "./type-arguments.js";
 
 /**
@@ -131,11 +132,7 @@ export class BindingTypes {
 
   /** The first name in `values` that {@link asOuter} is about. */
   hidingNameIn(values: readonly ts.Expression[]): ts.Identifier | undefined {
-    for (const value of values) {
-      const outer = this.asOuter(value);
-      if (outer) return outer.name;
-    }
-    return undefined;
+    return firstOf(values, (value) => this.asOuter(value)?.name);
   }
 
   /** Does the type of `value` rest on a name that a comprehension binds? */
@@ -166,19 +163,24 @@ export class BindingTypes {
     });
   }
 
-  /** The first answer of `find` for a part of `node`, or itself, that the checker's type of `node` rests on. */
+  /**
+   * The first answer of `find` for a part of `node`, or itself, that the checker's type of `node` rests on.
+   * Of a function that doesn't state its type, `partsOf` says where to look.
+   */
   private inTypeOf<T extends ts.Node | true>(
     node: ts.Node,
-    find: (part: ts.Node) => T | false | undefined
+    find: (part: ts.Node) => T | false | undefined,
+    partsOf: (fn: ts.FunctionExpression | ts.ArrowFunction) => readonly ts.Node[] = (fn) => [
+      fn.body,
+    ]
   ): T | undefined {
     if (isAlwaysBoolean(node)) return undefined;
     const found = find(node);
     if (found) return found;
-    const search = (n: ts.Node) => this.inTypeOf(n, find);
+    const search = (n: ts.Node) => this.inTypeOf(n, find, partsOf);
     if (ts.isTypeNode(node)) return undefined;
     if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) {
-      if (node.type) return undefined;
-      return ts.isBlock(node.body) ? firstOf(returnedIn(node.body), search) : search(node.body);
+      return node.type ? undefined : firstOf(partsOf(node), search);
     }
     if (ts.isAssertionExpression(node) && !ts.isConstTypeReference(node.type)) return undefined;
     if (ts.isConditionalExpression(node)) return search(node.whenTrue) ?? search(node.whenFalse);
@@ -199,7 +201,7 @@ export class BindingTypes {
    * that is rewritten to a typeclass's method? To the checker, `v * w` of two vectors is a number.
    */
   private usesRewrittenOperator(node: ts.Node): boolean {
-    const isRewritten = this.inTypeOf(node, (part) => {
+    const isRewritten = (part: ts.Node): boolean => {
       if (ts.isBinaryExpression(part) || ts.isPrefixUnaryExpression(part)) {
         return this.isRewritten(part, () => this.givesInstanceType(part));
       }
@@ -211,8 +213,8 @@ export class BindingTypes {
         initializer !== undefined &&
         this.isRewritten(from, () => this.usesRewrittenOperator(initializer))
       );
-    });
-    return isRewritten === true;
+    };
+    return this.inTypeOf<true>(node, isRewritten, returnedBy) === true;
   }
 
   /** What `find` says of `node`, asked once: its answer may rest on `node`, as in `const s = create(() => s.port + 1)`. */
@@ -247,7 +249,8 @@ export class BindingTypes {
     const isRight = () =>
       !this.boundNameIn(e, true) &&
       !(this.withoutGuesses && this.guessesOverload(e)) &&
-      !this.usesRewrittenOperator(e);
+      // `Promise.resolve(v * w)` is a Promise, whatever the operator gives.
+      (this.constructorOnly || !this.usesRewrittenOperator(e));
     if (this.isKnown(type) && isRight()) return type;
     const followed = this.followed(e);
     return followed && this.isKnown(followed) ? followed : undefined;
@@ -264,8 +267,9 @@ export class BindingTypes {
     if (ts.isCallOrNewExpression(node)) {
       const callee = this.checker.getTypeAtLocation(node.expression);
       const given = node.arguments ?? [];
+      const isCounted = !given.some(ts.isSpreadElement);
       const [first, ...others] = signaturesFor(node, callee)
-        .filter((signature) => takes(signature, given.length))
+        .filter((signature) => !isCounted || acceptsArgumentCount(signature, given.length))
         .map(returned);
       const differ = others.some(
         (type) =>
@@ -464,33 +468,12 @@ function isAlwaysBoolean(node: ts.Node): boolean {
   return ts.isBinaryExpression(node) && BOOLEAN_RESULT_OPERATORS.has(node.operatorToken.kind);
 }
 
-/** What the function with this body returns, not one inside it. */
-function returnedIn(body: ts.Node): ts.Expression[] {
-  const returned: ts.Expression[] = [];
-  const visit = (node: ts.Node): void => {
-    if (ts.isReturnStatement(node)) returned.push(...(node.expression ? [node.expression] : []));
-    else if (!ts.isFunctionLike(node) && !ts.isClassLike(node)) ts.forEachChild(node, visit);
-  };
-  visit(body);
-  return returned;
-}
-
 function firstOf<A, B>(list: readonly A[], find: (item: A) => B | undefined): B | undefined {
   for (const item of list) {
     const found = find(item);
     if (found !== undefined) return found;
   }
   return undefined;
-}
-
-/** Can `signature` be called with `count` arguments? */
-function takes(signature: ts.Signature, count: number): boolean {
-  const parameters = signature.getParameters();
-  if (count > parameters.length) return hasRestParameter(signature);
-  return parameters.slice(count).every(({ valueDeclaration: declared }) => {
-    if (!declared || !ts.isParameter(declared)) return true;
-    return declared.questionToken || declared.initializer || declared.dotDotDotToken;
-  });
 }
 
 /** The name that `access` reads, where it is written: `x` in `p.x` and `p["x"]`, `0` in `pair[0]`. */

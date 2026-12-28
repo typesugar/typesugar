@@ -137,6 +137,16 @@ export const untyped = lib.create(() => untyped.port + 1);`);
     expect(code).toContain("server.port + 1");
   });
 
+  it("doesn't give the instance an absent value of a type that isn't known", () => {
+    const { code, errors } = expand(`
+const xs = seq: { a << pts; } yield: { a };
+export const r = seq: { a << pts; } yield: { a === xs[9] };
+export const s = p === xs[9];`);
+    expect(errors).toEqual([]);
+    expect(code).toMatch(/r != null && eqPt\.equals\(l, r\)\)\)\(a, xs\[9\]\)/);
+    expect(code).toContain("s = eqPt.equals(p, xs[9])");
+  });
+
   it("leaves primitives alone", () => {
     const { code, warnings } = inYield("a << [1]; b << [2];", "[a === b, a < b, a + b]");
     expect(code).toContain("[a === b, a < b, a + b]");
@@ -151,8 +161,9 @@ export const untyped = lib.create(() => untyped.port + 1);`);
 
   it("finds the instance of an inner block's binds, made with a function that uses an operator", () => {
     const { errors } = expand(`
-const sums = (x: V): V[] => [x + x, x];
-export const r = seq: { a << vs; t = sums(a); b << (seq: { c << t; } yield: { c }); } yield: { b };`);
+const sums = (x: V) => [x + x, x];
+export const r = seq: { a << vs; t = sums(a); b << (seq: { c << t; } yield: { c }); } yield: { b };
+export const s = seq: { a << vs; b << (seq: { c << [a * a]; } yield: { c }); } yield: { b };`);
     expect(errors).toEqual([]);
   });
 });
@@ -174,6 +185,7 @@ describe("an operator on a value whose type isn't known", () => {
     ["a branch", "a << pts;", "(p ? a : p) === p"],
     ["a call that an overload is guessed for", "a << [1];", "get(a) === p"],
     ["a bind that an overload is guessed for", "a << [1]; b << all(a);", "b === p"],
+    ["a spread that may be one argument or two", "a << ([] as [number][]);", "sq(...a) === p"],
     ["a type parameter", "a << pts; b << copies(a);", "same(b) === p"],
   ])("made from a bound name: %s", (_what, binds, value) => {
     const { warnings } = expand(`
@@ -181,6 +193,8 @@ declare function get(x: string): V;
 declare function get(x: number): Pt;
 declare function all(x: string): V[];
 declare function all(x: number): Pt[];
+declare function sq(i: number): V;
+declare function sq(i: number, other: number): Pt;
 declare function same<T>(value: T): T;
 export const r = seq: { ${binds} } yield: { ${value} };`);
     expect(warnings).toEqual([expect.stringContaining("[TS9238]")]);

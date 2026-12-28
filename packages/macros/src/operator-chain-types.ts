@@ -100,12 +100,24 @@ export function isOperandUnknown(
   );
 }
 
-/** Can `operand` be null or undefined, by its type? An operator's result can't. */
-function mayBeNullish(
+/** Can the left operand of `node` be null or undefined, by its type? An operator's result can't. */
+function mayLeftBeNullish(ctx: AskingContext, { left }: ts.BinaryExpression): boolean {
+  return !isPrimitiveTypedBinary(left) && admitsNullish(operandTypeOf(ctx, left));
+}
+
+/**
+ * Can the right operand of `node`, of the type `type`, be null or undefined? Beside a name that a
+ * comprehension binds, one whose type isn't known can too.
+ */
+export function mayRightBeNullish(
   ctx: Pick<AskingContext, "typeChecker" | "program">,
-  operand: ts.Expression
+  { left, right }: ts.BinaryExpression,
+  type: ts.Type = operandTypeOf(ctx, right)
 ): boolean {
-  return !isPrimitiveTypedBinary(operand) && admitsNullish(operandTypeOf(ctx, operand));
+  if (isPrimitiveTypedBinary(right)) return false;
+  const isUnknown = () =>
+    operandTypesIn(ctx.program).isBound(left) && isOperandUnknown(ctx, right, type);
+  return admitsNullish(type) || isUnknown();
 }
 
 /** `e` (parentheses aside) is a binary expression whose TypeScript type is primitive or any. */
@@ -598,7 +610,7 @@ export function dictionaryOperatorDispatch(
     if (!step?.resolved.binding) return undefined;
     let nullable = false;
     try {
-      nullable = mayBeNullish(ctx, node.left) || mayBeNullish(ctx, node.right);
+      nullable = mayLeftBeNullish(ctx, node) || mayRightBeNullish(ctx, node);
     } catch (error) {
       hooks.warn(node, `typesugar could not resolve the operand types of an operator (${error}).`);
       nullable = true;
