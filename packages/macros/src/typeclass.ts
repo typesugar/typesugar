@@ -71,6 +71,7 @@ import {
   type DiagnosticFix,
   MacroContext,
   parseTypeInstantiation,
+  splitTopLevelTypeArgs,
   isSyntheticNode,
   packageNameOfSourceFile,
   packageModule,
@@ -1725,17 +1726,20 @@ export const implAttribute = defineAttributeMacro({
     if (isHKTInstance && decl) {
       // Tier 1 implicit resolution: if typeName isn't a known type function,
       // try to resolve it via TypeChecker and auto-register
-      const { base: resolvedBase, fixedArgs } = parseTypeConstructor(typeName);
+      // Of `MonadError<OptionF, string>`, only the first argument is a type constructor.
+      const [typeConstructor, ...otherArguments] = splitTopLevelTypeArgs(typeName);
+      const { base: resolvedBase, fixedArgs } = parseTypeConstructor(typeConstructor);
       const expansions = hktExpansionsFor(ctx.program);
-      const registered = expansions.has(typeName) || expansions.has(resolvedBase);
+      const registered = expansions.has(typeConstructor) || expansions.has(resolvedBase);
       // False when the instance's type argument is valid but has no
       // single-hole expansion: then no expanded type is emitted at all.
       // Decided on every instance (resolution is memoized per program), not
       // only the first that registers the name: `EitherF` after
       // `EitherF<string>` registered `EitherF` → `Either` must not expand to
-      // `Either<A>`.
-      let expandable = true;
-      let resolution = resolveTypeConstructorViaTypeChecker(ctx, typeName);
+      // `Either<A>`. Nor has a typeclass of several types one: the expansion
+      // puts one type in the place of one parameter.
+      let expandable = otherArguments.length === 0;
+      let resolution = resolveTypeConstructorViaTypeChecker(ctx, typeConstructor);
       // A generic type-level function (`EitherF<E>`) is not the data type to
       // expand into: `EitherF<A>` is not `Either<?, A>` (turf case study,
       // round 2). It is a valid HKT argument; handle it as a `*F` name below.
@@ -1767,7 +1771,7 @@ export const implAttribute = defineAttributeMacro({
       if (!resolution && namesTypeFunction(ctx, resolvedBase)) {
         expandable = false;
       } else if (!resolution && !registered) {
-        ctx.diagnostic(TS9305).at(target).withArgs({ type: typeName }).emit();
+        ctx.diagnostic(TS9305).at(target).withArgs({ type: typeConstructor }).emit();
       }
 
       const expandedType =
