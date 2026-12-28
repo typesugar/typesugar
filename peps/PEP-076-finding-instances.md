@@ -34,7 +34,7 @@ Four more changes let the other instances be found:
 
 ## Why an instance wasn't found
 
-Each row is a program in the evidence directory, run before this PEP: on `main` (91bbef742) and on [#332](https://github.com/typesugar/typesugar/pull/332), which built PEP-073's Wave 1. In all of them the instance exists, and calling the function with it by hand works.
+Each row is a program in the evidence directory, run before this PEP: on `main` (a292f5226) and on [#332](https://github.com/typesugar/typesugar/pull/332), which built PEP-073's Wave 1. In all of them the instance exists, and calling the function with it by hand works.
 
 ### Nothing looks for it
 
@@ -49,7 +49,7 @@ The second row is the worst: every typesugar library that takes instances has it
 
 ### It has no tag
 
-Only a value with `/** @impl */` is used by itself (PEP-073). Our own packages leave the tag out in places: graph's `graphLike`, all of collections, sql's `Get` and `Meta` codecs, fp's `validatedApplicative`. To a user it looks as if there is no instance.
+Only a value with `/** @impl */` is used by itself (PEP-073). Our own packages left the tag out in places: all of collections, and sql's `Get` and `Meta` codecs. To a user it looked as if there is no instance.
 
 ### It is refused
 
@@ -63,10 +63,10 @@ Only a value with `/** @impl */` is used by itself (PEP-073). Our own packages l
 
 ### It isn't in view
 
-| Code                                                             | What happens                                |                                                                                             |
-| ---------------------------------------------------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| The instance is in a module that only an imported module imports | TS9001, without a word about the instance   | Right: a file's imports decide what it uses. The message should name the module to import   |
-| `function size<G>(g: G) { return nodeList(g).length }`           | TS9001 for `GraphLike<G, unknown, unknown>` | Right: `size` can't know the graph. The message should say to give `size` the parameter too |
+| Code                                                             | What happens                                |                                                                                           |
+| ---------------------------------------------------------------- | ------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| The instance is in a module that only an imported module imports | TS9001, without a word about the instance   | Right: a file's imports decide what it uses. The message now names the module to import   |
+| `function size<G>(g: G) { return nodeList(g).length }`           | TS9001 for `GraphLike<G, unknown, unknown>` | Right: `size` can't know the graph. The message now says to give `size` the parameter too |
 
 ### It is found, but too late
 
@@ -133,7 +133,7 @@ nodeList(links, linksGraph);
 
 1. typesugar reads the program as you wrote it. A call takes part if it leaves out an `= implicit()` parameter whose typeclass has several types.
 2. For each it picks the instance, by PEP-073's rule: best match, then nearest, else an error. The first type finds the instances. The others choose between them: if some agree with what the call says (an argument, `const n: number = convert(date)`, a type parameter's default), only those count. **If none does, that is no reason to refuse one.** It goes in, and TypeScript says what is wrong.
-3. It writes the instance's name into the call, in the text that the final program is made from. If the file has no name for it, an import comes with it.
+3. It writes the instance's name into the call, in the text that the final program is made from. If the file has no name for it, an import comes with it. That can't be done for a default export.
 4. TypeScript infers and checks. The types of `const nodes = …` are right here and in every file that imports `nodes`. A call that only gets its type now (`nodeList(load())`, `const a = nodeList(g); has(h, a[0])`) is looked at in another round. Which instance a call gets is asked while it has none, because one in the call says something of its types too. A call is asked once the types of its arguments are known: `has` after `nodeList`. If no other call can still say them, the outer one goes first, as in `each(xs, (x) => pick([x], 1))`. Once nothing changes any more, each call is compared with what it would ask for now. Those that differ are asked again, until nothing changes, so the order doesn't matter. In a loop, a call can be in its own argument: `xs.push(next(xs[0]))` with `const xs = []`. What it gives itself is left out for one round, so that the other values say the type of `xs[0]`.
 5. The transformer looks for the instance once more, with the types that TypeScript now has, and builds it. It fills in the other implicit parameters as before, now with the right types. **The output is the same as before.**
 
@@ -145,7 +145,7 @@ Positions in errors and source maps still point at your code. In that text only,
 | Generic: `hashMapLike<K, V>(eq: Eq<K>): MapLike<HashMap<K, V>, K, V>` | `hashMapLike(undefined!)`. Only its type matters here; step 5 finds the `Eq<string>` and builds the real one |
 | The enclosing function's own parameter `GL`                           | `GL`                                                                                                         |
 
-A library or a user can write the same argument by hand, and it means the same. An `undefined` that is written for an instance stays the error that it was: the function would run without one.
+A library or a user can write the same argument by hand, and it means the same. An `undefined` that is written for an instance is an error of its own (TS9017), as the function would run without one. It is a warning for a value that may be `undefined`.
 
 ### Errors
 
@@ -160,7 +160,7 @@ That is the one message for such a call: TS9001 is only for a call that no insta
 
 **A generic instance is the one for your value, not one that TypeScript makes up.** With `setSink<A>(): Sink<Set<A>, A>` and a set of numbers, TypeScript takes `put(numbers, "text", setSink())`: it makes `A` a `string | number`. So typesugar looks at what TypeScript made. If that isn't the instance it had found, it writes the types too, `setSink<number>()`, and TypeScript refuses the call, as it does for a constant. It can't do that for a type that the file can't name (one that its module doesn't export), and in a JavaScript file: there TypeScript's own answer stands.
 
-**Where nothing can be written, typesugar says so.** A call that still becomes one of another function after four changes, one where another variable has the instance's name, and one that a macro made keep the types that TypeScript has without the instance. If one of those is `unknown` for want of it, a warning (TS9015) names the instance and says to pass it by hand.
+**Where nothing can be written, typesugar says so.** A call that still becomes one of another function after four changes, one where another variable has the instance's name, one whose instance is a default export that the file hasn't imported, and one that a macro made keep the types that TypeScript has without the instance. If one of those is `unknown` for want of it, a warning (TS9015) names the instance and says to pass it by hand. ts-patch and ts-jest check the text as you wrote it, so there it is every such call.
 
 ## Published functions: `Implicit`
 
@@ -172,7 +172,7 @@ export declare function query<C>(c: C, sql: string, on?: Implicit<Connection<C>>
 
 `Implicit<T>` is exported next to `implicit`. A `T` is an `Implicit<T>`, and the reverse. typesugar finds it by its declaration, as it finds `implicit`, so a file can rename it.
 
-- `typesugar build` and tsup with `withTypesugar({ dts: true })` write it wherever the source has `= implicit()`. The author writes nothing.
+- `typesugar build` and tsup with `withTypesugar({ dts: true })` write it wherever the source has `= implicit()`. The author writes nothing. (`typesugar watch` with TypeScript 6 doesn't write it.)
 - What is built without the transformer, such as our own runtime packages, writes it in the source: `on: Implicit<Connection<C>> = implicit()`. A test checks our packages.
 - It is also for an overload, an interface and a function type, which can't have a default either.
 
@@ -183,7 +183,7 @@ export declare function query<C>(c: C, sql: string, on?: Implicit<Connection<C>>
 - a default inside a pattern or an expression: `{ S = implicit() }`, `x ?? implicit()`;
 - a function in a JavaScript file that is typed by JSDoc.
 
-Wave 4 reports each where it is declared (TS9016). It also gives two more places a code of their own: `undefined` passed for such a parameter (TS9017), and the function used as a value of a type without it (TS9018).
+Each is reported where it is declared (TS9016), by the build of its own package. Two more places have a code of their own: `undefined` passed for such a parameter (TS9017), and the function used as a value of a type without it (TS9018).
 
 **Why a type and not a tag.** A tag before the parameter, as `@impl` is one, would need no import. But TypeScript drops comments from every type that it infers: a method of an object literal, a class expression, a list of functions and what a function returns would lose theirs without a word. It keeps the type in all of them (tried with 6.0.3 and 7.1.2), and `removeComments` doesn't touch it. The price is a longer hover, and a `.d.ts` that names a typesugar package, which the library depends on already for `implicit`.
 
@@ -198,7 +198,7 @@ A typeclass can be applied to several types, and a generic instance can fill the
 export function mapLike<K, V>(): MapLike<Map<K, V>, K, V> { … }
 ```
 
-The first type is what the instance is found by, so the rules for a head apply to it: it has to have a name. **The order of a typeclass's types therefore matters: the one that the others follow from comes first.** The others choose between instances, [as above](#how-it-works). No type can be made from one with a parameter in it, `A[]`, so typesugar can't ask whether it is a `readonly number[]`. It only rules out what surely isn't: a type without the members that the call needs. Whether the one that is left fits is TypeScript's to say, with the instance in the call. Copying TypeScript's comparison was tried in Wave 2 and dropped: after four reviews it still differed.
+The first type is what the instance is found by, so the rules for a head apply to it: it has to be a type with a name, an array, a tuple, or a type parameter with a [bound](#a-bound). **The order of a typeclass's types therefore matters: the one that the others follow from comes first.** The others choose between instances, [as above](#how-it-works). No type can be made from one with a parameter in it, `A[]`, so typesugar can't ask whether it is a `readonly number[]`. It only rules out what surely isn't: a type without the members that the call needs. Whether the one that is left fits is TypeScript's to say, with the instance in the call. Copying TypeScript's comparison was tried in Wave 2 and dropped: after four reviews it still differed.
 
 ### A bound
 
@@ -217,7 +217,7 @@ An instance for `S` alone fits every type that is assignable to `S`'s bound. Thi
 
 ## Which functions take instances, and where
 
-These are the rules for our packages, and the advice for others (they go in the typeclass guide):
+These are the rules for our packages, and our advice for others. The [typeclass guide](../docs/guides/typeclasses.md) gives them the third:
 
 1. **A function that works through a typeclass takes the instance as its last parameter, `= implicit()`.** Several come in the order in which they decide types: `GL: GraphLike<G, N, E>`, then `eq: Eq<N>`. The user can always pass one by hand.
 2. **It comes after optional parameters.** To pass one by hand, write `undefined` for the optional ones before it. A function with rest parameters takes an array instead.
@@ -228,22 +228,22 @@ PEP-077 to 079 apply them to sql, validate, graph and collections.
 
 ## Our own instances have tags
 
-Every exported value of a package of ours that is an instance has `/** @impl */`, or a comment that says why it isn't meant to be used by itself (`flatMapValidated` stops at the first error, where `validatedApplicative` collects them). `tests/untagged-instances.test.ts` checks constants, functions, classes with an instance type, and instances of typeclasses with several types.
+Every exported value of a package of ours that is an instance has `/** @impl */`, or a reason in `tests/untagged-instances.test.ts` why it is only passed by hand (fp's `getOptionFirstMonoid` is a second `Monoid` for `Option`). That test checks constants, functions and the members of exported namespaces, in the source and in the built packages, also for typeclasses with several types.
 
-A second test imports each published package as a user does, from its `.d.ts`, and asks for one instance of each of its typeclasses.
+A second test there uses the built packages as a user does, from their `.d.ts`. It asks for the instance of every tagged constant that std, sql, effect, fp, math, validate and collections export, and for a listed type for generic instances of fp, math and sql.
 
 ## Messages
 
-TS9001 says that no instance was found. It gets a note, with a fix where there is one, for each instance that would have fitted:
+TS9001 says that no instance was found. It gets a note, with a fix where there is one, for the instance that would have fitted. Where several kinds would, the note is about one, and of two equally good ones in other files it names none:
 
-| The instance                                                                 | The note                                                                                                                                                             |
-| ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Has no tag                                                                   | On #332 already: "`linksGraph` has no @impl tag, so nothing uses it by itself"                                                                                       |
-| Is in a file of the project, or a module that an import of this file imports | "./roads-graph.js has an instance for GraphLike<Links, …, …>: import { linksGraph } from "./roads-graph.js"", with the import as a fix                               |
-| Is of another copy of the typeclass                                          | "`linksGraph` ("links") is for the GraphLike of @typesugar/graph 0.5.0, and the GraphLike asked for is that of 0.6.0", and to install one copy                       |
-| Is for a base class                                                          | On #332 already                                                                                                                                                      |
-| Would fit if the enclosing function had it                                   | "`G` can be any type here, so only the caller can have the instance", and "Give `twice` a parameter that its callers fill in: `GL: GraphLike<G, N, E> = implicit()`" |
-| Is in another entry of the typeclass's package                               | "@typesugar/sql/pg has an instance for Connection<Pool>: import { pgPool } from "@typesugar/sql/pg"", with the import as a fix                                       |
+| The instance                                                                 | The note                                                                                                                                                                                              |
+| ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Has no tag                                                                   | "`linksGraph` (main.ts:3) is a GraphLike<Links, unknown, unknown>, but has no @impl tag, so nothing uses it by itself"                                                                                |
+| Is in a file of the project, or a module that an import of this file imports | "./roads-graph.js has an instance for GraphLike<Links, unknown, unknown>: import { linksGraph } from "./roads-graph.js"", with the import as a fix                                                    |
+| Is of another copy of the typeclass                                          | "`linksGraph` ("links") is for the GraphLike of @typesugar/graph 0.5.0, and the GraphLike asked for is that of 0.6.0", and to install one copy                                                        |
+| Is for a base class                                                          | As in PEP-073                                                                                                                                                                                         |
+| Would fit if the enclosing function had it                                   | "`G` can be any type here, so only the caller can have the instance", and "Give `twice` a parameter that its callers fill in: `GL: GraphLike<G, N, E> = implicit()`, and the type parameters N and E" |
+| Is in another entry of the typeclass's package                               | "@typesugar/sql/pg has an instance for Connection<Pool>: import { pgPool } from "@typesugar/sql/pg"", with the import as a fix                                                                        |
 
 The search for these notes runs only when there is an error. TS9001 no longer advises to derive an instance of a typeclass that has no derivation, such as `Connection<Pool>`.
 
@@ -260,13 +260,13 @@ Each wave is a pull request with its tests, docs, examples, playground and chang
 | 1    | `Implicit<…>`: read from a parameter's type, written by our builds. `new` fills in | M    | A function published by `typesugar build` and one built by tsup get their instance in another project                                |
 | 2    | Generic instances with several types and with a bound                              | M    | `mapLike` and `zodSchema` above are found, from source and from a `.d.ts`                                                            |
 | 3    | The instance goes into the call, with its error                                    | L    | Every row of "found, but too late" gives the right type or the right error, in `check`, `build`, `watch`, the plugins and the editor |
-| 4    | Our own tags and both tests. The notes, and errors for defaults that no call sees  | M    | No untagged instance in any package; each row of [Messages](#messages) and each form that no call sees has a test                    |
+| 4    | Our own tags and both tests. The notes, and errors for defaults that no call sees  | M    | No untagged instance in any package without a reason; each row of [Messages](#messages) and each form that no call sees has a test   |
 
 PEP-077 Wave 3 needs 1, and 2 for PGlite, whose instance is for a class and its extensions. PEP-078 Wave 2 needs 1 and 2. PEP-079 needs all of them for graphs, and 1 and 2 for collections.
 
 ### Risks
 
-- **Speed.** Step 1 looks at every call of a function that has such a parameter, and a file with one makes a second program. Extension calls already pay for the second program. Wave 3 measures `check` and an edit on the projects that PEP-072 uses, and is ready only if projects without such calls are as fast as before.
+- **Speed.** Step 1 looks at every call of a function that has such a parameter, and a file with one makes a second program. Extension calls already pay for the second program. Measured in Wave 3 ([#356](https://github.com/typesugar/typesugar/pull/356)): a full `check` of the projects that PEP-072 uses takes 0.2% to 1% more instructions, and `examples/implicits` 5%. An edit in a file with 20 such calls takes 0.74 s of CPU, where it took 0.65 s.
 - **Rounds.** Every round can change what a later call gets, and calls that rest on each other take a program for each step of the chain. The limit for one call is four changes, as for extension calls. A change doesn't count while fewer calls need one each time, so a long chain gets there. Several long chains in one project can still use up the four; a call can then keep the general instance without a message. The smallest case found has a chain of eight values that each rest on all before, beside two other chains.
 - **A call that a macro makes** has no text to write into, so its result stays `unknown`. A macro passes the instance itself, as effect's do.
 
@@ -276,13 +276,13 @@ PEP-077 Wave 3 needs 1, and 2 for PGlite, whose instance is for a class and its 
 - A generic instance is there for a typeclass with one type. It can have [several](#several-types); the first is its head.
 - A call that asks for a `Codec<User, null>` where there is only a `Codec<User, string>` is TS9001 there. It is still an error, TypeScript's or TS9014, about the `null`. For `summon`, where the types are written, it stays TS9001.
 
-Wave 2 changes the first two in its text, and Wave 3 the third.
+PEP-073's text has all three.
 
 ## Left out
 
 - **Fields of `@derive(Ord)` and `@derive(Hash)`**: PEP-073 Wave 2 has all derives look for their fields' instances, as `Eq` and `Clone` do.
 - **An instance that also counts for the typeclass that its own extends** (`WeightedGraphLike` for `GraphLike`): PEP-073 Wave 5.
-- **Function values** (`graphs.map(topoSort)`): the instance would have to be bound first. TypeScript accepts one where the parameter can be left out, as in `const make: (p: Pool) => Transactor = Transactor.fromPool`, and the call then throws. Wave 4 reports it, and [PEP-080](https://github.com/typesugar/typesugar/pull/376) goes on from there.
+- **Function values** (`graphs.map(topoSort)`): the instance would have to be bound first. TypeScript accepts one where the parameter can be left out, as in `const make: (p: Pool) => Transactor = Transactor.fromPool`, and the call then throws. It is TS9018, and [PEP-080](https://github.com/typesugar/typesugar/pull/376) goes on from there.
 - **Instances of requirements with several types** (`<K>(m: MapLike<…>) => …` as a requirement of a generic instance): refused with TS9012 until something needs it.
 
 ## Decisions

@@ -2,7 +2,7 @@
 
 Evidence for [PEP-076](../../PEP-076-finding-instances.md), from 27 December 2026, with TypeScript 6.0.3 and Zod 3.22.4.
 
-`./run.sh <built checkout of typesugar>` runs everything here with that checkout; add a program's name to run only that one.
+`./run.sh <built checkout of typesugar>` runs everything here with that checkout; add a program's name to run only that one. The programs are for the commits below: `14-map-like` throws on a later `main`, as collections' `MapLike` has no `iterator` any more.
 
 ## The programs
 

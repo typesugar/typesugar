@@ -222,10 +222,10 @@
       <h1>PEP-076: from a call to its instance, and back to its types</h1>
       <p>
         How <code>nodeList(links)</code> gets the type <code>number[]</code>, which only the
-        instance knows. Click a box to compare today with the proposal.
+        instance knows. Click a box to compare how it was before with how it is now.
       </p>
       <div class="legend">
-        <span style="background: var(--today)">Today, or Wave 1</span
+        <span style="background: var(--today)">As before, or Wave 1</span
         ><span style="background: var(--w2)">Wave 2</span
         ><span style="background: var(--w3)">Wave 3</span
         ><span style="background: var(--w4)">Wave 4</span>
@@ -307,7 +307,7 @@
           tag: "best match, then nearest, else an error",
           wave: "Changed in Wave 2 (M)",
           today:
-            "Generic instances have one type, and a head with a name. Our own packages leave out some tags.",
+            "Generic instances have one type, and a head with a name. Our own packages left out some tags.",
           prop: "Also <code>MapLike&lt;Map&lt;K, V&gt;, K, V&gt;</code>, and <code>S extends ZodType</code>. The first type finds the instances, and the others choose between them. Our own instances have tags (Wave 4).",
           inputs: "The file, its imports, and the typeclass's package.",
           outputs:
@@ -365,7 +365,7 @@
           today: "Finds each instance, and builds a generic one with those that it needs.",
           prop: "Builds the instance that was picked, and fills in the others. An <code>Eq&lt;N&gt;</code> after the graph is an <code>Eq&lt;number&gt;</code> now, and is found.",
           inputs: "The call, checked.",
-          outputs: "The same JavaScript as today.",
+          outputs: "The same JavaScript as before.",
           decisions: "None.",
           checks: "The output of every example is the same as before.",
         },
@@ -382,7 +382,8 @@
           today: '"No instance found", also where one was passed over.',
           prop: "Names the instance, and says what is wrong: no tag, not imported, another type, another copy of the typeclass.",
           inputs: "The search that failed.",
-          outputs: "TS9001 with a note for each, and a fix where there is one.",
+          outputs:
+            "TS9001 with a note for the instance that would have fitted, and a fix where there is one.",
           decisions: "Runs only when there is an error.",
           checks: "A test for each row of the PEP's table.",
         },
@@ -434,7 +435,7 @@
       side("M570,250 H636");
       label(576, 242, "none");
       side("M250,147 H120 V547 H246");
-      label(128, 330, "no: as today");
+      label(128, 330, "no: as before");
       side("M570,447 H610 V147 H574", true);
       label(618, 380, "another round, if a type is new");
       const panel = document.getElementById("panel");
@@ -445,7 +446,7 @@
           .querySelectorAll(".node")
           .forEach((g) => g.classList.toggle("selected", g.dataset.id === id));
         panel.innerHTML = `<h2>${esc(n.title)}</h2><div class="wave">${n.wave}</div>
-      <div class="cols"><div><h3>Today</h3>${n.today}</div><div><h3>This PEP</h3>${n.prop}</div></div>
+      <div class="cols"><div><h3>Before</h3>${n.today}</div><div><h3>Now</h3>${n.prop}</div></div>
       <dl><dt>Inputs</dt><dd>${n.inputs}</dd><dt>Outputs</dt><dd>${n.outputs}</dd>
       <dt>Decisions</dt><dd>${n.decisions}</dd><dt>Checks</dt><dd>${n.checks}</dd></dl>`;
       }
