@@ -59,6 +59,22 @@ interface Settings {
 /** For a test that runs the CLI: many run at once in this repo's suite. */
 export const CLI_TIMEOUT = 120_000;
 
+/**
+ * Runs the CLI in `cwd`. Not with spawnSync: a worker that waits for long can't answer vitest,
+ * which then fails the run. The CLI is stopped before its test's time is up, so that nothing
+ * holds the folder when the test removes it.
+ */
+export function runCli(cwd: string, ...args: string[]) {
+  return new Promise<{ stdout: string; output: string; failed: boolean }>((resolve, reject) => {
+    const options = { cwd, timeout: CLI_TIMEOUT - 10_000 };
+    execFile(process.execPath, [cliPath, ...args], options, (error, stdout, stderr) => {
+      // Anything but an exit code: it didn't start, or was stopped.
+      if (error && typeof error.code !== "number") reject(error);
+      else resolve({ stdout, output: stdout + stderr, failed: error !== null });
+    });
+  });
+}
+
 function cliProject(
   dir: string,
   texts: Record<string, string>,
@@ -79,12 +95,7 @@ function cliProject(
   write("package.json", `{ "type": "module", "private": true }`);
   write("tsconfig.json", JSON.stringify({ compilerOptions, files }));
   for (const [file, text] of Object.entries(texts)) write(file, text);
-  const cli = (...args: string[]): Promise<{ stdout: string; output: string; failed: boolean }> =>
-    new Promise((resolve) =>
-      execFile(process.execPath, [cliPath, ...args], { cwd: dir }, (error, stdout, stderr) =>
-        resolve({ stdout, output: stdout + stderr, failed: error !== null })
-      )
-    );
+  const cli = (...args: string[]) => runCli(dir, ...args);
   /**
    * `typesugar watch`: `cycle()` is what it prints until it waits for the next change, and
    * `finds(errors)` waits for a cycle that finds exactly those. The system can report one save

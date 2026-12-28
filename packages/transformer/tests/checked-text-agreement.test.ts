@@ -9,9 +9,8 @@
  * (`pnpm build`).
  */
 
-import { linkPackagesWith7 } from "./cli-project.js";
+import { CLI_TIMEOUT, linkPackagesWith7, runCli } from "./cli-project.js";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { execFile } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -631,7 +630,7 @@ describe.skipIf(!hasBuild)("the errors of erased code", () => {
     );
     for (const [name, text] of Object.entries(sources)) fs.writeFileSync(src(name), text);
   });
-  afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
+  afterAll(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10 }));
 
   /** The same project, with TypeScript 7.1. */
   const with7 = () => {
@@ -644,24 +643,19 @@ describe.skipIf(!hasBuild)("the errors of erased code", () => {
     return project;
   };
 
-  /** Not spawnSync: a worker that waits for long can't answer vitest, which then fails the run. */
   const check = async (cwd: string, ...args: string[]) => {
-    const output = await new Promise<string>((resolve) =>
-      execFile(process.execPath, [cliPath, "check", ...args], { cwd }, (_, stdout, stderr) =>
-        resolve(stdout + stderr)
-      )
-    );
+    const { output } = await runCli(cwd, "check", ...args);
     const errors = output.matchAll(/([\w-]+\.ts)(\(\d+,\d+\)): error (TS\d+)/g);
     expect(sorted([...errors].map((m) => `${m[1]}${m[2]} ${m[3]}`)), output).toEqual(
       sorted(expected)
     );
   };
 
-  it("typesugar check --check=expanded", { timeout: 120_000 }, () =>
+  it("typesugar check --check=expanded", { timeout: CLI_TIMEOUT }, () =>
     check(root, "--check=expanded")
   );
 
-  it("typesugar check in a project with TypeScript 7.1", { timeout: 120_000 }, () =>
+  it("typesugar check in a project with TypeScript 7.1", { timeout: CLI_TIMEOUT }, () =>
     check(with7())
   );
 
