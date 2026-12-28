@@ -978,12 +978,16 @@ export function otherTypesOf(
   });
 }
 
-/** `eqSet(eqString)`, for a message. */
-export function foundText(part: Pick<Found, "instance" | "needs"> | TakenApart): string {
+/** `eqSet(eqString)`, for a message. `textOf` gives the name of each. */
+export function foundText(
+  part: Pick<Found, "instance" | "needs"> | TakenApart,
+  textOf: (instance: PlacedInstance) => string = nameOf
+): string {
   if (isTakenApart(part)) return "…";
   const { instance, needs } = part;
-  const name = nameOf(instance);
-  return instance.resolved.generic ? `${name}(${needs.map(foundText).join(", ")})` : name;
+  const name = textOf(instance);
+  if (!instance.resolved.generic) return name;
+  return `${name}(${needs.map((need) => foundText(need, textOf)).join(", ")})`;
 }
 
 // ============================================================================

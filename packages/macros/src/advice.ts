@@ -25,6 +25,7 @@ import {
 } from "./instance-lookup.js";
 import { isAutomatic, type ScannedInstance } from "./instance-scanner.js";
 import { isReadable } from "./instance-resolver.js";
+import { instanceNameIn, typeclassNameIn, type TypeclassName } from "./names-in-file.js";
 import { supposing, type ImportedName, type Supposed } from "./supposed.js";
 import { isNamedInTag } from "./tag-agreement.js";
 import { isPartOfUnion } from "./type-matching.js";
@@ -182,12 +183,12 @@ function declaration(
     fittingFor(ctx, { typeclass, type, others: asWritten }, target.instance) ||
     isPartOfUnion(ctx.typeChecker, type, target.instance.resolved.forType);
   if (!takes) return undefined;
-  const names = namesIn(ctx, target);
+  const names = namesIn(ctx, typeclass, target);
   if (!names) return undefined;
   const typeText = written.join(", ");
-  const value = foundText(target);
+  const value = textInFile(ctx, target);
   const name = constantName(ctx, typeclass, typeText, [...names.all, ...taken]);
-  const line = declarationLine(typeclass, name, typeText, value);
+  const line = declarationLine(names.typeclass, name, typeText, value);
   const declared: ScannedInstance = {
     typeclassName: typeclass.name,
     typeclass: typeclass.symbol,
@@ -203,7 +204,7 @@ function declaration(
   // remove-in 0.7.0: `before`, with TS9054. 0.5 read an annotation with one type only.
   const before = { ...declared, forType: undefined };
   return {
-    text: `${names.how}declare: ${line}`,
+    text: `${names.how.map((h) => `${h} and `).join("")}declare: ${line}`,
     supposed: {
       declares: types.length > 1 ? { ...declared, before } : declared,
       imports: names.imports,
@@ -213,24 +214,38 @@ function declaration(
 
 /** `type` as the top of the file can write it, or undefined if it has no name there. */
 function writtenHere({ typeChecker, program, sourceFile }: MacroContext, type: ts.Type) {
-  const text = typeChecker.typeToString(type);
   const { AllowUniqueESSymbolType } = ts.TypeFormatFlags;
   const here = typeChecker.typeToString(type, sourceFile, AllowUniqueESSymbolType);
   if (here.includes("import(")) return undefined;
-  return isNamedInTag(program, text, type, sourceFile) === false ? undefined : text;
+  // `here` has the file's names, `I` for `import { Imp as I }`, but not all aliases.
+  return [typeChecker.typeToString(type), here].find(
+    (text) => isNamedInTag(program, text, type, sourceFile) !== false
+  );
 }
 
-/** What `foundText` of `target` names, and what to do first for the file to have those names. */
+/** `foundText` of `part` with the names that the file has for what it is made of. */
+export function textInFile(ctx: MacroContext, part: Part | Target): string {
+  return foundText(part, (instance) => instanceNameIn(ctx, instance));
+}
+
+/** The names that a line with `typeclass` and `target` needs. */
+interface LineNames {
+  readonly typeclass: string;
+  /** The names of the instances. */
+  readonly all: readonly string[];
+  /** What to do first for the file to have them all. */
+  readonly how: readonly string[];
+  readonly imports: readonly ImportedName[];
+}
+
+/** {@link LineNames}, or undefined if the file can't have one of them. */
 function namesIn(
   ctx: MacroContext,
+  typeclass: TypeclassRef,
   target: Target
-):
-  | {
-      readonly all: readonly string[];
-      readonly how: string;
-      readonly imports: readonly ImportedName[];
-    }
-  | undefined {
+): LineNames | undefined {
+  const written = typeclassNameIn(ctx, typeclass);
+  if (!written) return undefined;
   const all = new Set<string>();
   const imports = new Map<string, ImportedName>();
   const typeOnly = new Set<string>();
@@ -240,30 +255,43 @@ function namesIn(
     const { instance, needs } = part;
     const { resolved, place } = instance;
     if (!isReadable(ctx, resolved, undefined)) return false;
-    const [name] = nameOf(instance).split(".");
+    const own = instanceNameIn(ctx, instance);
+    const [name] = own.split(".");
     all.add(name);
-    if (place > 2) {
+    if (place > 2 && own === nameOf(instance)) {
       const imported = importedName(instance);
-      if (!imported || imported.isDefault || inFile.has(name)) return false;
+      if (!imported || inFile.has(name)) return false;
       imports.set(name, imported);
     } else if (resolved.typeOnlyImport) typeOnly.add(name);
     return needs.every(read);
   };
   if (!read(target)) return undefined;
-  const byModule = new Map<string, string[]>();
-  for (const [name, { module }] of imports) {
-    byModule.set(module, [...(byModule.get(module) ?? []), name]);
-  }
-  const how = [
-    ...[...typeOnly].map((name) => `import ${name} without \`type\``),
-    ...[...byModule].map(([module, some]) => `import { ${some.join(", ")} } from "${module}"`),
-  ];
   return {
+    typeclass: written.name,
     all: [...all],
-    how: how.map((h) => `${h} and `).join(""),
+    how: [
+      ...[...typeOnly].map((name) => `import ${name} without \`type\``),
+      ...importLines([...imports.values()]),
+      ...typeclassImport(written),
+    ],
     imports: [...imports.values()],
   };
 }
+
+/** One import for each module, and one for each default export. */
+function importLines(names: readonly ImportedName[]): string[] {
+  const byModule = new Map<string, string[]>();
+  for (const { name, module, isDefault } of names) {
+    if (!isDefault) byModule.set(module, [...(byModule.get(module) ?? []), name]);
+  }
+  return [
+    ...names.filter((n) => n.isDefault).map((n) => `import ${n.name} from "${n.module}"`),
+    ...[...byModule].map(([module, some]) => `import { ${some.join(", ")} } from "${module}"`),
+  ];
+}
+
+const typeclassImport = ({ name, module }: TypeclassName): string[] =>
+  module ? [`import type { ${name} } from "${module}"`] : [];
 
 /** A name for a constant that the file and the message don't use: `myEqString` beside `eqString`. */
 function constantName(
@@ -276,21 +304,26 @@ function constantName(
   return taken.includes(name) ? `my${name[0].toUpperCase()}${name.slice(1)}` : name;
 }
 
-/** The line that makes `value` the instance of the file for a type. */
+/**
+ * The line that makes `instance` the one of the file for a type, with what to do first for the file
+ * to have the names in it. Undefined if it can't have them. `call` is what a function needs after its
+ * name.
+ */
 export function declarationOf(
   ctx: MacroContext,
-  typeclass: Pick<TypeclassRef, "name">,
+  typeclass: TypeclassRef,
   type: string,
-  value: string
-): string {
-  return declarationLine(typeclass, constantName(ctx, typeclass, type, [value]), type, value);
+  instance: PlacedInstance,
+  call = ""
+): string | undefined {
+  const names = namesIn(ctx, typeclass, alone(instance));
+  if (!names) return undefined;
+  const name = constantName(ctx, typeclass, type, names.all);
+  const value = instanceNameIn(ctx, instance) + call;
+  const line = declarationLine(names.typeclass, name, type, value);
+  return names.how.length > 0 ? `${line} (first ${names.how.join(" and ")})` : line;
 }
 
-function declarationLine(
-  { name: typeclass }: Pick<TypeclassRef, "name">,
-  name: string,
-  type: string,
-  value: string
-): string {
+function declarationLine(typeclass: string, name: string, type: string, value: string): string {
   return `/** @impl */ const ${name}: ${typeclass}<${type}> = ${value};`;
 }

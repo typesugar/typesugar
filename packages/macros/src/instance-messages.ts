@@ -27,6 +27,7 @@ import {
   importedName,
   isOfProject,
   isSameTarget,
+  textInFile,
   type Advice,
   type Target,
   type Use,
@@ -140,13 +141,11 @@ export function reportAmbiguous(
     ? `for ${listed([...new Set(types.map((t) => `${typeclass.name}<${t.join(", ")}>`))])}`
     : `${all} for ${listed([...new Set(types.flat())])}`;
   const { place } = candidates[0];
-  const value = nameOf(candidates[0]);
   const isGeneric = candidates.some((c) => c.resolved.generic);
-  const declared = (as: string): string => declarationOf(ctx, typeclass, type, as);
-  const declare = `Declare the one to use in this file, such as ${declared(isGeneric ? `${value}(…)` : value)}`;
-  const forWhole = covers
-    ? `, or declare one for ${typeclass.name}<${type}>, such as ${declared(value)}`
-    : "";
+  const declared = declarationOf(ctx, typeclass, type, candidates[0], isGeneric ? "(…)" : "");
+  const such = declared ? `, such as ${declared}` : "";
+  const declare = `Declare the one to use in this file${such}`;
+  const forWhole = covers ? `, or declare one for ${typeclass.name}<${type}>${such}` : "";
   const untag = `Remove the @impl tag from all but the one to use${forWhole}`;
   const importIt = "Import the one to use by name";
   const cameAndHelp = {
@@ -604,8 +603,10 @@ function addedParameterText(
 export function untaggedText(ctx: MacroContext, sought: InstanceType | undefined): FailureText {
   if (!sought) return { notes: [] };
   const type = typesText(ctx, sought);
-  const declare = (i: PlacedInstance): string =>
-    `Declare it here: ${declarationOf(ctx, sought.typeclass, type, nameOf(i))}`;
+  const declare = (i: PlacedInstance): string | undefined => {
+    const line = declarationOf(ctx, sought.typeclass, type, i);
+    return line && `Declare it here: ${line}`;
+  };
   return lacksTagText(ctx, untaggedInstances(ctx, sought), soughtText(ctx, sought), declare);
 }
 
@@ -804,7 +805,7 @@ export function extendingHelp(
   return extendingInstances(ctx, sought, at).map((found) => {
     const what = soughtText(ctx, found.sought);
     const fact =
-      `\`${foundText(found)}\` is ${article(what)} \`${what}\`, ` +
+      `\`${textInFile(ctx, found)}\` is ${article(what)} \`${what}\`, ` +
       `which extends \`${soughtText(ctx, sought)}\``;
     const words = { to: "To use it here" };
     const advice = adviceFor(ctx, { typeclass, types: [type], gets }, found, words, ["declare"]);
