@@ -23,6 +23,10 @@ import {
   derivedTypeclassesOf,
   sameTypeclassRef,
   type ResolvedInstance,
+  operandTypeOf,
+  dispatchTypeOf,
+  isOperandUnknownYet,
+  mayBeNullish,
   rewrittenOperandType,
   isPrimitiveTypedBinary,
   isPrimitiveByFlags,
@@ -1409,7 +1413,7 @@ export function tryRewriteTypeclassOperator(
       (ts.isIdentifier(node.left)
         ? rewrittenOperandType(ctx, node.left, activatedForOps, chainHooks(ctx))
         : undefined) ??
-      ctx.typeChecker.getTypeAtLocation(node.left);
+      dispatchTypeOf(ctx, node, activatedForOps, chainHooks(ctx));
   } catch (error) {
     return operandTypeFailed(error);
   }
@@ -1420,8 +1424,9 @@ export function tryRewriteTypeclassOperator(
   // and a comparison keeps the native result when that operand is nullish at
   // run time (see buildNullSafeComparison), instead of passing it to the
   // instance, which would throw. Decided by the type's flags, not its text.
-  const nullableLeft = admitsNullish(leftType);
+  let nullableLeft: boolean;
   try {
+    nullableLeft = admitsNullish(leftType) || (!chainType && mayBeNullish(ctx, node.left));
     if (nullableLeft) leftType = ctx.typeChecker.getNonNullableType(leftType);
   } catch (error) {
     return operandTypeFailed(error);
@@ -1429,6 +1434,7 @@ export function tryRewriteTypeclassOperator(
   // Primitive by the type's flags, not its printed name (CLAUDE.md "by identity").
   // Checked before printing the type, which only messages need.
   if (isPrimitiveByFlags(leftType)) {
+    if (candidates.length > 0) warnIfOperandsUnknown(ctx, node, leftType, opString);
     return undefined;
   }
   let typeName: string;
@@ -1444,13 +1450,14 @@ export function tryRewriteTypeclassOperator(
   let rightType: ts.Type;
   try {
     const rightChain = rewrittenOperandType(ctx, node.right, activatedForOps, chainHooks(ctx));
-    rightType = rightChain ?? ctx.typeChecker.getTypeAtLocation(node.right);
+    rightType = rightChain ?? operandTypeOf(ctx, node.right);
   } catch (error) {
     return operandTypeFailed(error);
   }
   if ((rightType.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) !== 0) return undefined;
-  const nullableRight = admitsNullish(rightType);
+  let nullableRight: boolean;
   try {
+    nullableRight = admitsNullish(rightType) || isOperandUnknownYet(ctx, node.right);
     if (nullableRight) rightType = ctx.typeChecker.getNonNullableType(rightType);
   } catch (error) {
     return operandTypeFailed(error);
@@ -1632,6 +1639,23 @@ export function tryRewriteTypeclassOperator(
     cloneMoved(right),
   ]);
   return preserveSourceMap(rewritten, node);
+}
+
+/** Neither operand has a type until a macro is expanded: nothing says whether an instance is meant. */
+function warnIfOperandsUnknown(
+  ctx: MacroContextImpl,
+  node: ts.BinaryExpression,
+  type: ts.Type,
+  opString: string
+): void {
+  if (!(type.flags & ts.TypeFlags.Any) || !isOperandUnknownYet(ctx, node.left)) return;
+  const [left, right] = [sourceTextOf(node.left), sourceTextOf(node.right)];
+  ctx.reportWarning(
+    node,
+    `The types of '${left}' and '${right}' aren't known here, before the code they come from is ` +
+      `expanded, so '${opString}' is JavaScript's own, whatever instance is in scope. State the type of ` +
+      `one of them: \`(${left} as SomeType) ${opString} ${right}\`.`
+  );
 }
 
 /**
@@ -1947,7 +1971,7 @@ export function tryRewriteTypeclassUnaryOperator(
 
   let operandType: ts.Type;
   try {
-    operandType = ctx.typeChecker.getTypeAtLocation(node.operand);
+    operandType = operandTypeOf(ctx, node.operand);
   } catch (error) {
     ctx.reportWarning(
       node,

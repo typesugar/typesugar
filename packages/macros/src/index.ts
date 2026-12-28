@@ -75,9 +75,18 @@ export {
   // Utility for derived function naming
   createDerivedFunctionName,
 } from "./derive.js";
-export { pipeMacro, composeMacro, getOperatorString } from "./operators.js";
+export {
+  pipeMacro,
+  composeMacro,
+  getOperatorString,
+  PRIMITIVE_RESULT_OPERATORS,
+} from "./operators.js";
 export {
   rewrittenChainType,
+  operandTypeOf,
+  dispatchTypeOf,
+  isOperandUnknownYet,
+  mayBeNullish,
   rewrittenOperandType,
   operatorRewriteResult,
   dictionaryOperatorDispatch,
@@ -88,7 +97,6 @@ export {
   admitsNullish,
   isNullOrUndefinedExpr,
   chainBinary,
-  PRIMITIVE_RESULT_OPERATORS,
   type OperatorChainHooks,
 } from "./operator-chain-types.js";
 export {

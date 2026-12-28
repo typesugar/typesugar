@@ -7,11 +7,13 @@
 
 import * as ts from "typescript";
 import { hasRestParameter, isSyntheticNode } from "@typesugar/core";
+import { isDerivedValueSymbol } from "./derived-values.js";
 import { boundByComprehension } from "./diagnostic-suppression-rules.js";
 import { operatorInstance } from "./rewritten-syntax.js";
 import { isTypeReference } from "./same-type.js";
 import { isSameLiteral } from "./tag-agreement.js";
 import { matchTypeParameters, mentions, type ReportParameter } from "./type-arguments.js";
+import { isTypeDeclaration } from "./type-declarations.js";
 
 /**
  * Reports `type` for a place of `parameter`: undefined when it isn't known. With
@@ -22,6 +24,10 @@ type Report = (...said: [...Parameters<ReportParameter>, isOuter?: boolean]) => 
 const returned = (signature: ts.Signature): ts.Type => signature.getReturnType();
 
 type CallOrNew = ts.CallExpression | ts.NewExpression;
+type Access = ts.PropertyAccessExpression | ts.ElementAccessExpression;
+
+const isAccess = (e: ts.Expression): e is Access =>
+  ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e);
 
 /** The signatures of `callee`, the type of what `e` calls or makes. */
 const signaturesFor = (e: CallOrNew, callee: ts.Type | undefined): readonly ts.Signature[] =>
@@ -131,8 +137,13 @@ export class BindingTypes {
     return undefined;
   }
 
+  /** Does the type of `value` rest on a name that a comprehension binds? */
+  isBound(value: ts.Expression): boolean {
+    return !isSyntheticNode(value) && this.boundNameIn(value) !== undefined;
+  }
+
   /** The checker's type of `value`, `any` too, unless it rests on a name that a comprehension binds. */
-  private typeHere(value: ts.Expression): ts.Type | undefined {
+  typeHere(value: ts.Expression): ts.Type | undefined {
     if (isSyntheticNode(value)) return undefined;
     return this.boundNameIn(value) ? this.typeOf(value) : this.checker.getTypeAtLocation(value);
   }
@@ -191,7 +202,7 @@ export class BindingTypes {
   }
 
   /** The type of `e`, or undefined when it isn't {@link isKnown}. */
-  private typeOf(e: ts.Expression): ts.Type | undefined {
+  typeOf(e: ts.Expression): ts.Type | undefined {
     const { checker } = this;
     if (isSyntheticNode(e)) return undefined;
     if (ts.isParenthesizedExpression(e)) return this.typeOf(e.expression);
@@ -256,23 +267,53 @@ export class BindingTypes {
       const promised = this.typeOf(e.expression);
       return promised && this.checker.getAwaitedType(promised);
     }
-    if (ts.isPropertyAccessExpression(e))
-      return e.questionDotToken ? undefined : this.typeOfMember(e);
+    if (isAccess(e)) return this.typeOfMember(e);
     if (ts.isCallOrNewExpression(e)) {
+      if (ts.isOptionalChain(e)) return undefined;
+      const made = this.madeByDerive(e);
+      if (made) return made;
       const signatures = signaturesFor(e, this.typeOf(e.expression));
       return this.fromSignatures(signatures, returned, { allowOwn: this.constructorOnly });
     }
     return undefined;
   }
 
-  private typeOfMember(access: ts.PropertyAccessExpression): ts.Type | undefined {
-    const { expression, name } = access;
-    const declared = this.memberOf(this.checker.getTypeAtLocation(expression), name.text);
-    if (this.isNarrowed(access, declared)) return undefined;
-    return this.memberOf(this.typeOf(expression), name.text);
+  /** The type of `W(1)`, for the constructor that `@derive(Destructure) interface W` declares. */
+  private madeByDerive({ expression: callee }: CallOrNew): ts.Type | undefined {
+    if (!ts.isIdentifier(callee)) return undefined;
+    const { checker } = this;
+    // To the checker it is a type only, which `getSymbolAtLocation` doesn't look for in a call.
+    let type = checker.resolveName(callee.text, callee, ts.SymbolFlags.Type, false);
+    if (!type || !isDerivedValueSymbol(checker, type)) return undefined;
+    if (type.flags & ts.SymbolFlags.Alias) type = checker.getAliasedSymbol(type);
+    // Which `Box<A>` it makes isn't known here.
+    const isGeneric = type.declarations?.some((d) => isTypeDeclaration(d) && d.typeParameters);
+    return isGeneric ? undefined : checker.getDeclaredTypeOfSymbol(type);
   }
 
-  private memberOf(on: ts.Type | undefined, name: string): ts.Type | undefined {
+  private typeOfMember(access: Access): ts.Type | undefined {
+    const { expression } = access;
+    const declared = this.memberOf(this.checker.getTypeAtLocation(expression), access);
+    if (this.isNarrowed(access, declared)) return undefined;
+    return this.memberOf(this.typeOf(expression), access);
+  }
+
+  /** The type that `access` has when it reads from a value of the type `on`. */
+  private memberOf(on: ts.Type | undefined, access: Access): ts.Type | undefined {
+    if (!on) return undefined;
+    const { checker } = this;
+    // `user?.address.street`: where there is no user, the whole chain is undefined.
+    const present = ts.isOptionalChain(access) ? checker.getNonNullableType(on) : on;
+    const name = nameReadBy(access);
+    const property = name === undefined ? undefined : this.propertyOf(present, name);
+    const type = property ?? indexedType(present, access);
+    const isIndexed = !property && this.program.getCompilerOptions().noUncheckedIndexedAccess;
+    return type && (present !== on || isIndexed)
+      ? checker.getNullableType(type, ts.TypeFlags.Undefined)
+      : type;
+  }
+
+  private propertyOf(on: ts.Type | undefined, name: string): ts.Type | undefined {
     const member = on && this.checker.getPropertyOfType(on, name);
     return member && this.checker.getTypeOfSymbol(member);
   }
@@ -361,8 +402,21 @@ export class BindingTypes {
   }
 
   private passedByMap(type: ts.Type | undefined): ts.Type | undefined {
-    return this.passedToCallback(this.memberOf(type, "map"), 0, 0);
+    return this.passedToCallback(this.propertyOf(type, "map"), 0, 0);
   }
+}
+
+/** The name that `access` reads, where it is written: `x` in `p.x` and `p["x"]`, `0` in `pair[0]`. */
+function nameReadBy(access: Access): string | undefined {
+  if (ts.isPropertyAccessExpression(access)) return access.name.text;
+  const { argumentExpression: key } = access;
+  return ts.isStringLiteralLike(key) || ts.isNumericLiteral(key) ? key.text : undefined;
+}
+
+/** What `on` holds for a key that isn't one of its properties, if `access` can read that. */
+function indexedType(on: ts.Type, access: Access): ts.Type | undefined {
+  const element = ts.isElementAccessExpression(access) ? on.getNumberIndexType() : undefined;
+  return element ?? on.getStringIndexType();
 }
 
 function isConst({ parent }: ts.VariableDeclaration): boolean {
