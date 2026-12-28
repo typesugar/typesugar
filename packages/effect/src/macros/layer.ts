@@ -378,6 +378,7 @@ const LAYER_CALL_USAGE =
 export const layerExpression: ExpressionMacro = defineExpressionMacro({
   name: "layer",
   module: "@typesugar/effect",
+  mustExpand: true,
   description: "Make an Effect Layer for a service from its implementation",
 
   expand(

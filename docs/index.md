@@ -119,6 +119,7 @@ import { defineExpressionMacro, globalRegistry } from "@typesugar/core";
 export const unlessMacro = defineExpressionMacro({
   name: "unless",
   module: "my-macros", // activates only when `unless` is imported from here
+  mustExpand: true,
   expand(ctx, _call, [cond, body]) {
     const f = ctx.factory;
     return f.createConditionalExpression(cond, undefined, f.createVoidZero(), undefined, body);

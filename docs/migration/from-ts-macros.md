@@ -37,6 +37,7 @@ import * as ts from "typescript";
 export const doubleMacro = defineExpressionMacro({
   name: "double",
   module: "my-macros", // expand only when imported from this package
+  mustExpand: true, // the placeholder throws, so `const f = double` is an error
   expand(ctx, _callExpr, [value]) {
     // (value) + (value)
     const f = ctx.factory;
@@ -67,6 +68,7 @@ export const $add = macro((a: number, b: number) => {
 export const addMacro = defineExpressionMacro({
   name: "add",
   module: "my-macros",
+  mustExpand: true,
   expand(ctx, _callExpr, [a, b]) {
     return ctx.factory.createBinaryExpression(a, ts.SyntaxKind.PlusToken, b);
   },
@@ -123,6 +125,7 @@ export const $showType = macro(<T>() => {
 export const showTypeMacro = defineExpressionMacro({
   name: "showType",
   module: "my-macros",
+  mustExpand: true,
   expand(ctx, callExpr) {
     const typeArg = callExpr.typeArguments?.[0];
     if (!typeArg) return callExpr;
@@ -151,6 +154,7 @@ export const $keys = macro(<T>() => {
 export const keysMacro = defineExpressionMacro({
   name: "keys",
   module: "my-macros",
+  mustExpand: true,
   expand(ctx, callExpr) {
     const typeArg = callExpr.typeArguments?.[0];
     if (!typeArg) return callExpr;

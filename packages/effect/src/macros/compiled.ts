@@ -313,6 +313,7 @@ function transformExpression(ctx: MacroContext, node: ts.Node): ts.Node {
 export const compiledAttribute = defineAttributeMacro({
   name: "compiled",
   module: "@typesugar/effect",
+  mustExpand: true,
   description: "Compile Effect.gen to direct flatMap chains for zero-cost abstraction",
   validTargets: ["property", "function"],
   form: "tag",
@@ -348,6 +349,7 @@ export const compiledAttribute = defineAttributeMacro({
 export const compileGenExpression = defineExpressionMacro({
   name: "compileGen",
   module: "@typesugar/effect",
+  mustExpand: true,
   description: "Compile an Effect.gen call to a direct flatMap chain",
 
   expand(ctx, call, args) {
