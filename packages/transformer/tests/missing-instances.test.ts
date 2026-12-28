@@ -177,15 +177,29 @@ size(new Links([]));`,
     expect(error).toContain('import { linksGraph } from "graph/all"');
   });
 
-  it("here, with an @impl that ends a sentence", () => {
+  it.each([
+    ["ends a sentence", "The nodes of a Links. @impl", true],
+    ["names its instance", "The nodes. @impl GraphLike<Links, number, Link>", true],
+    ["names it in brackets", 'The nodes. @impl("GraphLike<Links, number, Link>")', true],
+    ["is what the comment is about", "Passed by hand, so it has no @impl tag.", false],
+    ["ends what the comment says", "Passed by hand, without an @impl.", false],
+    ["is one of two in a sentence", "Not an @impl GraphLike<Links> of ours.", false],
+  ])("here, with an @impl that %s", (_, comment, isMisplaced) => {
     const main = `import { size, type GraphLike } from "./graph.js";
 import { type Link, Links } from "./links.js";
-/** The nodes of a Links. @impl */
+/** ${comment} */
 const linksGraph: GraphLike<Links, number, Link> = { nodes: () => [], ends: (l) => [l.from, l.to] };
 size(new Links([]));`;
     const lines = linesOf(main).join("\n");
-    expect(lines).toContain("its @impl comes after other text on the line, which makes it no tag");
-    expect(lines).toContain("= help: Put the @impl on a line of its own");
+    if (isMisplaced) {
+      expect(lines).toContain(
+        "its @impl comes after other text on the line, which makes it no tag"
+      );
+      expect(lines).toContain("= help: Put the @impl on a line of its own");
+    } else {
+      expect(lines).toContain("has no @impl tag, so nothing uses it by itself");
+      expect(lines).toContain("= help: Add /** @impl */ above it");
+    }
   });
 
   it("only for a base class", () => {
