@@ -86,9 +86,7 @@ import {
 // The built-in JSDoc tags that dispatch the attribute macro of the same name.
 // `derive`/`deriving` have no registered attribute macro (PEP-032 deleted it):
 // both dispatchers special-case them (see tryExpandJSDocMacros below and
-// tryExpandAttributeMacros in transformer.ts). `adt` is a real, registered
-// attribute macro (packages/macros/src/adt.ts) and only needs to be
-// recognized as a macro-triggering tag.
+// tryExpandAttributeMacros in transformer.ts).
 export const JSDOC_MACRO_TAGS: ReadonlySet<string> = new Set([
   "typeclass",
   "impl",
@@ -98,7 +96,6 @@ export const JSDOC_MACRO_TAGS: ReadonlySet<string> = new Set([
   "extension",
   "reflect",
   "hkt",
-  "adt",
   // Function-only attribute macro (docs review B#4): `/** @tailrec */` on a
   // function declaration was silently ignored. On a non-function target the
   // macro itself reports that it only applies to functions.
@@ -224,7 +221,7 @@ export function hasJSDocMacroTags(node: ts.Node): boolean {
 }
 
 /** The tags whose macro reads the text after them (`@impl Eq<Point>`): there it is no prose. */
-const TAGS_WITH_TEXT: ReadonlySet<string> = new Set(["typeclass", "impl", "adt", "opaque"]);
+const TAGS_WITH_TEXT: ReadonlySet<string> = new Set(["typeclass", "impl", "opaque"]);
 
 /**
  * The macro tags that run nothing where they are, and why. They are reported,

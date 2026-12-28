@@ -13,7 +13,7 @@ import ts from "typescript";
 /** Macros whose JSDoc tag is the kept form everywhere. */
 const TAGS = new Set(
   (
-    "adt opaque extension tailrec service hkt reflect Generic typeclass schema existential phantom pure compiled fused derive impl " +
+    "opaque extension tailrec service hkt reflect Generic typeclass schema existential phantom pure compiled fused derive impl " +
     "cfgAttr effect decidable codec since removed renamed"
   ).split(" ")
 );

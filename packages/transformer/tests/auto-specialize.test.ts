@@ -275,54 +275,6 @@ const result = externalFn(arrayFunctor, [1, 2, 3]);
   });
 });
 
-describe("Return-type-driven specialization", () => {
-  it("specializes Result->Option by rewriting ok/err calls", () => {
-    // The Option algebra is built-in: ok(v) -> v, err(e) -> null
-    const code = `
-type Result<E, T> = { _tag: "Ok"; value: T } | { _tag: "Err"; error: E };
-type Option<T> = T | null;
-
-function ok<T>(value: T): Result<never, T> { return { _tag: "Ok", value }; }
-function err<E>(error: E): Result<E, never> { return { _tag: "Err", error }; }
-
-function parseAge(input: string): Result<string, number> {
-  const n = parseInt(input, 10);
-  if (isNaN(n)) return err("not a number");
-  return ok(n);
-}
-
-const result: Option<number> = parseAge("42");
-    `.trim();
-
-    const result = transformCode(code, { fileName: "return-type-spec.ts" });
-
-    // Should either create a hoisted specialization OR inline the result
-    // The key check: the code should compile and not throw
-    expect(result.diagnostics.filter((d) => d.severity === "error")).toHaveLength(0);
-  });
-
-  it("does not specialize when return type matches contextual type", () => {
-    const code = `
-type Result<E, T> = { _tag: "Ok"; value: T } | { _tag: "Err"; error: E };
-
-function ok<T>(value: T): Result<never, T> { return { _tag: "Ok", value }; }
-
-function getValue(): Result<string, number> {
-  return ok(42);
-}
-
-const result: Result<string, number> = getValue();
-    `.trim();
-
-    const result = transformCode(code, { fileName: "no-return-spec.ts" });
-
-    // Should NOT create any hoisted specialization when types match
-    expect(result.code).not.toMatch(/__.*getValue.*Option/);
-    // Original call should be preserved
-    expect(result.code).toContain("getValue()");
-  });
-});
-
 // ============================================================================
 // PEP-030 Wave 1: Nested generics & void detection fixes
 // ============================================================================

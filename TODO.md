@@ -67,7 +67,7 @@ typesugar, not just Result. Tracked inline in `src/macros/specialize.ts`.
 
 - [ ] **Deduplication / hoisting** — Currently each call site generates a fresh inlined copy.
       If 50 call sites specialize `parseAge → Option`, we get 50 identical functions. Need to
-      hoist specialized functions to module scope with a cache key (`fnName × targetAlgebra`),
+      hoist specialized functions to module scope with a cache key (the function and its instances),
       generating one `const __parseAge_Option = ...` and reusing it. (C++ COMDAT folding model.)
 
 - [ ] **Early-return inlining** — `classifyInlineFailure()` rejects functions with early
@@ -77,14 +77,15 @@ typesugar, not just Result. Tracked inline in `src/macros/specialize.ts`.
 
 - [ ] **Return-type-driven auto-specialization** — The transformer needs to detect when a
       function returning `Result<E, T>` is assigned to a different type (Option, Either, bare T)
-      and automatically trigger specialization without an explicit `specialize()` call.
+      and automatically trigger specialization without an explicit `specialize()` call. The return
+      type picks the typeclass instance (PEP-062 Wave 4).
 
 ### Package implementation
 
 - [ ] **`@typesugar/result` package** — New package with:
   - `Result<E, T>` type (param order: error first)
   - `ok(value)` / `err(error)` constructors (expression macros, inline to target constructors)
-  - Result algebra instances: Option, Either, Unsafe (bare T), Promise
+  - Typeclass instances for `Result`
   - Extension methods: `.map()`, `.flatMap()`, `.unwrapOr()`, `.toOption()`, `.toEither()`, etc.
   - FlatMap registration for `let:/yield:` do-notation
   - `match()` integration (discriminant: `ok`)
@@ -157,7 +158,7 @@ These were left over from the overnight review-and-fix loop on PR #83 (`case-stu
 - [ ] **The CLI ignores the tsconfig `transform` entry's options.** `build`/`check`/`run` never read them (cli.ts passes only `{verbose, onDiagnostic}`).
 - [ ] **Per-instantiation derives for generic types.** Should `@derive(Eq)` on `Box<T>` derive per instantiation, so that `Box<number> === Box<number>` works? Today it is TS9106 at the declaration, and TS9001 at the operator.
 - [ ] **TypeGuard's `is`** returns `boolean`, not `value is T`, although docs/guides/derive.md says it narrows. Emit a type predicate, or change the docs? (packages/macros/src/auto-derive.ts ~2285.)
-- [ ] **Generated top-level names before expansion.** Names a macro creates (e.g. `UserMeta` from `@derive(Meta)`, docs/guides/sql.md:611) are TS2304 in check and in the IDE. Add a suppression rule, or use a different pattern?
+- [ ] **Generated top-level names before expansion.** Names a macro creates are TS2304 in check and in the IDE. Add a suppression rule, or use a different pattern?
 - [ ] **Dead code with no callers.** It is the transitive-derivation planner (`parseTransitiveOptions`, `buildTransitiveDerivationPlan`, `executeTransitiveDerivation`, packages/macros/src/typeclass.ts ~284/511/631) plus `TransitiveOptions`, `findTypeInSourceFile`, `normalizeTypeNameForLookup`, `hasPrimitiveOrInstance`, `extractFieldsFromAST`, `tryExtractSumTypeFromAST`, `buildGenericFactorySignature` and `getFieldInstanceRef`. Delete?
 - [ ] **Turf case study.** Report Turf's nested-GeometryCollection crash (`flattenEach`/`segmentEach`/`lineEach`, v7.4.0) upstream. Continue with Stage 6 (operators) and the write-up. Close issue #19.
 - [ ] **PEP-062:** decide between structural and nominal instance matching. Also `npm deprecate @typesugar/lsp-server`.
@@ -194,12 +195,10 @@ These were left over from the overnight review-and-fix loop on PR #83 (`case-stu
 - [ ] With multiple overloads, `getContextualType` reflects the `number` overload TypeScript chose for the source.
 - [ ] Operator-chain hoisting with an effectful operand falls back to an inner IIFE where all arguments could have been hoisted in order. This is an optimization, not a correctness issue.
 - [ ] `specialization.ts` `methodFreeNameMismatch` accepts every name for a synthetic call with no original node.
-- [ ] `@adt` type rewrites register only during the transform, so the TypeRewriteAssignment rule may not apply to them under `check`. This is unverified.
 - [ ] Name-based lookups are left for PEP-062 Wave 11 (resolving by type identity):
   - `getTypeclassDef(program, name)` (typeclass.ts:2233; fp's `@impl FlatMap` bridges get fp's FlatMap, not std's);
   - `typeclass.ts:1863` `tcName` via `getText()`;
   - `hkt.ts:184` walking files for a type-constructor name;
   - `findTypeSymbol`'s name fallback in `implicit()`;
   - `implicits.ts` `findEmittableInstanceByName`;
-  - `tryReturnTypeDrivenSpecialize`'s `returnTypeName !== "Either"`.
 - [ ] `generateHKTExpandedType` parses `fullSignatureText` without checking for parse errors.

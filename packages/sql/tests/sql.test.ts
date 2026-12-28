@@ -4,7 +4,6 @@
  * Comprehensive tests for the Doobie-style typed SQL DSL.
  */
 import { describe, it, expect, vi } from "vitest";
-import { toSnakeCase as macroToSnakeCase } from "../src/derive-common.js";
 import {
   // Core types
   Fragment,
@@ -646,25 +645,23 @@ describe("derivation helpers", () => {
     expect(toSnakeCase("id")).toBe("id");
   });
 
-  it("converts acronyms and leading capitals to snake_case (runtime and macro copies)", () => {
+  it("converts acronyms and leading capitals to snake_case", () => {
     // Before: every capital got its own underscore, so "HTMLParser" was
     // "_h_t_m_l_parser" and "userID" was "user_i_d".
-    for (const convert of [toSnakeCase, macroToSnakeCase]) {
-      expect(convert("HTMLParser")).toBe("html_parser");
-      expect(convert("userID")).toBe("user_id");
-      expect(convert("URL")).toBe("url");
-      expect(convert("Id")).toBe("id");
-      expect(convert("parseHTTPResponse")).toBe("parse_http_response");
-      expect(convert("address2Line")).toBe("address2_line");
-      expect(convert("createdAt")).toBe("created_at");
-      // A plural acronym is one word (review 5): "userIDs" was "user_i_ds".
-      expect(convert("userIDs")).toBe("user_ids");
-      expect(convert("imageURLs")).toBe("image_urls");
-      expect(convert("IDsAndNames")).toBe("ids_and_names");
-      expect(convert("DVDsSold")).toBe("dvds_sold");
-      expect(convert("HTTPServer")).toBe("http_server");
-      expect(convert("HTTPSession")).toBe("http_session");
-    }
+    expect(toSnakeCase("HTMLParser")).toBe("html_parser");
+    expect(toSnakeCase("userID")).toBe("user_id");
+    expect(toSnakeCase("URL")).toBe("url");
+    expect(toSnakeCase("Id")).toBe("id");
+    expect(toSnakeCase("parseHTTPResponse")).toBe("parse_http_response");
+    expect(toSnakeCase("address2Line")).toBe("address2_line");
+    expect(toSnakeCase("createdAt")).toBe("created_at");
+    // A plural acronym is one word (review 5): "userIDs" was "user_i_ds".
+    expect(toSnakeCase("userIDs")).toBe("user_ids");
+    expect(toSnakeCase("imageURLs")).toBe("image_urls");
+    expect(toSnakeCase("IDsAndNames")).toBe("ids_and_names");
+    expect(toSnakeCase("DVDsSold")).toBe("dvds_sold");
+    expect(toSnakeCase("HTTPServer")).toBe("http_server");
+    expect(toSnakeCase("HTTPSession")).toBe("http_session");
   });
 
   it("derives Read from config", () => {

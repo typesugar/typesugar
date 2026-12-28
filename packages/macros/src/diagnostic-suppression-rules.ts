@@ -727,7 +727,7 @@ function findEnclosingFunction(
  * Create the TypeRewriteAssignment diagnostic suppression rule.
  *
  * Suppresses TS2322, TS2345, and TS2355 when one side of an assignment is a
- * type with a type rewrite (an `@opaque`/`@adt` declaration, PEP-012, found
+ * type with a type rewrite (an `@opaque` declaration, PEP-012, found
  * through the program's type-rewrite index) and the other side matches its
  * underlying representation.
  *

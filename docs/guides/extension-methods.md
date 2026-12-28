@@ -778,7 +778,7 @@ The editor's quick fix adds that import, and so does `typesugar fix` in a file t
 
 One host can't know: a [ts-patched `tsc`](../getting-started/environments/tsc.md#alternative-a-ts-patched-tsc) checks the
 source before typesugar runs. For it, `@typesugar/std/globals` declares std's functions as methods of `Number`, `String`,
-`Array`, `Map`, `Promise`, `Date` and `Boolean`. Only a project that a patched `tsc` builds should list it.
+`Array`, `Map`, `Promise`, `Date` and `Boolean`, and of std's own `Range`. Only a project that a patched `tsc` builds should list it.
 
 ## Zero-Cost Guarantee
 
