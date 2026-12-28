@@ -41,6 +41,7 @@ import * as ts from "typescript";
 export const doubleMacro = defineExpressionMacro({
   name: "double",
   module: "my-macros",
+  mustExpand: true, // the placeholder throws, so `const f = double` is an error
   expand(ctx, callExpr, args) {
     const arg = args[0];
     if (!arg) {

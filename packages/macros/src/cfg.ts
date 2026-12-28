@@ -224,6 +224,7 @@ export function expandConditionalExpression(
 export const cfgMacro = defineExpressionMacro({
   name: "cfg",
   module: "typesugar",
+  mustExpand: true,
   description:
     "Conditional compilation: include an expression only when a condition is true at compile time.",
 
@@ -265,6 +266,7 @@ function hasOverloads(target: ts.Declaration): boolean {
 export const cfgAttrMacro = defineAttributeMacro({
   name: "cfgAttr",
   module: "typesugar",
+  mustExpand: true,
   description: "Conditionally include a declaration based on a compile-time condition.",
   validTargets: ["class", "method", "property", "function"] as AttributeTarget[],
   form: "tag",

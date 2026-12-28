@@ -84,6 +84,7 @@ export function defineSchemaProvider<Schema, Inputs extends SchemaInputs = Schem
     module: provider.module,
     description: provider.description,
     memberTags: provider.memberTags,
+    mustExpand: true, // only the schema's types are there without it
     expand(ctx: MacroContext, node: ts.TaggedTemplateExpression): ts.Expression {
       const site = new SchemaSite(ctx, node);
       try {
