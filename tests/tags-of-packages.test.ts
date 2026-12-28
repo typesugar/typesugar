@@ -90,6 +90,8 @@ describe("the JSDoc tags of typesugar's packages", () => {
     const options: ts.CompilerOptions = { noLib: true, noResolve: true };
     const missed = globalRegistry.getAll().flatMap((macro) => {
       if (macro.kind !== "attribute" || macro.form === "decorator" || !macro.module) return [];
+      // JSDoc ends a tag's name at the dot, so `@config.when` is only a decorator.
+      if (macro.name.includes(".")) return [];
       const text = `import "${macro.module}";\n/** @${macro.name} */\nexport function f() {}\n`;
       const host: ts.CompilerHost = {
         ...ts.createCompilerHost(options),
