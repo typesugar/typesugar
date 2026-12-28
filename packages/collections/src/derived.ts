@@ -9,7 +9,10 @@ import type { MapLike, Seq, SetLike } from "./typeclasses.js";
 // Anything iterable
 // ============================================================================
 
-/** The elements in `ord`'s order, as an array. Equal ones keep their order. */
+/**
+ * The elements in `ord`'s order, as an array. Equal ones keep their order.
+ * `undefined` comes last and `ord` isn't asked about it, as in JavaScript's `sort`.
+ */
 export function sorted<A>(xs: Iterable<A>, ord: Ord<A>): A[] {
   return [...xs].sort((a, b) => ord.compare(a, b));
 }
