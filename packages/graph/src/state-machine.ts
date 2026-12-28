@@ -6,7 +6,9 @@ import type {
   VerificationResult,
 } from "./types.js";
 import { adjacencyList, createDigraph } from "./graph.js";
-import { reachable as graphReachable, detectCycles, reverseGraph } from "./algorithms.js";
+import { eqString, hashString } from "@typesugar/std";
+import { bfs, detectCycles, reverseGraph } from "./algorithms.js";
+import { graphLike } from "./typeclass.js";
 
 /**
  * Build a state machine definition from a list of transitions.
@@ -73,7 +75,7 @@ export function verify(sm: StateMachineDefinition): VerificationResult {
     trappedStates: trapped,
     nondeterministic: nondet,
     get cycles() {
-      return (cycles ??= detectCycles(toGraph(sm)));
+      return (cycles ??= detectCycles(toGraph(sm), graphLike(), eqString, hashString));
     },
   };
 }
@@ -196,8 +198,7 @@ export function toMermaid(sm: StateMachineDefinition): string {
 
 /** Find all states reachable from the initial state. */
 export function reachableStates(sm: StateMachineDefinition): Set<string> {
-  const graph = toGraph(sm);
-  return graphReachable(graph, sm.initial);
+  return new Set(bfs(toGraph(sm), sm.initial, graphLike(), eqString, hashString));
 }
 
 /** Find states with no outgoing transitions that aren't terminal. */
