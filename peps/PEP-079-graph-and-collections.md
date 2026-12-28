@@ -251,7 +251,7 @@ Four things. Its Waves 1 to 3 have all of them ([#353](https://github.com/typesu
 | **3. Instances found by themselves** | S    | `= implicit()` in collections, `HashSet` and `HashMap`; the guides rewritten around the short calls                                                                                  | PEP-076         |
 | **4. Effect's collections**          | S    | Instances in `@typesugar/effect`, with its owner                                                                                                                                     | Wave 1          |
 
-Names whose old calls can still work stay for one release, marked `@deprecated` and `remove-in 0.7.0`: the nine `…G` functions, `numberMonoid`, `seqContains`, and the removed functions on iterables. An instance that a user wrote for the old `GraphLike` or `SetLike` has to be changed by hand, and the changelog shows how.
+Names whose old calls can still work stay for one release, marked `@deprecated` and `remove-in 0.7.0`: the nine `…G` functions, `numberMonoid`, `seqContains`, `HashSet`'s `toArray()`, `HashMap`'s `getOrElse()`, and the removed functions on iterables. An instance that a user wrote for the old `GraphLike` or `SetLike` has to be changed by hand, and the changelog shows how.
 
 ## Checks
 
