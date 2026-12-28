@@ -65,7 +65,7 @@ import {
   type PrimitiveKind,
 } from "./type-matching.js";
 import { isSameType, membersOf } from "./same-type.js";
-import { sameTypeclassRef, type TypeclassRef } from "./typeclass-identity.js";
+import { sameTypeclassRef, typeclassOfKey, type TypeclassRef } from "./typeclass-identity.js";
 import type { TypeclassKey } from "./auto-derive.js";
 
 // ============================================================================
@@ -714,11 +714,13 @@ export interface MadeFrom {
  */
 export function writeFieldInstance(
   ctx: MacroContext,
-  { typeclass, alsoFrom, makeFrom }: FieldInstances,
+  { typeclass: key, alsoFrom: otherKey, makeFrom }: FieldInstances,
   name: string,
   type: ts.Type
 ): ts.Expression {
   const { within, levels } = progress;
+  const typeclass = typeclassOfKey(ctx, key);
+  const alsoFrom = otherKey && typeclassOfKey(ctx, otherKey);
   /** The code for `part`, whose use it records for TS9053. */
   const write = (part: Part): ts.Expression => {
     if (isTakenApart(part)) return part.apart(false);

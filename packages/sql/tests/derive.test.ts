@@ -65,6 +65,21 @@ describe("@derive(Read, Write, Codec)", () => {
     expect(W.write({ id: 2 })).toEqual([2]);
   });
 
+  it("lets a class extend another that derives them too", async () => {
+    const { exports, code } = await run(`
+      import type { Read, Write, Codec } from "@typesugar/sql";
+      /** @derive(Read, Write, Codec) */
+      export class Animal { name = "a"; }
+      /** @derive(Read, Write, Codec) */
+      export class Dog extends Animal { legs = 4; }
+    `);
+    expect(exports.Dog.Write.write({ name: "b", legs: 3 })).toEqual(
+      exports.Dog.Codec.write({ name: "b", legs: 3 })
+    );
+    expect(exports.Animal.Write.write({ name: "b" })).toEqual(["b"]);
+    expect(typecheck(code)).toEqual([]);
+  });
+
   it("leaves a tag alone in a file that doesn't import its name", () => {
     const { code, errors } = expand(`
       import { sql } from "@typesugar/sql";

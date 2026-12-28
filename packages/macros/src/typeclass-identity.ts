@@ -23,6 +23,8 @@ import {
   resolveModuleInProgram,
   unresolvedImportRef,
   typeclassPackageOfSpecifier,
+  packageModule,
+  type MacroContext,
   type TypeclassRef,
 } from "@typesugar/core";
 
@@ -169,6 +171,22 @@ export function resolveTypeclassNameAt(
   // file names; it counts as unresolved.
   if (isDeclaredOnlyInDefaultLib(tc)) return undefined;
   return { name: typeclassKeyName(checker, start, tc), symbol: tc };
+}
+
+/**
+ * The typeclass that a derivation strategy names, `(module, name)`, with its declaration: the
+ * lookup of instances needs that to know which are the typeclass's own package's. `key` itself
+ * where the file being expanded can't import the package, or that doesn't export the typeclass.
+ */
+export function typeclassOfKey(
+  { typeChecker: checker, program, sourceFile }: MacroContext,
+  key: TypeclassRef & { readonly module: string }
+): TypeclassRef {
+  const file = packageModule(program, key.module, sourceFile);
+  const module = file && checker.getSymbolAtLocation(file);
+  const exported = module && checker.tryGetMemberInModuleExports(key.name, module);
+  const symbol = followTypeclassSymbol(checker, exported);
+  return symbol ? { name: typeclassKeyName(checker, exported, symbol), symbol } : key;
 }
 
 /**

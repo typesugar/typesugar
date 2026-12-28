@@ -781,7 +781,7 @@ export namespace Read {
  */
 export interface Write<A> {
   /** Convert a value to an array of SQL parameters in column order */
-  readonly write: (value: A) => readonly unknown[];
+  write(value: A): readonly unknown[];
   /** The column names in parameter order */
   readonly columns: readonly string[];
   /**
@@ -791,8 +791,15 @@ export interface Write<A> {
    * `setTyped`, which writes only the fields present in a partial value.
    */
   readonly fields?: readonly string[];
-  readonly extractors?: readonly ((value: A) => unknown)[];
+  readonly extractors?: readonly Extractor<A>[];
 }
+
+/**
+ * Reads one field of an `A`. A method's type, as `write` is one: TypeScript compares the
+ * parameters of these both ways, so that a class with a `Write` can extend another that has one
+ * (else TS2417, for its static side).
+ */
+type Extractor<A> = { extract(value: A): unknown }["extract"];
 
 /** Write typeclass companion with constructors and combinators */
 export namespace Write {

@@ -556,7 +556,7 @@ interface Read<A> {
 
 // Write<A>: Write a TypeScript object to SQL parameters
 interface Write<A> {
-  readonly write: (value: A) => readonly unknown[];
+  write(value: A): readonly unknown[];
   readonly columns: readonly string[];
 }
 

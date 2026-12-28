@@ -18,6 +18,8 @@
 
 **An instance of your own for a field that worked before is used now.** With a tagged `Get<string>` in the file, each `string` field goes through it.
 
+`Write`'s `write` is a method in its type now, `write(value: A)`, so that a class that derives it can extend one that does. An object with `write: (value) => …` is still a `Write`.
+
 These are refused now (TS9106):
 
 - A generic type, also if its type parameters have defaults. Declare the instance for one use of it, with `derived` from `typesugar`: `/** @impl */ export const readPage: Read<Page<string>> = derived<Read<Page<string>>>();`.
