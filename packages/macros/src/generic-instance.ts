@@ -8,7 +8,7 @@
  */
 
 import * as ts from "typescript";
-import { isErrorType } from "@typesugar/core";
+import { isErrorType, type MacroContext } from "@typesugar/core";
 import { insideImplicit } from "./implicit-names.js";
 import type { Fitting } from "./instance-lookup.js";
 import { boundOf, constraintOf, hasParameter, type Fit } from "./type-matching.js";
@@ -42,6 +42,25 @@ export interface OtherTypes {
    * has to give an `undefined`.
    */
   readonly fitsOf: (fitting: Fitting, isWritten?: boolean) => readonly Fit[] | undefined;
+}
+
+/** What a typeclass is applied to, for a message. */
+export type Asked = Pick<InstanceType, "type" | "text"> & {
+  readonly others?: Pick<OtherTypes, "types">;
+};
+
+/** `Eq<Set<Money>>`. */
+export function soughtText(ctx: Pick<MacroContext, "typeChecker">, sought: InstanceType): string {
+  return `${sought.typeclass.name}<${typesText(ctx, sought)}>`;
+}
+
+/** All that the typeclass is applied to: `Metres, string`. */
+export function typesText(
+  { typeChecker }: Pick<MacroContext, "typeChecker">,
+  { type, text, others }: Asked
+): string {
+  const rest = others?.types.map((t) => (t ? typeChecker.typeToString(t) : "unknown")) ?? [];
+  return [text ?? typeChecker.typeToString(type), ...rest].join(", ");
 }
 
 /** What a generic instance makes. */

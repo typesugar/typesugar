@@ -18,6 +18,8 @@ import { removeRequiredGuard } from "./required-guard.js";
 import {
   hasImplicitParams,
   implTagOf,
+  reportHiddenInstance,
+  reportUnfillableDefaults,
   transformImplicitsCall,
   type FillableCall,
   functionCallTarget,
@@ -140,7 +142,6 @@ import {
   tryRewriteTypeclassOperator as tryRewriteTypeclassOperatorFn,
   tryRewriteTypeclassUnaryOperator as tryRewriteTypeclassUnaryOperatorFn,
   tryRewriteOpaqueMethodCall as tryRewriteOpaqueMethodCallFn,
-  reportUnreachableOpaqueMethod,
   tryEraseOpaqueConstructorCall as tryEraseOpaqueConstructorCallFn,
   tryEraseOpaqueConstantRef as tryEraseOpaqueConstantRefFn,
 } from "./rewriting.js";
@@ -425,6 +426,8 @@ class MacroTransformer {
     }
     const { importClause, moduleSpecifier } = statement;
     if (!importClause || importClause.isTypeOnly) return false;
+    // Behind a `./weight.d.ts` there is JavaScript of the project too.
+    if (ts.isExternalModuleNameRelative(moduleSpecifier.text)) return true;
     const { program, sourceFile } = this.ctx;
     const file = resolveModuleInProgram(program, moduleSpecifier.text, sourceFile);
     // One that isn't found stays where it is.
@@ -795,14 +798,24 @@ class MacroTransformer {
     this.reportUnsupportedTriggerLabels(node);
 
     if (
-      (ts.isFunctionDeclaration(node) ||
-        ts.isArrowFunction(node) ||
-        ts.isFunctionExpression(node) ||
-        ts.isMethodDeclaration(node) ||
-        ts.isConstructorDeclaration(node)) &&
-      hasImplicitParams(node, this.ctx.typeChecker)
+      ts.isFunctionDeclaration(node) ||
+      ts.isArrowFunction(node) ||
+      ts.isFunctionExpression(node) ||
+      ts.isMethodDeclaration(node) ||
+      ts.isConstructorDeclaration(node)
     ) {
-      return this.visitImplicitParamsFunction(node);
+      reportUnfillableDefaults(this.ctx, node);
+      if (hasImplicitParams(node, this.ctx.typeChecker)) {
+        return this.visitImplicitParamsFunction(node);
+      }
+    }
+
+    if (
+      ts.isIdentifier(node) ||
+      ts.isPropertyAccessExpression(node) ||
+      ts.isExpressionWithTypeArguments(node)
+    ) {
+      reportHiddenInstance(this.ctx, node);
     }
 
     const transformed = this.tryTransform(node);
@@ -1775,13 +1788,15 @@ class MacroTransformer {
       // @opaque type rewrites are checked FIRST, before native/extension
       // methods -- mirrors legacy's tryRewriteExtensionMethod, which checked
       // type rewrites before falling back to standalone extensions.
+      let reportLeft: (() => void) | undefined;
       const opaqueResult = tryRewriteOpaqueMethodCallFn(
         this.ctx,
         this.verbose,
         this.visit.bind(this),
         this.resolveMacroFromSymbol.bind(this),
         this.resolveExtensionFromImports.bind(this),
-        node
+        node,
+        (report) => (reportLeft = report)
       );
       if (opaqueResult !== undefined) {
         if (this.expansionTracker) {
@@ -1844,12 +1859,7 @@ class MacroTransformer {
         return methodSugarResult;
       }
 
-      reportUnreachableOpaqueMethod(
-        this.ctx,
-        this.resolveMacroFromSymbol.bind(this),
-        this.resolveExtensionFromImports.bind(this),
-        node
-      );
+      reportLeft?.();
       reportUnrewrittenSugaredReceiverCall(
         this.ctx,
         this.resolveExtensionFromImports.bind(this),
