@@ -109,7 +109,6 @@ export {
   derivedMacro,
   extendMacro,
   isExtendFallbackCall,
-  resolveFieldInstance,
   tryExpandGenericDerive,
   withDeriveMembers,
   type DeriveMember,
@@ -238,6 +237,8 @@ export {
 } from "./generic.js";
 
 // --- Scala 3-style typeclass derivation via Mirror/Generic ---
+export { writeFieldInstance, type FieldInstances, type MadeFrom } from "./field-instances.js";
+export { type TypeForCode } from "./instance-emission.js";
 export {
   type GenericDerivation,
   type DerivationResult,
@@ -249,6 +250,7 @@ export {
   hasGenericDerivation,
   tryDeriveViaGeneric,
   clearDerivationCaches,
+  functionProperties,
   makePrimitiveChecker,
 } from "./auto-derive.js";
 
@@ -363,6 +365,7 @@ export {
   type Receiver,
   type ReceiverView,
 } from "./method-instance.js";
+export { primitiveKindOf } from "./type-matching.js";
 export { askingContext, type AskingContext } from "./instance-resolver.js";
 // --- Import-scoped extension providers (shared by the rewrite and the ExtensionMethodCall rule) ---
 export {

@@ -33,7 +33,7 @@
 
 import * as ts from "typescript";
 import { defineExpressionMacro, globalRegistry, MacroContext } from "@typesugar/core";
-import { runtimeRef } from "./derive-common.js";
+import { runtimeRef } from "./runtime-ref.js";
 import { scanSql } from "./sql-text.js";
 
 // ============================================================================

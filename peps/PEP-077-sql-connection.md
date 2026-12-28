@@ -1,6 +1,6 @@
 # PEP-077: sql Runs on the Driver's Own Client
 
-**Status:** Accepted. Waves 1 to 4 are built
+**Status:** Implemented (Waves 1–5)
 **Date:** 2026-12-27
 **Author:** Claude (with Dean Povey)
 **Related:** [PEP-073](PEP-073-generic-instances.md) (generic instances), PEP-076 (finding instances), PEP-078 and PEP-079 (the same question for `validate`, `graph` and `collections`)
@@ -247,7 +247,19 @@ Before Wave 4, `summon<Get<string>>()` was TS9001. The documented instances (`Ge
 
 **A `Meta` is a `Get` and a `Put` for TypeScript too**, and a `Codec` a `Read` and a `Write`. The types only differed in `_tag`, which nothing read, so the six typeclasses no longer have it. PEP-073's Wave 5 lets an instance count for each typeclass that its own extends, so that one `Meta<Money>` serves both.
 
-**In Wave 5, `@derive(Read)` takes a field of any type that has a `Get`.** Today a `Money` field is an error, "unsupported type", whatever instances are in scope. **What it writes is then found, too**: `ReadUser` has no `@impl` tag, and `summon<Read<User>>()` is TS9001, also in the file with the `@derive`.
+### Derived rows
+
+**`@derive(Read, Write, Codec)` writes `User.Read`, `User.Write` and `User.Codec`**, by the ordinary derivation, as `@derive(Eq)` writes `User.Eq`. It wrote `ReadUser`, `WriteUser` and `CodecUser` with a macro of its own, and that had three faults:
+
+- `typesugar check` and the editor didn't know the names: `ReadUser` was TS2304 in its own file and TS2305 in another one, although the build worked. They know `User.Read` from the `@derive` tag.
+- `summon<Read<User>>()` didn't find `ReadUser`, which had no `@impl` tag.
+- A field of a type like `Money` was an error, "unsupported type", whatever instances were in scope.
+
+**A field takes the instance that `summon` would find for its type**: a `Get` for a `Read`, a `Put` for a `Write`. A `Meta` is used where there is none. That second question goes when PEP-073's Wave 5 lets an instance count for each typeclass that its own extends, and a `Meta<Date>` then competes with sql's `Get<Date>`. Until then `summon<Read<User>>()` doesn't take a `User.Codec`, and the guide says to derive `Read` too.
+
+**A literal, an enum or a brand uses the `Get` of its primitive**, as before. `summon<Get<"on" | "off">>()` finds none, and rightly: `Get.string` can give any string. A row is trusted to hold what its type says, so the derive makes that step itself, and writes it down: `Get.string as Get<"on" | "off">`.
+
+**`@derive(Meta)` goes, without a deprecation.** It wrote what `@derive(Codec)` writes, under the name `UserMeta`, and a `Meta` is for one column, not for a row. `@derive(Meta)` is now the error for a typeclass that can't be derived.
 
 ### The second API goes
 
@@ -271,7 +283,7 @@ No guide or README named any of them. The two copies had already drifted: `Meta.
 | 2    | `Queryable.toSql`, with entries for Kysely and Drizzle                                                                                                                                | S    | Wave 1                                                         |
 | 3    | Instances are found by themselves: `Transactor.fromPool(pool)`, `ConnectionIO.fromQueryable(query)`                                                                                   | S    | PEP-076, Wave 1; #332 for Kysely; Wave 2 for `PGlite.create()` |
 | 4    | Tags on `Get`, `Put` and `Meta`; a `Meta` is a `Get` and a `Put`; the second API goes                                                                                                 | S    | #332                                                           |
-| 5    | `@derive` takes a field of any type with an instance, and what it writes is found                                                                                                     | M    | PEP-076, Waves 2 and 3                                         |
+| 5    | `@derive(Read)` writes `User.Read`, which is found, and takes a field of any type with an instance; `@derive(Meta)` goes                                                              | M    | PEP-076, Waves 2 and 3                                         |
 
 **Wave 3 needs the engine to see which parameters of a published function calls fill in.** A `.d.ts` keeps only `instance?: Connection<C>`, so the call would compile and the parameter be missing when it runs. PEP-076's Wave 1 adds a type that says it, `instance?: Implicit<Connection<C>>`, which a package built without the transformer, as sql is, writes in its source. After Wave 3, an instance can still be passed by hand, which is how a project without the transformer uses sql.
 
