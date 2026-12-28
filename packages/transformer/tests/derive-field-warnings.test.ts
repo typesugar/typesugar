@@ -3,8 +3,14 @@
  * TS9053, TS9054 and TS9109, with the text of each: the instances, the step
  * that decided, and the way out.
  */
+import type * as ts from "typescript";
 import { describe, it, expect } from "vitest";
-import { registerGenericDerivation, stdTypeclass, writeFieldInstance } from "@typesugar/macros";
+import {
+  type FieldInstances,
+  registerGenericDerivation,
+  stdTypeclass,
+  writeFieldInstance,
+} from "@typesugar/macros";
 import { ALWAYS_EQUAL as EQ, mainOf, saidIn, type Files } from "./external-types-harness.js";
 
 /** The diagnostics of `main.ts`, without the `[TS…]` of hints that aren't about this. */
@@ -315,13 +321,23 @@ describe("a derive whose fields use a typeclass of another package", () => {
       typeclassName: "Row",
       fieldTypeclass: null,
       hasFieldInstance: () => true,
-      deriveProduct: (ctx, _typeName, { fieldNames = [] }, { type }) =>
-        ctx.factory.createArrayLiteralExpression(
+      deriveProduct(ctx, _typeName, { fieldNames = [] }, { type }) {
+        const { typeChecker: checker, factory } = ctx;
+        const instances: FieldInstances = {
+          typeclass: stdTypeclass("Eq"),
+          // It could do without an instance for a list.
+          makeFrom: ({ type: list }) =>
+            checker.isArrayType(list)
+              ? { type: checker.getTypeArguments(list as ts.TypeReference)[0], make: (one) => one }
+              : undefined,
+        };
+        return factory.createArrayLiteralExpression(
           fieldNames.map((name) => {
-            const field = ctx.typeChecker.getTypeOfSymbol(type.getProperty(name)!);
-            return writeFieldInstance(ctx, { typeclass: stdTypeclass("Eq") }, name, field);
+            const field = checker.getTypeOfSymbol(type.getProperty(name)!);
+            return writeFieldInstance(ctx, instances, name, field);
           })
-        ),
+        );
+      },
     }
   );
   const FILES = {
@@ -342,6 +358,7 @@ export const helper = 1;
     return { out, said: said.split("\n")[0] };
   };
 
+  // `Ord` is an import of something else from that package.
   it("uses that package's instances without a warning", () => {
     const { out, said } = derived(`import type { Ord } from "@typesugar/std";
 import { Home } from "./home.js";
