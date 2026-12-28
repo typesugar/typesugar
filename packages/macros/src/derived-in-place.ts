@@ -39,9 +39,10 @@ export function freeInstanceName(
 }
 
 /**
- * `instance` with arrow functions for the functions that have the type `this`, as those of
- * `Show<this>` for `loud(this)`: in an arrow function it is the class around the call, and in a
- * method or a `function` it is an error (TS2526).
+ * `instance`, of a built-in derivation, with arrow functions for the functions that have the type
+ * `this`, as those of `Show<this>` for `loud(this)`: in an arrow function it is the class around the
+ * call, and in a method or a `function` it is an error (TS2526). One of a user's own may use what
+ * an arrow function doesn't have, such as `arguments`.
  */
 export function withThisInArrows(instance: ts.Expression): ts.Expression {
   const paths = pathsTo(instance, ts.isThisTypeNode);
@@ -49,16 +50,13 @@ export function withThisInArrows(instance: ts.Expression): ts.Expression {
   const { factory } = ts;
   const arrowOf = (fn: ts.MethodDeclaration | ts.FunctionDeclaration): ts.ArrowFunction =>
     factory.createArrowFunction(undefined, undefined, fn.parameters, fn.type, undefined, fn.body!);
-  /** A derivation of a user's own can use the value `this`, which is another one in an arrow function. */
-  const usesThis = (fn: ts.Node): boolean =>
-    pathsTo(fn, (n) => n.kind === ts.SyntaxKind.ThisKeyword).size > 0;
   const visit = (node: ts.Node): ts.Node => {
     if (!paths.has(node)) return node;
     const visited = ts.visitEachChild(node, visit, undefined);
-    if (ts.isMethodDeclaration(visited) && !usesThis(visited)) {
+    if (ts.isMethodDeclaration(visited)) {
       return factory.createPropertyAssignment(visited.name, arrowOf(visited));
     }
-    if (ts.isFunctionDeclaration(visited) && !usesThis(visited)) {
+    if (ts.isFunctionDeclaration(visited)) {
       const helper = factory.createVariableDeclaration(
         visited.name!,
         undefined,

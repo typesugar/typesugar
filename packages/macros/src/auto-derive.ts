@@ -430,6 +430,7 @@ export function typeclassKeyOf(tc: TypeclassRef | TypeclassKey): TypeclassKey | 
  *   registration names the declaration it applies to; lookups go from a
  *   declaration the checker resolved to its `(module, name)`, never from a
  *   name as written.
+ * - `builtins`: the strategies that are this file's.
  * - `mirrorTypes`: the field and variant types behind each Generic mirror.
  * - `scopeDependence`: incremented whenever a derivation's code depends on the
  *   requesting file's SCOPE (an instance resolved from scope or an import
@@ -447,8 +448,9 @@ export function typeclassKeyOf(tc: TypeclassRef | TypeclassKey): TypeclassKey | 
  * - `cloneGen`: the state of the `Clone` derivation in progress.
  * - `declaration`: that with the `@derive` in progress, for a warning.
  */
-const derivationStore = sharedAcrossBuilds("derivations@5", () => ({
+const derivationStore = sharedAcrossBuilds("derivations@6", () => ({
   strategies: new Map<string, GenericDerivation>(),
+  builtins: new WeakSet<GenericDerivation>(),
   mirrorTypes: new WeakMap<GenericMeta, MirrorTypes>(),
   scopeDependence: 0,
   lambdaDepth: 0,
@@ -498,6 +500,7 @@ function registerBuiltinDerivation(name: string, strategy: GenericDerivation): v
   const key = strategyKey(STD_MODULE, name);
   if (genericDerivations.has(key)) return;
   genericDerivations.set(key, strategy);
+  derivationStore.builtins.add(strategy);
 }
 
 /**
@@ -685,7 +688,9 @@ export function tryDeriveViaGeneric(
     const how = { apart: takesApartFor(ref), within };
     const { result, uses, changes } = withFieldUses(derive, how);
     if (result.expression) {
-      result.expression = withThisInArrows(result.expression);
+      if (derivationStore.builtins.has(getGenericDerivation(ref)!)) {
+        result.expression = withThisInArrows(result.expression);
+      }
       const again = (): DerivationResult | undefined => {
         const args = [typeclass, typeName, node, concreteType, knownSymbol, within] as const;
         const then = tryDeriveViaGeneric(unheard(ctx), ...args);
