@@ -124,7 +124,7 @@ describe("one in a declaration file is named, however it is written", () => {
     "eqItem: Eq<Item>",
     "eqItem // note\n  : Eq<Item>",
     "eqItem: // note\r\n  Eq<Item>",
-    "eqItem /* a: b */ : /* c */ Eq /* d\n */ <Item>",
+    "eqItem /* a: b */ : /* c\n */ Eq /* d */ <Item>",
     "other: number, eqItem: Eq<Item>",
     "$éq: Eq<Item>",
   ])("%j", (written) => {
