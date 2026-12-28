@@ -196,6 +196,33 @@ export const functorHalf = { map: (fa: any, f: any): any => f(fa) };
   );
 
   it.skipIf(!fs.existsSync(cliPath))(
+    "takes only the first type of a typeclass of two for a type constructor",
+    () => {
+      const dir = project({
+        "src/tc.ts": `${TYPECLASSES}
+/** @typeclass */
+export interface Raise<F, E> {
+  raise<A>(error: E): Kind<F, A>;
+}
+`,
+        "src/instances.ts": `import type { Option, OptionF, Raise } from "./tc.js";
+/** @impl Raise<OptionF, undefined> */
+export const raiseOption = { raise: <A>(_e: undefined): Option<A> => null };
+/** @impl */
+export const raiseString: Raise<OptionF, string> = { raise: () => null };
+export interface Plain { readonly value: number }
+/** @impl Raise<Plain, string> */
+export const raisePlain = { raise: (_e: string): Plain => ({ value: 0 }) };
+`,
+      });
+      const check = cli(dir, "check");
+      expect(check.out.match(/Cannot resolve type constructor `.*?`/g)).toEqual([
+        "Cannot resolve type constructor `Plain`",
+      ]);
+    }
+  );
+
+  it.skipIf(!fs.existsSync(cliPath))(
     "types `this` in an object-literal method with the typeclass's required members",
     () => {
       // review 8: the satisfies target made every member optional, so

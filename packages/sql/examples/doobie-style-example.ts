@@ -443,7 +443,7 @@ function buildUserQuery(filters: {
 
 async function main() {
   // Stands in for a driver: it prints each statement and answers with one row.
-  // With a real one: Transactor.fromPool(new pg.Pool(), pgPool), pgPool from "@typesugar/sql/pg".
+  // With a real one: Transactor.fromPool(new pg.Pool()), and import "@typesugar/sql/pg".
   const printed: Connection<typeof console> = {
     dialect: postgres,
     run: (out, text, params) => {

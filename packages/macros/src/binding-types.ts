@@ -11,18 +11,13 @@ import { boundByComprehension } from "./diagnostic-suppression-rules.js";
 import { operatorInstance } from "./rewritten-syntax.js";
 import { isTypeReference } from "./same-type.js";
 import { isSameLiteral } from "./tag-agreement.js";
-import { matchTypeParameters, mentions } from "./type-arguments.js";
+import { matchTypeParameters, mentions, type ReportParameter } from "./type-arguments.js";
 
 /**
  * Reports `type` for a place of `parameter`: undefined when it isn't known. With
  * `isOuter`, it is what the type would be with the outer variable that a bound name hides.
  */
-type Report = (
-  parameter: ts.Type,
-  type: ts.Type | null | undefined,
-  taken: boolean,
-  isOuter?: boolean
-) => void;
+type Report = (...said: [...Parameters<ReportParameter>, isOuter?: boolean]) => void;
 
 const returned = (signature: ts.Signature): ts.Type => signature.getReturnType();
 
@@ -81,8 +76,8 @@ export class BindingTypes {
     }
     const type = this.typeOf(value);
     const outer = type ? undefined : this.asOuter(value)?.type;
-    matchTypeParameters(checker, declared, type ?? outer, (parameter, actual, taken) =>
-      report(parameter, actual, taken, outer !== undefined)
+    matchTypeParameters(checker, declared, type ?? outer, (...said) =>
+      report(...said, outer !== undefined)
     );
   }
 

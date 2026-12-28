@@ -610,7 +610,7 @@ export function implicitRequests(
   const typesGiven = (parameter: ts.Type) => {
     const types: { readonly type: ts.Type | undefined; readonly isOuter: boolean }[] = [];
     for (const { declared, arg } of evidence(parameter).from) {
-      bindings().match(declared, arg, (p, type, taken, isOuter = false) => {
+      bindings().match(declared, arg, (p, type, taken, _whole, isOuter = false) => {
         // What a callback takes was inferred from the outer variable, and proves nothing.
         if (p !== parameter || (taken && isOuter)) return;
         if (saysOfType(checker, type, taken) === "nothing") return;
