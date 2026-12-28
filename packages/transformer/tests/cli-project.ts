@@ -8,6 +8,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+export const repoRoot = path.resolve(pkgRoot, "../..");
 export const cliPath = path.join(pkgRoot, "dist", "cli.js");
 
 /** Build first: `pnpm --filter @typesugar/transformer build`. */
@@ -15,7 +16,7 @@ export const hasBuild = fs.existsSync(cliPath);
 
 /** This repo's packages in `dir`, with TypeScript 7.1 as the one that the project has. */
 export function linkPackagesWith7(dir: string): void {
-  const [own, shared] = [pkgRoot, path.resolve(pkgRoot, "../..")].map((d) => `${d}/node_modules`);
+  const [own, shared] = [pkgRoot, repoRoot].map((d) => `${d}/node_modules`);
   const linked = path.join(dir, "node_modules");
   fs.mkdirSync(linked, { recursive: true });
   for (const name of fs.readdirSync(shared)) {
@@ -36,7 +37,7 @@ export function tempFolder(name: string): string {
 /** One that has this repo's packages. */
 export function projectFolder(name: string): string {
   const root = tempFolder(name);
-  fs.symlinkSync(path.resolve(pkgRoot, "../../node_modules"), path.join(root, "node_modules"));
+  fs.symlinkSync(path.join(repoRoot, "node_modules"), path.join(root, "node_modules"));
   return root;
 }
 
