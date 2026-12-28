@@ -45,13 +45,11 @@ const declaresGlobalMembers = (statement: ts.Statement): boolean =>
 function hasStdGlobals(program: ts.Program): boolean {
   let answer = declaresMethods.get(program);
   if (answer === undefined) {
+    // Its `statements` last: reading those of a declaration file has TypeScript parse it.
     answer = program
       .getSourceFiles()
       .some(
-        (f) =>
-          f.text.includes("declare global") &&
-          isOfStd(f) &&
-          f.statements.some(declaresGlobalMembers)
+        (f) => f.text.includes("global") && isOfStd(f) && f.statements.some(declaresGlobalMembers)
       );
     declaresMethods.set(program, answer);
   }

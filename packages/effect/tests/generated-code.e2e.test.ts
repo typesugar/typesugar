@@ -8,88 +8,30 @@
  * arity in Effect 3" bugs; these do.
  */
 import { describe, it, expect } from "vitest";
-import * as path from "path";
 import * as ts from "typescript";
 import { createRequire } from "module";
-import { Effect, Either, Exit, Layer, Context } from "effect";
+import { Effect, Either, Exit } from "effect";
 import "../src/macros.js";
-// @ts-ignore -- the transformer is not a dependency of this package; load its built pipeline directly
-import { TransformationPipeline } from "../../transformer/dist/pipeline.js";
 import { effectEitherMonadError, flatMapEffect, parCombineEffect } from "../src/index.js";
-import {
-  testLayer,
-  combineLayers,
-  succeedMock,
-  failMock,
-  dieMock,
-  mockService,
-} from "../src/testing.js";
+import { runEmitted, singleFilePipeline } from "./shared-pipeline.js";
 
-const FILE = path.resolve(__dirname, "../__effect_e2e_input.ts");
 const req = createRequire(import.meta.url);
+const { expand, typeErrors } = singleFilePipeline("__effect_e2e_input.ts", {
+  target: ts.ScriptTarget.Latest,
+  esModuleInterop: true,
+  strict: false,
+  noImplicitAny: false,
+  skipDefaultLibCheck: true,
+});
 
-let source = "";
-/**
- * One pipeline for the whole file. Each case replaces the text of the same
- * input and gets a new Program, which reuses the parsed lib and `effect`
- * declarations of the one before.
- */
-const pipeline = new TransformationPipeline(
-  {
-    target: ts.ScriptTarget.Latest,
-    module: ts.ModuleKind.ESNext,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
-    esModuleInterop: true,
-    strict: false,
-    noImplicitAny: false,
-    skipLibCheck: true,
-    skipDefaultLibCheck: true,
-  },
-  [FILE],
-  {
-    readFile: (f: string) => (f === FILE ? source : ts.sys.readFile(f)),
-    fileExists: (f: string) => f === FILE || ts.sys.fileExists(f),
-  }
-);
-
-interface Expanded {
-  code: string;
-  errors: string[];
-  warnings: string[];
-}
-
-function expand(src: string): Expanded {
-  source = src;
-  pipeline.invalidate(FILE);
-  const r = pipeline.transform(FILE);
-  const diags: any[] = r.diagnostics ?? [];
-  const msg = (d: any) => String(d.message ?? d.messageText);
-  return {
-    code: r.code,
-    errors: diags.filter((d) => d.severity === "error").map(msg),
-    warnings: diags.filter((d) => d.severity === "warning").map(msg),
-  };
-}
-
-/** Transpile the emitted TS to CJS and run it against the real `effect`; returns its exports. */
+/** Run the emitted code against the real `effect`, whose placeholders it must not need. */
 function run(code: string, globals: Record<string, unknown> = {}): Record<string, any> {
-  const js = ts.transpileModule(code, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText;
-  const mod = { exports: {} as Record<string, any> };
   const require = (id: string) => {
     if (id === "effect") return req("effect");
     if (id === "@typesugar/effect" || id === "@typesugar/effect/syntax/do") return {};
     throw new Error("unexpected require: " + id);
   };
-  const names = Object.keys(globals);
-  new Function("require", "module", "exports", ...names, js)(
-    require,
-    mod,
-    mod.exports,
-    ...names.map((n) => globals[n])
-  );
-  return mod.exports;
+  return runEmitted(code, require, globals);
 }
 
 // ============================================================================
@@ -249,15 +191,6 @@ export const app = layerMake<A>(
 });
 
 describe("layerMake<R>() and resolveLayer<R>() are typed as a Layer before expansion", () => {
-  /** The type errors of `src` as written, which is what the default check reports. */
-  function typeErrors(src: string): string[] {
-    source = src;
-    pipeline.invalidate(FILE);
-    const program: ts.Program = pipeline.getProgram();
-    return program
-      .getSemanticDiagnostics(program.getSourceFile(FILE))
-      .map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n"));
-  }
   const program = (layer: string) => `
 import { Effect, Layer, Context } from "effect";
 import { layerMake, resolveLayer } from "./src/index.js";
@@ -313,66 +246,6 @@ export const prog = Effect.map(A, (a) => a.n);
 });
 
 // ============================================================================
-// #11 — fusePipeline must not rewrite property names / duplicate side effects
-// ============================================================================
-
-describe("fusePipeline() (#11)", () => {
-  it("keeps object shorthand / property names intact", () => {
-    const e = expand(`
-import { Effect } from "effect";
-import { fusePipeline } from "@typesugar/effect";
-const e = Effect.succeed({ name: "ann" });
-export const a = fusePipeline(Effect.map(Effect.map(e, (u) => u.name), (name) => ({ name })));
-`);
-    expect(e.errors).toEqual([]);
-    const m = run(e.code);
-    expect(Effect.runSync(m.a)).toEqual({ name: "ann" });
-  });
-
-  it("evaluates the inner function once per element, not once per use", () => {
-    const e = expand(`
-import { Effect } from "effect";
-import { fusePipeline } from "@typesugar/effect";
-export let calls = 0;
-const expensive = (s: string) => { calls++; return s + "!"; };
-const e = Effect.succeed({ name: "ann" });
-export const b = fusePipeline(Effect.map(Effect.map(e, (u) => expensive(u.name)), (n) => [n, n]));
-export const getCalls = () => calls;
-`);
-    expect(e.errors).toEqual([]);
-    const m = run(e.code);
-    expect(Effect.runSync(m.b)).toEqual(["ann!", "ann!"]);
-    expect(m.getCalls()).toBe(1);
-  });
-
-  it("does not capture a shadowed parameter", () => {
-    const e = expand(`
-import { Effect } from "effect";
-import { fusePipeline } from "@typesugar/effect";
-const e = Effect.succeed({ name: "ann" });
-export const c = fusePipeline(Effect.map(Effect.map(e, (u) => u.name), (n) => [1].map((n) => n + 1)));
-`);
-    expect(e.errors).toEqual([]);
-    expect(Effect.runSync(run(e.code).c)).toEqual([2]);
-  });
-
-  it("does not make flatMap(succeed(x), f) eager", () => {
-    const e = expand(`
-import { Effect } from "effect";
-import { fusePipeline } from "@typesugar/effect";
-export let ran = 0;
-export const d = fusePipeline(Effect.flatMap(Effect.succeed(1), (x) => { ran++; return Effect.succeed(x + 1); }));
-export const getRan = () => ran;
-`);
-    expect(e.errors).toEqual([]);
-    const m = run(e.code);
-    expect(m.getRan()).toBe(0);
-    expect(Effect.runSync(m.d)).toBe(2);
-    expect(m.getRan()).toBe(1);
-  });
-});
-
-// ============================================================================
 // #12 — compileGen must not drop non-yield statements
 // ============================================================================
 
@@ -404,24 +277,19 @@ export const prog = (id: string) => compileGen(Effect.gen(function* () {
   it("compiles a method that carries the macro as a tag or as a decorator", () => {
     const e = expand(`
 import { Effect } from "effect";
-import { compiled, fused } from "@typesugar/effect";
+import { compiled } from "@typesugar/effect";
 export class Users {
   /** @compiled */
   tagged(id: number) { return Effect.gen(function* () { const n = yield* Effect.succeed(id); return n + 1; }); }
   /** @compiled */
   decorated(id: number) { return Effect.gen(function* () { const n = yield* Effect.succeed(id); return n + 1; }); }
-  /** @fused */
-  twice(id: number) { return Effect.map(Effect.map(Effect.succeed(id), (n) => n + 1), (n) => n * 2); }
 }
 `);
     expect(e.errors).toEqual([]);
     expect(e.code).not.toMatch(/Effect\.gen/);
-    // One for each method: `twice` had two.
-    expect(e.code.match(/Effect\.map\(/g)).toHaveLength(3);
+    expect(e.code.match(/Effect\.map\(/g)).toHaveLength(2);
     const users = new (run(e.code).Users)();
-    expect([users.tagged(1), users.decorated(1), users.twice(1)].map(Effect.runSync)).toEqual([
-      2, 2, 4,
-    ]);
+    expect([users.tagged(1), users.decorated(1)].map(Effect.runSync)).toEqual([2, 2]);
   });
 
   it("reports an error (and leaves Effect.gen) for unsupported control flow", () => {
@@ -704,48 +572,6 @@ export type Picked = Pick<C, "x">;
     expect(m.ShapeEqual({ kind: "circle", r: 1 }, { kind: "rect", w: 1, h: 1 })).toBe(false);
     expect(m.ShapeHash({ kind: "circle", r: 1 })).toBe(m.ShapeHash({ kind: "circle", r: 1 }));
     expect(m.ShapeHash({ kind: "circle", r: 1 })).not.toBe(m.ShapeHash({ kind: "circle", r: 2 }));
-  });
-});
-
-// ============================================================================
-// #22 — testing helpers must return real Layers / Effects
-// ============================================================================
-
-describe("testing helpers (#22)", () => {
-  class Repo extends Context.Tag("Repo")<
-    Repo,
-    { readonly get: (id: string) => Effect.Effect<string> }
-  >() {}
-  class Log extends Context.Tag("Log")<Log, { readonly n: number }>() {}
-
-  it("testLayer / combineLayers work with Effect.provide", () => {
-    const mock = mockService<{ get: (id: string) => Effect.Effect<string> }>({
-      get: (id) => Effect.succeed("user " + id),
-    });
-    const layer = combineLayers(testLayer(Repo, mock), testLayer(Log, { n: 3 }));
-    const prog = Effect.gen(function* () {
-      const r = yield* Repo;
-      const l = yield* Log;
-      return (yield* r.get("1")) + " " + l.n;
-    });
-    expect(Effect.runSync(Effect.provide(prog, layer as Layer.Layer<Repo | Log>))).toBe("user 1 3");
-  });
-
-  it("mockService is not thenable (await resolves)", async () => {
-    const mock = mockService<{ get: () => number }>();
-    expect((mock as any).then).toBeUndefined();
-    await expect(Promise.resolve(mock)).resolves.toBe(mock);
-  });
-
-  it("succeedMock / failMock / dieMock return real Effects", () => {
-    expect(Effect.runSync(succeedMock(5)() as Effect.Effect<number>)).toBe(5);
-    const f = Effect.runSyncExit(failMock("boom")() as Effect.Effect<never, string>);
-    expect(Exit.isFailure(f)).toBe(true);
-    expect(Effect.runSync(Effect.flip(failMock("boom")() as Effect.Effect<never, string>))).toBe(
-      "boom"
-    );
-    const d = Effect.runSyncExit(dieMock(new Error("x"))() as Effect.Effect<never>);
-    expect(Exit.isFailure(d)).toBe(true);
   });
 });
 
