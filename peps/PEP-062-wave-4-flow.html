@@ -219,7 +219,7 @@
         <span style="background: var(--today)">Your code</span
         ><span style="background: var(--w2)">Pull request 1</span
         ><span style="background: var(--w3)">Pull request 2</span
-        ><span style="background: var(--w4)">There today</span>
+        ><span style="background: var(--w4)">There today, unchanged</span>
       </div>
     </header>
     <main>
@@ -263,10 +263,11 @@
           prop: "It compiles. <code>half</code> is generic in <code>F</code> and returns an <code>F&lt;number></code>.",
           inputs:
             "A function with a parameter <code>ME: MonadError&lt;F, string> = implicit()</code>.",
-          outputs: "The type that the place of the call wants.",
+          outputs: "The call, and the type that its place wants.",
           decisions:
-            "Open: does the function name its instance, or do <code>ok</code> and <code>err</code> find it by themselves? Recommended: it names it.",
-          checks: "The program in the PEP, for Either, Option, Promise and a user's own type.",
+            "Open: does the function name its instance, or do <code>ok</code> and <code>err</code> find it? Recommended: it names it. The steps below are the same either way.",
+          checks:
+            "The programs in the PEP: <code>half</code> for Either and a type of the user's own, <code>one</code> for Option and Promise.",
         },
         {
           id: "place",
@@ -275,12 +276,12 @@
           w: 340,
           h: 54,
           fill: "--w3",
-          title: "Is a type wanted here?",
+          title: "1. What is wanted?",
           tag: "annotation, return, argument, member",
           wave: "New in pull request 2 (L)",
           today: "TypeScript takes the wanted type as <code>F</code> itself.",
-          prop: "The return type <code>Kind&lt;F, number></code> is laid beside the wanted type.",
-          inputs: "The call, and the return type that the function declares.",
+          prop: "The declared return type <code>Kind&lt;F, number></code> is matched with the wanted type. From pull request 3 on, arguments are matched too.",
+          inputs: "The call, and the function's declaration.",
           outputs: "<code>F&lt;number></code> is <code>Either&lt;string, number></code>.",
           decisions:
             "An <code>F</code> that the call writes, or that the enclosing function has, is used as it is.",
@@ -294,18 +295,19 @@
           w: 340,
           h: 54,
           fill: "--w3",
-          title: "Which instance makes that type?",
-          tag: 'Either<E, this["__kind__"]> beside Either<string, number>',
+          title: "2. Which instance makes that type?",
+          tag: 'Either<E, this["__kind__"]> with Either<string, number>',
           wave: "New in pull request 2 (L)",
           today: "Instances are compared with the whole type, so none fits.",
-          prop: "Each instance's type function is matched with the wanted type. That gives <code>F = EitherF&lt;string></code>, and <code>E</code> of a generic instance.",
+          prop: "Each instance's type function is matched with the wanted type. That gives <code>F = EitherF&lt;string></code>, <code>A = number</code>, and <code>E</code> of a generic instance.",
           inputs:
             "The instances that the file has: its own, its imports', the typeclass's package's.",
-          outputs: "One instance: <code>eitherError</code>.",
+          outputs:
+            "One instance, <code>eitherError</code>, with <code>F</code> and <code>A</code>.",
           decisions:
-            "The rule of PEP-073: best match, then nearest, else an error. Types are compared by declaration.",
+            "PEP-073's rule: best match, then nearest, else an error. Types are compared by declaration, unions member by member. A type function that makes <code>A</code> itself only counts if no other fits.",
           checks:
-            "Another library's <code>Either</code> doesn't match. Two that fit equally well are an error.",
+            "Another library's <code>Either</code> doesn't match. An alias of your own does. Two that fit equally well are an error.",
         },
         {
           id: "write",
@@ -313,17 +315,19 @@
           y: 320,
           w: 340,
           h: 54,
-          fill: "--w4",
-          title: "The instance goes into the call",
-          tag: "half(4, eitherError())",
-          wave: "PEP-076, built",
-          today: "Only for a typeclass with several types.",
-          prop: "Also for a type constructor, with one type or several.",
-          inputs: "The instance.",
+          fill: "--w3",
+          title: "3a. The instance goes into the checked text",
+          tag: "half<EitherF<string>>(4, eitherError())",
+          wave: "PEP-076's step, extended in pull request 2 (L)",
+          today:
+            "PEP-076 does this for typeclasses with several types, and leaves out those with one.",
+          prop: "It is done when the type of the call's result rests on something that only the instance decides. <code>F</code> and <code>A</code> are written too.",
+          inputs: "The instance, <code>F</code> and <code>A</code>.",
           outputs: "The text that TypeScript checks. Errors still point at your code.",
-          decisions: "None here.",
+          decisions:
+            'The instance alone isn\'t enough: <code>lift("a")</code> would be an <code>Option&lt;string></code> where an <code>Option&lt;"a" | "b"></code> is wanted.',
           checks:
-            "The same in <code>build</code>, <code>watch</code>, the editor plugin and with the TypeScript 7.1 checker.",
+            "The same in <code>build</code>, <code>check --strict</code>, <code>watch</code>, the editor plugin and with the TypeScript 7.1 checker.",
         },
         {
           id: "check",
@@ -332,17 +336,18 @@
           w: 340,
           h: 54,
           fill: "--w2",
-          title: "TypeScript checks the call",
+          title: "3b. TypeScript checks the call",
           tag: "Kind<EitherF<string>, number> is Either<string, number>",
           wave: "New in pull request 1 (M)",
           today:
             "<code>Kind</code> is only a marker, so the result isn't an <code>Either</code>: TS2740.",
           prop: "<code>Kind</code> is a conditional type. TypeScript works it out once it knows <code>F</code>.",
-          inputs: "The call with its instance.",
+          inputs: "The text with the instance.",
           outputs: "The type of <code>a</code>, and TypeScript's own errors.",
           decisions:
-            "Settled by measuring: about 1% more work for TypeScript on fp and effect, and no error about depth.",
-          checks: "fp and effect on TypeScript 5.9, 6.0 and 7.1, before and after.",
+            "Measured on fp and effect: about 1% more instructions for a whole <code>tsc</code> run, 19% more types instantiated, no error about depth.",
+          checks:
+            "fp and effect on TypeScript 5.9, 6.0 and 7.1, before and after. The programs in the evidence folder.",
         },
         {
           id: "out",
@@ -351,11 +356,11 @@
           w: 340,
           h: 54,
           fill: "--w4",
-          title: "The instance's code is written in",
+          title: "4. The instance's code is written in",
           tag: 'n % 2 ? Left("odd") : Right(n / 2)',
           wave: "There today",
           today: "Works for a call that writes <code>F</code>.",
-          prop: "The same for every call that got its instance above.",
+          prop: "The same, for every call that got its instance above.",
           inputs: "The function's body and the instance's methods.",
           outputs: "JavaScript without the typeclass.",
           decisions: "None here.",
@@ -386,15 +391,16 @@
           w: 210,
           h: 54,
           fill: "--w3",
-          title: "TS9001",
+          title: "TS9001, or ambiguous",
           tag: "const s: Set<number> = half(4)",
           wave: "New text in pull request 2",
-          today: "An error for <code>MonadError&lt;Set&lt;number>, string></code>.",
-          prop: "An error for <code>MonadError&lt;F, string></code> where <code>F&lt;number></code> is <code>Set&lt;number></code>.",
-          inputs: "A wanted type that no instance makes.",
+          today: "TS9001 for <code>MonadError&lt;Set&lt;number>, string></code>.",
+          prop: "TS9001 for <code>MonadError&lt;F, string></code> where <code>F&lt;number></code> is <code>Set&lt;number></code>. If an instance makes the type but has another error type, a note names it.",
+          inputs: "A wanted type that no instance makes, or that two make equally well.",
           outputs: "The build fails.",
           decisions: "None.",
-          checks: "No output is written that throws when it runs.",
+          checks:
+            "<code>half</code> for a Set, an Option and an <code>Either&lt;number, number></code>. No output is written that throws when it runs.",
         },
         {
           id: "wrong",
@@ -403,15 +409,15 @@
           w: 210,
           h: 54,
           fill: "--w2",
-          title: "TS2322 or TS9014",
+          title: "TS2322",
           tag: "Either<string, string> = half(4)",
-          wave: "TypeScript's own, and PEP-076's",
+          wave: "TypeScript's own",
           today: "TS9001, about an instance.",
-          prop: "The element is wrong: TS2322. The error type is wrong: TS9014, which names the instance.",
-          inputs: "A wanted type with the right constructor and other types in it.",
+          prop: "TypeScript says that a <code>number</code> isn't a <code>string</code>.",
+          inputs: "A wanted type with the right constructor and another element.",
           outputs: "The build fails.",
           decisions: "None.",
-          checks: "A test for each of the two.",
+          checks: "A test for the code and its place.",
         },
       ];
       const E = [

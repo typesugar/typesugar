@@ -254,87 +254,42 @@ Waves 4–7 are smaller and can follow.
 
 ## Wave 4: the return type picks the instance
 
-**Diagram:** [flow](PEP-062-wave-4-flow.html) (open in a browser; click a step). **Status:** design, 28 December 2026. Nothing is built.
+**Diagram:** [flow](PEP-062-wave-4-flow.html) (open in a browser; click a step). **Status:** design, 28 December 2026. Nothing on `main` yet. **Open:** [does the function name its instance?](#open-does-the-function-name-its-instance)
 
 A function can be generic in the type constructor it returns. The call says which one is wanted, that gives the instance, and specialization writes the instance's code in. A missing instance is a compile error. This is how Scala does it (Dean, 28 December 2026).
 
 ```typescript
 import "typesugar/required";
 import { implicit } from "typesugar";
-import type { Either, MonadError } from "@typesugar/fp";
+import type { Either, Monad, MonadError, Option } from "@typesugar/fp";
 
 function half<F>(n: number, ME: MonadError<F, string> = implicit()): F<number> {
   return n % 2 ? ME.raiseError("odd") : ME.pure(n / 2);
 }
-
 const a: Either<string, number> = half(4); // Right(2)
+
+function one<F>(M: Monad<F> = implicit()): F<number> {
+  return M.pure(1);
+}
+const b: Option<number> = one(); // 1
+const c: Promise<number> = one(); // Promise.resolve(1)
 ```
 
-|                                            | What happens today (measured on 4a3a11bb1)                                          | After this wave                                                        |
-| ------------------------------------------ | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| `half(4)`                                  | TS9001: `F` is taken to be `Either<string, number>`, the whole type                 | `F` is `EitherF<string>`                                               |
-| `half<OptionF>(4)` for an `Option<number>` | The instance is found and written in, but TypeScript refuses the result (TS2740)    | The result is an `Option<number>`                                      |
-| `/** @impl MonadError<OptionF, void> */`   | TS9305 on the tag. [#345](https://github.com/typesugar/typesugar/pull/345) fixes it | The tag is read                                                        |
-| No instance for the wanted type            | TS9001, for a `MonadError<Set<number>, …>`                                          | TS9001, for `MonadError<F, string>` where `F<number>` is `Set<number>` |
+`half` fails with a `string`, so it is for types whose error can be a string: Either, or a result type of your own. (Validated has no MonadError; for it, a function asks for an `ApplicativeError<F, string>`.) Option and Promise can't carry one, and `half` for them is an error.
 
-### How it works
+|                                                | Today (measured on 4a3a11bb1)                                                          | After this wave                                            |
+| ---------------------------------------------- | -------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `const a: Either<string, number> = half(4)`    | TS9001: `F` is taken to be the whole type, `Either<string, number>`                    | `F` is `EitherF<string>`                                   |
+| `const b: Option<number> = one<OptionF>()`     | The instance is found and written in, but TypeScript refuses the result (TS2740)       | Works, and `one()` is enough                               |
+| `/** @impl MonadError<EffectOptionF, void> */` | TS9305 on the tag, which [#345](https://github.com/typesugar/typesugar/pull/345) fixes | The instance is found, also without a type on the constant |
+| `const s: Set<number> = half(4)`               | TS9001 for `MonadError<Set<number>, string>`                                           | TS9001 that says no type function makes `Set<number>`      |
 
-1. **`Kind<F, A>` becomes the type that it stands for.** `F<number>` is read as `Kind<F, number>`, which is only a marker today: `Kind<OptionF, number>` isn't an `Option<number>` to TypeScript. It becomes a conditional type, which TypeScript works out as soon as it knows `F`:
+### Open: does the function name its instance?
 
-   ```typescript
-   type Kind<F, A> = [F] extends [TypeFunction]
-     ? (F & { readonly __kind__: A })["_"]
-     : F & { readonly __kind__: A };
-   ```
-
-   In a generic function it stays as it is, so generic code is checked as before. What this costs and what it changes is under [Measured](#measured-the-new-kind).
-
-   The typeclasses at the root (`Functor`, `Foldable`, `SemigroupK`, …) get a member `readonly _F?: F`, which never has a value. TypeScript reads `F` from it when an instance is given where a typeclass that it extends is asked for: a `Monad<PromiseF>` for an `Applicative<F>`. Without it, `F` would be taken for `Promise<unknown>`, as `Kind<PromiseF, A>` is a `Promise<A>` by then. fp's instances have this member today, and Effect's own typeclasses have one like it.
-
-2. **The wanted type gives `F`.** TypeScript can say which type the place of a call wants: an annotation, a `return`, an argument, a member. The function's return type `Kind<F, number>` is laid beside it. For each instance of the typeclass, typesugar takes the type function's own declaration, `Either<E, this["__kind__"]>`, and matches it with `Either<string, number>`, as it matches a generic instance's `Eq<Set<A>>` with an `Eq<Set<number>>`. That gives `E` too. Types are compared by declaration, so another library's `Either` isn't this one.
-
-3. **The instance goes into the call before TypeScript checks it**, as in [PEP-076](PEP-076-finding-instances.md): `half(4, eitherError())`. TypeScript infers `F` from it and checks the result against the annotation. Where only the annotation says one of the instance's own types, that is written too, `one(eitherMonad<string>())`, by PEP-076's rule for such an instance. Best match, then nearest, else an error, as for every instance.
-
-4. **Specialization writes the instance's code in.** It does that today for a call with `F` written, and nothing changes.
-
-An `F` that the call writes (`half<OptionF>(4)`), or that an enclosing function's own parameter has, is used as it is.
-
-### Errors
-
-| Code                                        | What it says                                                                                        |
-| ------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `const s: Set<number> = half(4)`            | TS9001: no `MonadError<F, string>` where `F<number>` is `Set<number>`                               |
-| `const x = half(4)`                         | TS9001: nothing says what `half` returns here. Give `x` a type, or write `half<EitherF<string>>(4)` |
-| `const e: Either<number, number> = half(4)` | TS9014: the call has `string` where `eitherError` has `number`                                      |
-| `const e: Either<string, string> = half(4)` | TypeScript's own TS2322                                                                             |
-
-A plain editor, which doesn't have the instances, shows no error for a call with an annotation.
-
-### Measured: the new `Kind`
-
-Type checking gets about 1% dearer, and there is no "excessively deep" error (TS2589). These are fp's and effect's own sources (effect's from #345), with today's `Kind`, and with the new one, fp's instances typed as `Monad<OptionF>` and `_F`:
-
-| TypeScript | CPU instructions, today → new | Types, today → new | Peak memory, today → new |
-| ---------- | ----------------------------- | ------------------ | ------------------------ |
-| 5.9.3      | 36.25 → 36.65 billion (+1.1%) | 39,300 → 42,878    | 424 → 433 MB             |
-| 6.0.3      | 35.59 → 36.02 billion (+1.2%) | 39,302 → 42,880    | 424 → 435 MB             |
-| 7.1.2      | 5.01 → 5.05 billion (+0.8%)   | 39,057 → 42,421    | 145 → 146 MB             |
-
-Median of five runs, 28 December 2026, on a Mac under a load of 18 to 21. Check time varied more between runs than between the two forms, so instructions are given. A project of 60 files that uses fp, std and effect but no `Kind` has the same types and the same errors with both.
-
-What changes for code that uses it, the same on the three versions:
-
-- **An instance is what its typeclass says.** `optionMonad`, `eitherMonadError<string>()`, `ioMonad`, `stateMonad<number>()`, `optionTraverse` and effect's `effectOptionMonad` can all be given for a `Monad<OptionF>`, a `MonadError<EitherF<string>, string>` and so on. Today TypeScript refuses every one of these.
-- **Types are inferred from arguments once `F` is known**, by the instance or by a written `F`. With an `M: Monad<OptionF>`, `M.map(some, (n) => …)` knows that `n` is a number, where today it is `unknown`; `flatMap` and `traverse(promiseMonad)(…)` give the right types too. In a generic body, `Kind<F, A>` gives `A` as before.
-- **Hovers and errors** show `Kind<F, number>` while `F` is open, and `Option<number>` once it is known, where today they show `Kind<OptionF, number>`. An error about an open type gets two more lines, which spell out the conditional type.
-- **A published `.d.ts`** says `Option<number>` for such a value, and a project with plain `tsc` checks against it. With today's `Kind`, the same project has three false errors.
-
-### Does the function name its instance?
-
-**Open: Dean decides.** The earlier decision says that `ok(x)` and `err(e)` in a function that returns `F<A>` find the instance by themselves. The other form is Scala's, where the function names it.
+Dean decides. The [earlier decision](#decisions) says that `ok(x)` and `err(e)` find the instance by themselves in a function that returns `F<A>`. That can be read in two ways, A and C. The caller writes the same in all three.
 
 ```typescript
-// A. ok and err find the instance by themselves
+// A. Nothing in the signature
 function half<F>(n: number): F<number> {
   return n % 2 ? err("odd") : ok(n / 2);
 }
@@ -343,43 +298,117 @@ function half<F>(n: number): F<number> {
 function half<F>(n: number, ME: MonadError<F, string> = implicit()): F<number> {
   return n % 2 ? ME.raiseError("odd") : ME.pure(n / 2);
 }
+
+// C. B's signature, with ok and err as library functions that take an instance themselves
+function half<F>(n: number, ME: MonadError<F, string> = implicit()): F<number> {
+  return n % 2 ? err("odd") : ok(n / 2);
+}
 ```
 
-|                                         | A. By themselves                                                                                                                             | B. Named                         |
-| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
-| Who calls it writes                     | `const a: Either<string, number> = half(4)`                                                                                                  | The same                         |
-| What typesugar needs                    | A hidden parameter that it adds to the function, to its `.d.ts` and to every call; the typeclass and `E` have to be worked out from the body | Nothing beyond this wave         |
-| What the signature says                 | Nothing: that the function can fail, and with what, shows only in the body                                                                   | `MonadError<F, string>`          |
-| Passing another instance, as in a test  | Can't be done                                                                                                                                | `half(4, mine)`                  |
-| Other typeclasses, such as a `Monad<F>` | Need a function like `ok` for each method                                                                                                    | Work the same way                |
-| Price                                   | A second way to ask for an instance, next to `implicit()`                                                                                    | One parameter in the declaration |
+|                                         | A                                                                                                | B                                | C                                                                               |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------ | -------------------------------- | ------------------------------------------------------------------------------- |
+| For it                                  | The shortest. The error type can follow the call: a `string` for Either, a rejection for Promise | Scala's form                     | B, with names that people know                                                  |
+| What the signature says                 | Nothing: that it can fail, and with what, is only in the body                                    | `MonadError<F, string>`          | As B                                                                            |
+| What typesugar needs beyond this wave   | A hidden parameter in the function, its `.d.ts` and each call, worked out from the body          | Nothing                          | An instance for `MonadError` has to serve for `Applicative` ([limits](#limits)) |
+| Another instance, for example in a test | No                                                                                               | `half(4, mine)`                  | `half(4, mine)`                                                                 |
+| Price                                   | A second way to ask for an instance, next to `implicit()`                                        | One parameter in the declaration | `ok(x)` and `ME.pure(x)` do one job                                             |
 
-**Recommendation: B**, and no `ok` and `err`. Where the return type is one type, its own constructors do that job already (`Right(x)`, `Left(e)`), and in a generic function `ME.pure` and `ME.raiseError` do. Two more names would be a second spelling ([PEP-070](PEP-070-one-form-per-feature.md)). A shorter form for the parameter is the open question on [context bounds](#open-questions), and would serve every typeclass.
+**Recommendation: B.** C can be added later without changing a line of B. A can't: it is another kind of function. A shorter form for the parameter is the open question on [context bounds](#open-questions), and would serve every typeclass. Nothing in the pull requests below depends on the answer.
+
+### How it works
+
+**`Kind<F, A>` becomes the type that it stands for.** `F<number>` is read as `Kind<F, number>`, which is only a marker today: `Kind<OptionF, number>` isn't an `Option<number>` to TypeScript. It becomes a conditional type, which TypeScript works out as soon as it knows `F`:
+
+```typescript
+type Kind<F, A> = [F] extends [TypeFunction]
+  ? (F & { readonly __kind__: A })["_"]
+  : F & { readonly __kind__: A };
+```
+
+In a generic function it stays as it is, so generic code is checked as before. For something that isn't a type function, it is today's marker, on purpose: with `never` there, a plain editor would show errors that `typesugar check` doesn't have.
+
+Typeclasses over a type constructor extend `HigherKinded<F>`, an interface with the one member `readonly _F?: F`, which never has a value. TypeScript reads `F` from it when an instance is given where a typeclass that it extends is asked for, such as a `Monad<PromiseF>` for an `Applicative<F>`. Without it, `F` would be taken for `Promise<unknown>`. The macros don't see it, as it isn't a typeclass. Functor, Contravariant, Invariant, Foldable, SemigroupK and Semigroupal extend it, and the others through them; the guide on typeclasses tells authors to do the same.
+
+**A call is then compiled in four steps.**
+
+1. **What is wanted.** TypeScript says which type the place of the call wants: an annotation, a `return`, an argument, a member. The declared return type `Kind<F, number>` is matched with it.
+2. **Which instance.** Each instance of the typeclass names a type function, and that says what it makes: `Either<E, this["__kind__"]>`. Matching this with `Either<string, number>` gives `F = EitherF<string>`, by the rules [below](#matching-kindf-x-with-a-type). One instance is chosen as for every typeclass: best match, then nearest, else an error ([PEP-073](PEP-073-generic-instances.md)).
+3. **The check.** The instance goes into the text that TypeScript checks, with the types that the match gave: `half<EitherF<string>>(4, eitherError())`. TypeScript then judges the call, and errors point at your code ([PEP-076](PEP-076-finding-instances.md)).
+4. **Specialization** writes the instance's code in. It does this today for a call with `F` written.
+
+The types have to be written too. From the instance alone, TypeScript takes `lift("a")` for an `Option<string>` where an `Option<"a" | "b">` is wanted, and refuses it. With `lift<OptionF, "a" | "b">("a", optionMonad)` it is right. If only a callback says a type, as `B` in `change(some, (n) => n.toFixed())`, the callback's parameter gets its type in that text, and TypeScript works out `B`.
+
+PEP-076 leaves out typeclasses with one type, because it reads other types from the instance. The rule becomes: **an instance goes into the text when the type of the call's result rests on something that only the instance decides.** That covers `F` here, and PEP-076's cases as before. A call that writes `F` itself, `half<EitherF<string>>(4)`, or gets it from the enclosing function's own type parameter, is used as it is.
+
+#### Matching `Kind<F, X>` with a type
+
+One function does this, beside the matching of generic instances (`type-matching.ts`). Arguments use it as well as the wanted type: `twice(some, f)` with an `fa: F<A>` gives `F` and `A` from the type of `some`. Do-notation (Wave 2) asks the same question of a value's type, and will use the same function.
+
+- **By declaration, not by name.** Another library's `Either` isn't fp's.
+- **The declared argument first.** The type function's hole is matched with the wanted type, then `X` with what the hole got. An instance whose hole is exactly `X` beats one whose hole is only related to it. The second kind is kept for the text of an error.
+- **A union member by member.** `Either<E, A>` is a union of two interfaces, and TypeScript drops the alias's name in `Either<string, number> | undefined` and in an alias of your own. So the members are matched, by declaration. `undefined`, `null` and `PromiseLike<…>` in the wanted type that the type function doesn't make are left out: they come from an optional place, `await` or an `async` function.
+- **A bare hole last.** A type function that makes `A` itself (`Id`) fits every type, so it only counts if no other instance fits.
+
+#### Instances declared for the data type
+
+`/** @impl Monad<Option> */`, the form that the guide recommends, names no type function. In step 3, typesugar adds one at the end of the checked text and writes that: `interface F1 { readonly __kind__: unknown; readonly _: Option<this["__kind__"]> }`. The same is done for `/** @hkt */ type ArrayF = Array<_>`, which the check sees as an `Array<never>` today. The check of `@impl` can then use the same interface instead of expanding `Kind` in printed text by name (`generateHKTExpandedType`).
+
+### Errors
+
+| Code                                              | What it says                                                                                           |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `const s: Set<number> = half(4)`                  | TS9001: no `MonadError<F, string>` where `F<number>` is `Set<number>`                                  |
+| `const o: Option<number> = half(4)`               | TS9001, with a note: `optionMonadError` makes an `Option`, but its error is `void`, not `string`       |
+| `const x = half(4)`                               | TS9001: nothing says what `half` returns here. Give `x` a type, or write `half<EitherF<string>>(4)`    |
+| Two instances that fit equally well, equally near | The ambiguity error that every typeclass has, with both names                                          |
+| `const e: Either<number, number> = half(4)`       | TS9001, with a note: `F` is `EitherF<number>`, whose error is `number`, and `half` fails with `string` |
+| `const e: Either<string, string> = half(4)`       | TypeScript's own TS2322                                                                                |
+
+A plain editor doesn't know the `F<number>` form and shows TS2315 in the declaration, as today; the calls have no errors there. The editor plugin shows the errors above.
+
+### Measured: the new `Kind`
+
+Checking fp's and effect's own sources (effect's from #345), before and after pull request 1's changes to `Kind` and to fp's instances. Median of five runs; the instructions are those of the whole `tsc` run.
+
+| TypeScript | CPU instructions              | Types created   | Types instantiated     | Peak memory  |
+| ---------- | ----------------------------- | --------------- | ---------------------- | ------------ |
+| 5.9.3      | 36.25 → 36.65 billion (+1.1%) | 39,300 → 42,878 | 76,675 → 90,901 (+19%) | 424 → 433 MB |
+| 6.0.3      | 35.59 → 36.02 billion (+1.2%) | 39,302 → 42,880 | 76,676 → 90,902 (+19%) | 424 → 435 MB |
+| 7.1.2      | 5.01 → 5.05 billion (+0.8%)   | 39,057 → 42,421 | 76,671 → 90,501 (+18%) | 145 → 146 MB |
+
+There is no "excessively deep" error (TS2589). A project that doesn't use `Kind` has the same types and errors as before.
+
+What code that uses it gets, the same on the three versions ([programs and results](reviews/2026-12-return-type-instances/README.md)):
+
+- **An instance is what its typeclass says.** `optionMonad` can be given for a `Monad<OptionF>`, and so on for every instance of fp and effect. TypeScript refuses that today.
+- **Types are inferred from arguments once `F` is known.** With an `M: Monad<OptionF>`, `M.map(some, (n) => …)` knows that `n` is a number, where today it is `unknown`.
+- **Hovers, errors and a published `.d.ts`** say `Option<number>` where they say `Kind<OptionF, number>` today. The test project that uses such a package with plain `tsc` has no false errors, where it has three today. An error about an open `Kind<F, number>` gets two more lines, which spell out the conditional type.
 
 ### Pull requests
 
-| #   | What                                                                                                                                                                                                                                                        | Size | Needs             |
-| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- | ----------------- |
-| 1   | `Kind<F, A>` is worked out by TypeScript. fp's instances are typed as what they are, `Monad<OptionF>`, and the copies of the typeclasses that stood in for that go. Gate: type checking of fp and effect costs at most 3% more instructions, with no TS2589 | M    | #345              |
-| 2   | The wanted type gives `F`, with the errors above, in `build`, `check --strict`, `watch`, the editor plugin and the TypeScript 7.1 checker                                                                                                                   | L    | 1                 |
-| 3   | The typeclasses from Functor to MonadError move to std, and fp re-exports them. `MonadThrow<F>` and `ApplicativeThrow<F>`. Instances for Either, Option, Validated and Promise                                                                              | M    | 1, PEP-073 Wave 2 |
-| 4   | The lookup of an intrinsic by its bare name goes. Guides, and an example that `docs/examples` runs                                                                                                                                                          | S    | 2, 3              |
+| #   | What                                                                                                                                                                                                                                                                                                                                    | Size | Needs                                                      |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- | ---------------------------------------------------------- |
+| 1   | The new `Kind`, and `HigherKinded<F>`. fp's instances get their real types, `Monad<OptionF>`, and the copies that stood in for them go. `Apply<F, A>` goes, as `Kind` does its job. Guides and `docs/ANALYSIS-language-design.md`. Gate, on fp and effect: at most 3% more instructions, at most 25% more types instantiated, no TS2589 | M    | [#345](https://github.com/typesugar/typesugar/pull/345)    |
+| 2   | The wanted type gives `F` and `A`, with the errors above, in `build`, `check --strict`, `watch`, the editor plugin and with the TypeScript 7.1 checker. Either's generic instances get their `@impl` tags. Guide, and an example in `docs/examples`                                                                                     | L    | 1, [#381](https://github.com/typesugar/typesugar/pull/381) |
+| 3   | Arguments give `F` and `A` through the same match                                                                                                                                                                                                                                                                                       | M    | 2                                                          |
+| 4   | Instances for the data type, and `@hkt` types, are type functions before the check. The expansion of `Kind` in printed text goes                                                                                                                                                                                                        | M    | 2                                                          |
+| 5   | The instances of ApplicativeError and MonadError in the [table under Decisions](#decisions) that are missing: Option, Validated, Promise. `MonadThrow<F>` and `ApplicativeThrow<F>`, aliases for an `unknown` error                                                                                                                     | S    | 2                                                          |
+| 6   | The lookup of an intrinsic by its bare name in `specialization.ts` goes                                                                                                                                                                                                                                                                 | S    | Nothing                                                    |
 
-The old mechanism (`registerResultSource`, `ResultAlgebra`) is removed in a pull request of its own.
+The old mechanism (`registerResultSource`, `ResultAlgebra`) is removed in a pull request of its own, `remove-result-algebra`. The typeclasses move from fp to std with the data types, in Wave 2 of this PEP. Neither package has a `Result` type yet; it gets its instance when Wave 2 adds it.
 
-**Result has no instance yet**: neither std nor fp has such a type. It gets one when Wave 2 of this PEP adds it. A user's or another library's result type takes part by declaring a type function and an instance.
+**To settle before pull request 5:** one function that fails with a `string` for both Either and Promise. `MonadError<F, string>` can't be had for Promise, because its `handleErrorWith` would promise a `string` that a rejection needn't be. `MonadThrow` doesn't help, as its error is `unknown`. A typeclass that can only fail, with `raiseError` and no handler (Cats has it as `Raise`), would. Recommended, but Dean's choice.
 
 ### Limits
 
-- **An argument doesn't say `F`.** In `twice(fa: F<A>, f: (a: A) => A, F: Functor<F> = implicit())`, TypeScript can't work out `A` from an `Option<number>`, even with the instance in the call. Write `twice<OptionF, number>(…)`, as today.
-- **A user's own typeclass without `_F`:** typesugar writes `F` where TypeScript would infer another one, as PEP-076 does. Who passes the instance of a subtypeclass by hand has to write it: `lift<PromiseF>(4, promiseMonad)`.
-- **One function doesn't serve both an error type of its own and Promise.** A Promise's error is `unknown`, and a handler for a `string` can't take that. A function for both asks for a `MonadThrow<F>`.
-- **In an `async` function, `return half(4)` wants the value inside the promise.** For `F` as Promise, write `half<PromiseF>(4)`.
+- **Only the typeclass that is asked for is looked at.** An `eitherMonadError` in scope doesn't serve for an `Applicative<F>` until Wave 5 of PEP-073. fp has a `Monad` instance for Option and none for `Applicative`, so a function that asks for an `Applicative<F>` is an error for it. Ask for the `Monad<F>` until then.
+- **In an `async` function, `return one()` wants what is inside the promise.** For the promise itself, write `one<PromiseF>()`.
+- **A typeclass of your own that doesn't extend `HigherKinded<F>`:** typesugar writes `F`, so its calls work. If you pass the instance of a subtypeclass by hand, write `F` too: `lift<PromiseF, number>(4, promiseMonad)`.
 
 ### Risks
 
-- fp avoids `Monad<OptionF>` today for "excessively deep" types. The measurement above doesn't show that error, but a user's deeper types might. The marker could come back then, with typesugar writing the type of the result into the call.
-- A user's code may rely on `Kind<OptionF, number>` having the member `__kind__`. The changeset says so.
+- **Deep types.** Comments in `@typesugar/macros` say that an earlier `Kind`, which TypeScript worked out always and not only for a known `F`, gave "excessively deep" errors, and `docs/ANALYSIS-language-design.md` that it was slow. This one does neither on fp and effect, but a user's deeper types might. The marker could come back then, with typesugar writing the type of the result into the checked text.
+- **`__kind__`.** Code may rely on `Kind<OptionF, number>` having that member. The changeset says that it no longer does.
 
 ## Decisions
 
