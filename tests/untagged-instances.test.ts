@@ -311,7 +311,7 @@ function summon(imports: readonly string[], types: readonly string[]) {
       moduleResolution: ts.ModuleResolutionKind.Bundler,
       strict: true,
       skipLibCheck: true,
-      types: [],
+      types: ["node"], // sql has an instance for Buffer
     },
     [file],
     {

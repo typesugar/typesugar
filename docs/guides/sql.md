@@ -986,9 +986,11 @@ instances have been tested with the driver, but not yet on a MySQL server.
 Without the entry's import, the call is an error ([TS9001](/errors/TS9001)). A pool passed to
 `fromConnection` is one too, because statements in a transaction could then run on different connections.
 
+<!-- remove-in 0.7.0: "isn't reported, and throws when it runs"; without DbConnection's overloads it is TS9018 -->
+
 The instance goes into a call. To give the function to other code, write one that calls it:
-`(pool: Pool) => Transactor.fromPool(pool)`. `Transactor.fromPool` itself, where a function that takes a
-pool is wanted, isn't reported, and throws when it runs.
+`(pool: Pool) => Transactor.fromPool(pool)`. `Transactor.fromPool` or `Transactor.fromConnection` itself,
+where a function that takes only the pool or client is wanted, isn't reported, and throws when it runs.
 
 **Pass the instance yourself**, the name in the last two columns, as the second argument:
 `Transactor.fromPool(new pg.Pool(), pgPool)`, with `pgPool` from `@typesugar/sql/pg`, in two cases:

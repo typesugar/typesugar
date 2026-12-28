@@ -53,6 +53,7 @@
 // `Get`, `Put` and `Meta` each have one instance per type with an `@impl` tag, which `summon` and
 // `= implicit()` find. `int`, `dateOnly` and `uuid` would be a second one for their type, and `json`
 // is for `unknown`: those are passed by hand.
+// `array` has the tag too: it makes an array's instance from its element's.
 
 // ============================================================================
 // SQL Types
