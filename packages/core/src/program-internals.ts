@@ -18,6 +18,15 @@ export const collectedFrom = (file: ts.SourceFile) =>
     readonly ambientModuleNames?: readonly string[];
   };
 
+/**
+ * Has a file an `export as namespace X`? One that isn't parsed yet (transformer's lazy-file.ts) says
+ * so itself.
+ */
+export function isAlsoGlobal(file: ts.SourceFile): boolean {
+  const { isAlsoGlobal: known } = file as { readonly isAlsoGlobal?: boolean };
+  return known ?? file.statements.some(ts.isNamespaceExportDeclaration);
+}
+
 /** The names of the modules that a script declares. TypeScript only collects a declaration file's. */
 export function modulesDeclaredIn(file: ts.SourceFile): readonly string[] {
   if (file.isDeclarationFile) return collectedFrom(file).ambientModuleNames ?? [];

@@ -7,7 +7,7 @@
 import { describe, it, expect } from "vitest";
 import * as ts from "typescript";
 import { transformCode } from "@typesugar/transformer-core";
-import { mainOf } from "./external-types-harness.js";
+import { mainOf, typecheck } from "./external-types-harness.js";
 
 const ROOT = "/virtual-implicit";
 
@@ -1082,6 +1082,20 @@ export function outer(
     expect(errors).toEqual([]);
   });
 
+  it.each([
+    ["an object literal", "{ s: string }", '{ s: "x" }'],
+    ["a function", "(n: number) => string", "(n: number) => String(n)"],
+  ])("for the value of %s", (_what, own, value) => {
+    const { errors } = transform({
+      "main.ts": `${HEAD}
+const value = ${value};
+function f<A>(a: A, S: Show<A> = implicit()): string { return S.show(a); }
+export function outer(S: Show<${own}> = implicit()): string { return f(value); }
+`,
+    });
+    expect(errors).toEqual([]);
+  });
+
   it("a value of type unknown isn't one of type any, whatever else the call passes", () => {
     const r = results(`${HEAD}
 /** @impl Show<unknown> */
@@ -1343,20 +1357,35 @@ export const r = () => new Job().run();
     expect(t.errors.join("\n")).toContain("the implicit parameter 'S' can't be filled");
   });
 
-  it.each([
-    ["of a call's result", "[number, number?]"],
-    ["that may pass the instance", "[number, number?, Show<number>?]"],
-  ])("a spread %s that leaves two or more parameters open is an error", (what, type) => {
-    const spread = what === "of a call's result" ? "args()" : "list";
+  it("a spread that may pass the instance, and what comes before it", () => {
+    const r = results(`${HEAD}
+const o = { f(a: number, b = 7, S: Show<number> = implicit(), c = 8): string { return S.show(a) + "," + b + "," + c; } };
+const wrap = (...args: [number, number?, Show<number>?, number?]): string => o.f(...args);
+export const r = [wrap(1), wrap(2, 3), wrap(4, 5, { show: () => "mine" }, 6)];
+`);
+    expect(r).toEqual(["num:1,7,8", "num:2,3,8", "mine,5,6"]);
+  });
+
+  it("a spread of a call's result that leaves two or more parameters open is an error", () => {
     const t = transform({
       "main.ts": `${HEAD}
 function f(a: number, b?: number, S: Show<number> = implicit()): string { return S.show(a); }
-const list: ${type} = [1];
-const args = (): ${type} => list;
-export const r = f(...${spread});
+const args = (): [number, number?] => [1];
+export const r = f(...args());
 `,
     });
     expect(t.errors.join("\n")).toContain("the implicit parameter 'S' can't be filled");
+  });
+
+  it("nothing for the parameters after the instance", () => {
+    const r = results(`${HEAD}
+const o = {
+  rest(S: Show<number> = implicit(), ...xs: number[]): string { return xs.map((x) => S.show(x)).join(); },
+  count(S: Show<number> = implicit(), n = 1): string { return S.show(arguments.length); },
+};
+export const r = [o.rest(), o.count()];
+`);
+    expect(r).toEqual(["", "num:1"]);
   });
 });
 
@@ -1579,7 +1608,7 @@ export const r = [f(1), f(1, showNumber)];
 `,
     });
     expect(errors).toHaveLength(1);
-    expect(errors[0]).toContain("The overload that is called doesn't have '= implicit()'");
+    expect(errors[0]).toContain("The overload that is called doesn't say that calls fill it in");
   });
 
   it.each([
@@ -1725,11 +1754,15 @@ declare const dog: Dog;
     ["summon<Handler<string, []>>()", "Handler<string, []>"],
     ["summon<Handler<string, never[]>>()", "Handler<string, never[]>"],
     ["summon<Handler<string, null[]>>()", "Handler<string, null[]>"],
-    ["call<Dog, null>(dog, null)", "Handler<Dog, null>"],
     ["one(dog)", "Handler<Dog, null>"],
     ["new Late().run()", "Handler<Dog, undefined>"],
   ])("has no instance for another type: %s", (expression, type) => {
     expect(use(expression).said).toContain(`[TS9001] No instance found for \`${type}\``);
+  });
+
+  it("which the argument says, if it is that type", () => {
+    const { said } = use("call<Dog, null>(dog, null)");
+    expect(said).toContain("[TS9014] This call has `null` where `text` has `string`");
   });
 
   it.each([
@@ -1763,7 +1796,7 @@ export function none<A, B = []>(a: A, H: Handler<A, B> = implicit()): B { return
 export function opt<A, B = null>(a: A, b?: B, H: Handler<A, B> = implicit()): B { return H.run(a); }
 export function prop<A, B = null>(a: A, o: { v?: B }, H: Handler<A, B> = implicit()): B { return H.run(a); }
 export function limit<A, B extends null>(a: A, H: Handler<A, B> = implicit()): B { return H.run(a); }
-export function list<A, B = null>(a: A, bs: B[], H: Handler<A, B> = implicit()): B { return H.run(a); }
+export function lists<A, B = null>(a: A, bs: B[], H: Handler<A, B> = implicit()): B { return H.run(a); }
 export function some<A, B>(a: A, bs: Exclude<B, null>[], H: Handler<A, B> = implicit()): B { return H.run(a); }
 export function made<A, B>(a: A, f: () => B, H: Handler<A, B> = implicit()): B { return H.run(a); }
 export function done<A, B>(a: A, f: (b: B) => void, H: Handler<A, B> = implicit()): B { return H.run(a); }
@@ -1776,40 +1809,50 @@ export function parted<A, B>(a: A, f: (b: B) => void, b?: B, H: Part<A, B> = imp
 `;
   const inForms = (line: string) => mainOf({ "main.ts": `${FORMS}${PART}${line}\n` });
 
+  // What the arguments don't say, the only instance does (PEP-076).
   it.each([
-    ["a default", "export const r = dflt(dog);", "Handler<Dog, null>"],
-    ["a default undefined", "export const r = undef(dog);", "Handler<Dog, undefined>"],
-    ["a default []", 'export const r = none("a");', "Handler<string, []>"],
-    ["a default, without the argument", "export const r = opt(dog);", "Handler<Dog, null>"],
-    ["a default, without the property", "export const r = prop(dog, {});", "Handler<Dog, null>"],
-    ["a constraint", "export const r = limit(dog);", "Handler<Dog, null>"],
-    ["a variable's type", "export const r: null = get(dog);", "Handler<Dog, null>"],
-    ["a property's type", "export const r: { v: null } = { v: get(dog) };", "Handler<Dog, null>"],
-    ["a parameter's type", "export const r = ((x: null) => x)(get(dog));", "Handler<Dog, null>"],
-    ["a result's type", "export function f(): null { return get(dog); }", "Handler<Dog, null>"],
-    ["a result never", "export function f(): never { return get(dog); }", "Handler<Dog, never>"],
+    ["a default", "export const r: string = dflt(dog);"],
+    ["a default undefined", "export const r: string = undef(dog);"],
+    ["a default []", 'export const r: string[] = none("a");'],
+    ["a default, without the argument", "export const r: string = opt(dog);"],
+    ["a default, without the property", "export const r: string = prop(dog, {});"],
+    ["a default that a callback takes", "export const r: string = doneOr(dog, (b) => {});"],
+  ])("has the one there is, whatever type comes from %s", (_, line) => {
+    const { said, code } = inForms(line);
+    expect(said).not.toContain("error");
+    expect(typecheck({ "main.ts": code })).toEqual([]);
+  });
+
+  it.each([
+    ["a variable's type", "export const r: null = get(dog);", "null"],
+    ["a property's type", "export const r: { v: null } = { v: get(dog) };", "null"],
+    ["a parameter's type", "export const r = ((x: null) => x)(get(dog));", "null"],
+    ["a result's type", "export function f(): null { return get(dog); }", "null"],
+    ["a result never", "export function f(): never { return get(dog); }", "never"],
+    ["a promise's result", "export async function f(): Promise<void> { return get(dog); }", "void"],
+    ["an assertion", "export const r = get(dog) as null;", "null"],
+  ])("has the one there is, and TypeScript says that it isn't %s", (_, line, type) => {
+    const { said, code } = inForms(line);
+    expect(said).not.toContain("error");
+    const [error, ...more] = typecheck({ "main.ts": code });
+    expect(error).toMatch(new RegExp(`ype 'string' .*'${type}'`));
+    expect(more).toEqual([]);
+  });
+
+  it.each([
+    ["", "export const r = done(dog, (b: null) => {});", "text` has `string"],
+    [", beside []", "export const r = both(dog, [], (b: null) => {});", "text` has `string"],
     [
-      "a promise's result",
-      "export async function f(): Promise<void> { return get(dog); }",
-      "Handler<Dog, void | PromiseLike<void>>",
-    ],
-    ["an assertion", "export const r = get(dog) as null;", "Handler<Dog, null>"],
-    ["what a callback takes", "export const r = done(dog, (b: null) => {});", "Handler<Dog, null>"],
-    [
-      "what a callback takes, beside []",
-      "export const r = both(dog, [], (b: null) => {});",
-      "Handler<Dog, null>",
-    ],
-    [
-      "what a callback takes, for an instance that can give more",
+      ", for an instance that can give more",
       "parted(dog, (b: null) => {});",
-      "Part<Dog, null>",
+      "part` has `string | null",
     ],
-    [
-      "a default that a callback takes",
-      "export const r = doneOr(dog, (b) => {});",
-      "Handler<Dog, null>",
-    ],
+  ])("isn't for another type that a callback takes%s", (_, line, has) => {
+    expect(inForms(line).said).toContain(`[TS9014] This call has \`null\` where \`${has}\``);
+  });
+
+  it.each([
+    ["a constraint", "export const r = limit(dog);", "Handler<Dog, null>"],
     [
       "a result, beside a parameter of the function",
       "export function f<A, T>(a: A, H: Handler<A, T> = implicit()): null { return get(a); }",
@@ -1830,9 +1873,9 @@ export function parted<A, B>(a: A, f: (b: B) => void, b?: B, H: Part<A, B> = imp
     ["a result unknown", "export const r: unknown = get(dog);"],
     ["a result void", "export const r = (): void => get(dog);"],
     ["a result readonly", 'export const r: readonly string[] = get("a");'],
-    ["an empty list", "export const r = list(dog, []);"],
+    ["an empty list", "export const r = lists(dog, []);"],
     ["an empty list of a type that isn't followed", "export const r = some(dog, []);"],
-    ["an empty list and a result", "export const r: null = list(dog, []);"],
+    ["an empty list and a result", "export const r: null = lists(dog, []);"],
     ["an argument undefined", "export const r = opt(dog, undefined);"],
     ["a property null", "export const r = prop(dog, { v: null });"],
     ["an empty value, for an instance that can give more", "parted(dog, () => {}, null);"],

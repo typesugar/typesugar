@@ -6,7 +6,8 @@
 
 import * as ts from "typescript";
 import { isSyntheticNode } from "@typesugar/core";
-import { isTypeReference, matchTypeParameters, mentions } from "./type-arguments.js";
+import { matchTypeParameters, mentions } from "./type-arguments.js";
+import { isTypeReference } from "./same-type.js";
 
 /** Reports `type` for a place of `parameter`: undefined when it isn't known. */
 type Report = (parameter: ts.Type, type: ts.Type | null | undefined, taken: boolean) => void;
