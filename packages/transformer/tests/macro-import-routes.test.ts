@@ -174,6 +174,21 @@ export const same = [summon<Eq<P>>().equals(new P(1), new P(1)), new P(1) === ne
       expect(of("T.derive", `import { T } from "./${file}";`)).toBe(through);
       expect(of("U.derive", `import { T as U } from "./${file}";`)).toBe(through);
     }
+    const held = of("N.derive", `import * as T from "typesugar";\nconst N = T;`);
+    expect(held.replace("const N = T;\n", "")).toBe(through);
+  });
+
+  it.each([
+    ["a constant", `import * as C from "@typesugar/contracts";\nconst N = C;`],
+    ["another file's constant", `import { N } from "./held";`],
+  ])("held in %s", (_how, imports) => {
+    const t = transformAll({
+      ...code("N.invariant", imports),
+      "held.ts": `import * as C from "@typesugar/contracts";\nexport const N = C;\n`,
+    });
+    expect(transformErrors(t)).toEqual({});
+    expect(t.code["main.ts"]).toContain("never negative");
+    expect(t.code["main.ts"]).not.toContain("@N.");
   });
 
   it("is TypeScript's own for a member that has a macro's name", () => {

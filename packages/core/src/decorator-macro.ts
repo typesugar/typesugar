@@ -88,28 +88,40 @@ export function typesugarDecoratorName(
 }
 
 /**
- * The macro that `T.derive` names, with an import of the namespace `T`, or `config.when`, with an import of
- * the object `config`. The second is registered as `config.when`.
+ * The macro that `T.derive` names, with a namespace `T`, or `config.when`, with an import of the object
+ * `config`. The second is registered as `config.when`.
  */
 function memberMacro(
   checker: ts.TypeChecker,
   { expression: object, name: { text: member } }: MacroCallee & ts.PropertyAccessExpression
 ): DecoratorMacro | undefined {
   const binding = isSyntheticNode(object) ? undefined : checker.getSymbolAtLocation(object);
-  if (!binding || !(binding.flags & ts.SymbolFlags.Alias)) return undefined;
+  if (!binding) return undefined;
   const file = object.getSourceFile();
-  // Also one that another file passes on: `export * as T from "typesugar"`.
-  const isNamespace =
-    binding.getDeclarations()?.some(ts.isNamespaceImport) || // its module may not resolve
-    (checker.getAliasedSymbol(binding).flags & ts.SymbolFlags.ValueModule) !== 0;
-  if (!isNamespace) {
-    const steps = importSteps(checker, file, binding);
-    return macroAmong(steps, (exported) => `${exported}.${member}`);
+  const namespace = namespaceOf(checker, binding, object);
+  if (binding.flags & ts.SymbolFlags.Alias) {
+    // The module of an `import * as T` may not resolve.
+    const isNamespace = namespace || binding.getDeclarations()?.some(ts.isNamespaceImport);
+    const macro = isNamespace
+      ? macroAmong(importSteps(checker, file, binding, member), () => member)
+      : macroAmong(importSteps(checker, file, binding), (exported) => `${exported}.${member}`);
+    if (macro) return macro;
   }
-  const macro = macroAmong(importSteps(checker, file, binding, member), () => member);
-  if (macro) return macro;
-  const exported = checker.tryGetMemberInModuleExports(member, checker.getAliasedSymbol(binding));
+  const exported = namespace && checker.tryGetMemberInModuleExports(member, namespace);
   return exported && macroAmong(importSteps(checker, file, exported));
+}
+
+/** The module that `symbol`, used at `at`, is a namespace of: an import, or a value (`const N = T`). */
+function namespaceOf(
+  checker: ts.TypeChecker,
+  symbol: ts.Symbol,
+  at: ts.Node
+): ts.Symbol | undefined {
+  const isAlias = (symbol.flags & ts.SymbolFlags.Alias) !== 0;
+  const meant = isAlias ? checker.getAliasedSymbol(symbol) : symbol;
+  const isVariable = (meant.flags & ts.SymbolFlags.Variable) !== 0;
+  const module = isVariable ? checker.getTypeOfSymbolAtLocation(meant, at).symbol : meant;
+  return module && module.flags & ts.SymbolFlags.ValueModule ? module : undefined;
 }
 
 /** Is `name` that of the derive macro, or its older one? */

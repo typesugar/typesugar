@@ -21,7 +21,7 @@ A macro used where it isn't expanded is an error, TS9236: `const now = comptime`
 
 New for macro authors: `mustExpand: true` says that a macro's function only throws, or does nothing, when it runs. Without it nothing changes for your macro.
 
-`@T.derive(Eq)` derives where another file passes the namespace on, with `export * as T from "typesugar"`. It did nothing.
+A decorator through a namespace works where a constant holds the namespace (`const N = T`), and `@T.derive(Eq)` also where another file passes it on, with `export * as T from "typesugar"`. They did nothing.
 
 A function that a file exports under a macro's name (`export { parse as is } from "@typesugar/validate"`) is no longer taken for that macro.
 
