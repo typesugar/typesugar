@@ -23,10 +23,10 @@ import {
 } from "@typesugar/core";
 import {
   adviceFor,
-  declarationOf,
-  importedName,
+  alone,
   isOfProject,
   isSameTarget,
+  lineFor,
   textInFile,
   type Advice,
   type Target,
@@ -88,6 +88,7 @@ import { instanceOfOtherCopy, type AskedIn } from "./instances-elsewhere.js";
 import type { DerivationResult, FailedField } from "./auto-derive.js";
 import type { ImportedName } from "./supposed.js";
 import { typeclassArguments } from "./type-arguments.js";
+import { importedName } from "./names-in-file.js";
 import { hasParameter } from "./type-matching.js";
 import { sameTypeclassRef, type TypeclassRef } from "./typeclass-identity.js";
 import { isHktTypeclass } from "./typeclass-index.js";
@@ -147,7 +148,7 @@ export function reportAmbiguous(
     : `${all} for ${listed([...new Set(types.flat())])}`;
   const { place } = candidates[0];
   const isGeneric = candidates.some((c) => c.resolved.generic);
-  const declared = declarationOf(ctx, typeclass, type, candidates[0], isGeneric ? "(…)" : "");
+  const declared = declarationHere(ctx, sought, candidates[0]);
   const such = declared ? `, such as ${declared}` : "";
   const declare = `Declare the one to use in this file${such}`;
   const forWhole = covers ? `, or declare one for ${typeclass.name}<${type}>${such}` : "";
@@ -170,6 +171,18 @@ export function reportAmbiguous(
     });
   for (const note of notes) builder.note(note);
   builder.note(`${names} are ${areFor}, and ${all} ${came}`).help(help).emit();
+}
+
+/** The line that has `instance` used for `sought` in the file, with what to import first. */
+function declarationHere(
+  ctx: MacroContext,
+  { typeclass, type, others }: InstanceType,
+  instance: PlacedInstance
+): string | undefined {
+  const types = [type, ...(others?.types ?? [])];
+  const line = lineFor(ctx, { typeclass, types }, alone(instance));
+  if (!line) return undefined;
+  return line.first.length > 0 ? `${line.text} (first ${line.first.join(" and ")})` : line.text;
 }
 
 /** `eqMaybe ("./maybe.js") is for X | undefined`. */
@@ -610,9 +623,8 @@ function addedParameterText(
 /** The values that would be the instance if they had a tag. */
 export function untaggedText(ctx: MacroContext, sought: InstanceType | undefined): FailureText {
   if (!sought) return { notes: [] };
-  const type = typesText(ctx, sought);
   const declare = (i: PlacedInstance): string | undefined => {
-    const line = declarationOf(ctx, sought.typeclass, type, i);
+    const line = declarationHere(ctx, sought, i);
     return line && `Declare it here: ${line}`;
   };
   return lacksTagText(ctx, untaggedInstances(ctx, sought), soughtText(ctx, sought), declare);

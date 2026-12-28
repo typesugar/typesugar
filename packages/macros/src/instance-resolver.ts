@@ -238,7 +238,7 @@ function getImportMap(
 function addImport(
   ctx: Pick<MacroContext, "typeChecker" | "program" | "sourceFile">,
   entries: ImportMapEntry[],
-  { name, module: specifier, isDefault }: ImportedName
+  { name, module: specifier, isDefault, typeOnly = false }: ImportedName
 ): void {
   let entry = entries.find((e) => e.specifier === specifier);
   if (!entry) {
@@ -248,7 +248,7 @@ function addImport(
     entry = { specifier, resolvedPath: file.fileName, module, namedImports: [] };
     entries.push(entry);
   }
-  const binding = { exportName: isDefault ? "default" : name, localName: name, typeOnly: false };
+  const binding = { exportName: isDefault ? "default" : name, localName: name, typeOnly };
   if (isDefault) entry.defaultImport ??= binding;
   else entry.namedImports.unshift(binding);
 }

@@ -19,6 +19,8 @@ export interface ImportedName {
   readonly module: string;
   /** `import name from`. */
   readonly isDefault?: boolean;
+  /** `import type { name }`. */
+  readonly typeOnly?: boolean;
 }
 
 export interface Supposed {

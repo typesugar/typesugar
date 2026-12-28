@@ -6,17 +6,31 @@
  */
 
 import * as ts from "typescript";
-import { aliased, importOf, topLevelNames, typeclassRefOfSymbol } from "@typesugar/core";
-import { nameOf, type PlacedInstance } from "./instance-lookup.js";
+import {
+  aliased,
+  importOf,
+  modulesExporting,
+  resolveModuleInProgram,
+  topLevelNames,
+  typeclassRefOfSymbol,
+} from "@typesugar/core";
+import { isDefaultExport, nameOf, type PlacedInstance } from "./instance-lookup.js";
 import { importedModules, type AskingContext } from "./instance-resolver.js";
-
+import type { ImportedName } from "./supposed.js";
 import { typeclassArguments } from "./type-arguments.js";
 import { sameTypeclassRef, type TypeclassRef } from "./typeclass-identity.js";
 
 const { Alias, Namespace, Type, Value } = ts.SymbolFlags;
 
+/** What a line can call something: `lib.Eq`. */
+export interface WrittenName {
+  readonly text: string;
+  /** What to import first, if the file has no name for it. */
+  readonly from?: ImportedName;
+}
+
 /** The name at the top of the file for what `isIt`, a type or a value (`meaning`). */
-function nameInFile(
+function ownNameFor(
   { typeChecker: checker, sourceFile }: AskingContext,
   meaning: ts.SymbolFlags,
   isIt: (symbol: ts.Symbol) => boolean
@@ -42,35 +56,39 @@ function nameInFile(
   return undefined;
 }
 
-/** A typeclass as a line can write it, with the module to import it from first, if the file has no name for it. */
-export interface TypeclassName {
-  readonly name: string;
-  readonly module?: string;
-}
-
 /** How the top of the file can write `typeclass`. Undefined if nothing that it can import has it. */
 export function typeclassNameIn(
   ctx: AskingContext,
   typeclass: TypeclassRef
-): TypeclassName | undefined {
+): WrittenName | undefined {
   const { typeChecker: checker, program, sourceFile } = ctx;
   const isIt = (symbol: ts.Symbol): boolean => {
     const ref = typeclassRefOfSymbol(checker, symbol);
     return !!ref && sameTypeclassRef(ref, typeclass) && takesTheSame(checker, symbol, ref);
   };
-  const own = nameInFile(ctx, Type, isIt);
-  if (own) return { name: own };
+  const own = ownNameFor(ctx, Type, isIt);
+  if (own) return { text: own };
   // A name that the file, or the host, has for something else would hide that.
   const free = ({ name }: ts.Symbol): string | undefined =>
     name !== "default" && !checker.resolveName(name, sourceFile, Type | Value | Namespace, false)
       ? name
       : undefined;
-  // `import "@typesugar/std/syntax/eq/ops"` is there for what it does, though it has the type too.
-  for (const { module, specifier } of importedModules(ctx).filter((m) => m.namedImports.length)) {
-    const exported = checker.getExportsOfModule(module).find((e) => isIt(e) && free(e));
-    if (exported) return { name: exported.name, module: specifier };
+  const imported = (name: string, module: string): WrittenName => ({
+    text: name,
+    from: { name, module, typeOnly: true },
+  });
+  const modules = [
+    ...modulesExporting(program, sourceFile, typeclass.name),
+    ...importedModules(ctx).map((m) => m.specifier),
+  ];
+  for (const module of modules) {
+    const file = resolveModuleInProgram(program, module, sourceFile);
+    const symbol = file && checker.getSymbolAtLocation(file);
+    const exported = symbol && checker.getExportsOfModule(symbol).find((e) => isIt(e) && !!free(e));
+    if (exported) return imported(exported.name, module);
   }
-  return typeclass.symbol && importOf(program, checker, sourceFile, typeclass.symbol, free);
+  const from = typeclass.symbol && importOf(program, checker, sourceFile, typeclass.symbol, free);
+  return from && imported(from.name, from.module);
 }
 
 /** False for `type EqPoint = Eq<Point>`, which isn't the typeclass, only an application of it. */
@@ -84,16 +102,31 @@ function takesTheSame(checker: ts.TypeChecker, symbol: ts.Symbol, typeclass: Typ
   return own.length === given.length && own.every((param, i) => param === given[i]);
 }
 
-/** What the file calls `instance`: {@link nameOf}, or `lib.ordPoint` with `import * as lib`. */
-export function instanceNameIn(ctx: AskingContext, instance: PlacedInstance): string {
+/**
+ * How the file can write `instance`: its {@link nameOf}, or `lib.ordPoint` with `import * as lib`.
+ * Undefined if nothing that it can import has it.
+ */
+export function instanceNameIn(
+  ctx: AskingContext,
+  instance: PlacedInstance
+): WrittenName | undefined {
   const { typeChecker: checker } = ctx;
+  if (instance.place <= 2) return { text: nameOf(instance) };
   const { exportName, importSpecifier } = instance.resolved;
   const [base, ...rest] = exportName.split(".");
-  const from =
-    instance.place > 2 && importedModules(ctx).find((m) => m.specifier === importSpecifier);
-  const target = from
-    ? aliased(checker, checker.tryGetMemberInModuleExports(base, from.module))
-    : undefined;
-  const name = target && nameInFile(ctx, Value, (s) => aliased(checker, s) === target);
-  return name ? [name, ...rest].join(".") : nameOf(instance);
+  const module = importedModules(ctx).find((m) => m.specifier === importSpecifier)?.module;
+  const target = module && aliased(checker, checker.tryGetMemberInModuleExports(base, module));
+  const own = target && ownNameFor(ctx, Value, (s) => aliased(checker, s) === target);
+  if (own) return { text: [own, ...rest].join(".") };
+  const from = importedName(instance);
+  return from && { text: nameOf(instance), from };
+}
+
+/** What to import to have the name of `instance`. */
+export function importedName(instance: PlacedInstance): ImportedName | undefined {
+  const { exportName, importSpecifier: module } = instance.resolved;
+  if (!module) return undefined;
+  if (isDefaultExport(instance.resolved))
+    return { name: nameOf(instance), module, isDefault: true };
+  return { name: exportName.split(".")[0], module };
 }

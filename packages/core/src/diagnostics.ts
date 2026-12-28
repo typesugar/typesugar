@@ -2274,8 +2274,8 @@ Eq<Version>:
   v <= w && v >= w;   // true: the Ord<Version> compares them
   v === w;            // false: JavaScript compares references
 
-Declare the instance that is missing, below the instance that it names, and above
-the first use that runs. It can be the one that is there:
+Declare the instance that is missing, above the first use that runs. A constant or a
+@derive that it names has to come before it. It can be the one that is there:
 
   import type { Eq } from "typesugar";
 

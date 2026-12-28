@@ -928,6 +928,25 @@ function unfollowedAlias(
 }
 
 /**
+ * What gives `instance` its value, a constant or a `@derive` of the file, if `at` can run before
+ * that. A function is there from the start.
+ */
+export function assignedAfter(
+  ctx: AskingContext,
+  instance: PlacedInstance,
+  at: ts.Node
+): ts.Node | undefined {
+  const { origin } = instance.resolved;
+  const isAssigned = isLocalConstant(ctx, instance) || isComing(ctx, instance);
+  return origin && isAssigned && !isAssignedBefore(ctx, origin, at) ? origin : undefined;
+}
+
+/** Does `at` only run when the file has got past `declaration`? */
+export function isAssignedBefore(ctx: AskingContext, declaration: ts.Node, at: ts.Node): boolean {
+  return companionAssignedBefore(at, declaration, ctx.typeChecker, scanWarnings(ctx));
+}
+
+/**
  * The first part of `found` that gets its value further down in the file, from
  * a `@derive` or as a constant, if `at` can run before that. Something
  * derived that was asked for itself is then only missing: `summon` and
@@ -940,14 +959,8 @@ function tooEarly(
   steps: readonly Step[] = [],
   seen = new Set<Found>()
 ): Failure | undefined {
-  const { origin } = instance.resolved;
-  const isHandWritten = isLocalConstant(ctx, instance);
-  if (
-    origin &&
-    (isHandWritten || isComing(ctx, instance)) &&
-    !companionAssignedBefore(at, origin, ctx.typeChecker, scanWarnings(ctx))
-  ) {
-    return isHandWritten || steps.length > 0
+  if (assignedAfter(ctx, instance, at)) {
+    return isLocalConstant(ctx, instance) || steps.length > 0
       ? { why: "early", by: instance, sought, steps }
       : { why: "missing", later: instance, sought, steps };
   }
@@ -979,7 +992,7 @@ export function otherTypesOf(
   });
 }
 
-/** `eqSet(eqString)`, for a message. `textOf` gives the name of each. */
+/** `eqSet(eqString)`, for a message, or `eqSet(…)` if what it needs isn't said. `textOf` gives the name of each. */
 export function foundText(
   part: Pick<Found, "instance" | "needs"> | TakenApart,
   textOf: (instance: PlacedInstance) => string = nameOf
@@ -987,7 +1000,9 @@ export function foundText(
   if (isTakenApart(part)) return "…";
   const { instance, needs } = part;
   const name = textOf(instance);
-  if (!instance.resolved.generic) return name;
+  const { generic } = instance.resolved;
+  if (!generic) return name;
+  if (needs.length < generic.needs.length) return `${name}(…)`;
   return `${name}(${needs.map((need) => foundText(need, textOf)).join(", ")})`;
 }
 

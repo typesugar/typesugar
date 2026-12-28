@@ -2,14 +2,22 @@
  * The lines that messages say to write. Each is put in as its message says, and the program then
  * has to be right: nothing more to report, also with `--strict`, and the answer that the line promises.
  *
- * All programs are files of one project, which the built CLI checks once as they are, and once with
+ * The programs of a table are files of one project, which the built CLI checks once as they are, and once with
  * the lines.
  */
 import { beforeAll, describe, expect, it } from "vitest";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as ts from "typescript";
-import { CLI_TIMEOUT, cliProjects, hasBuild, UNGUARDED } from "./cli-project.js";
+import {
+  CLI_TIMEOUT,
+  cliProjects,
+  hasBuild,
+  projectFolder,
+  repoRoot,
+  tempFolder,
+  UNGUARDED,
+} from "./cli-project.js";
 
 const ordBy = (field: string): string => `{
   compare: (a, b) => (a.${field} < b.${field} ? -1 : a.${field} > b.${field} ? 1 : 0),
@@ -124,6 +132,10 @@ export class Key { #k = 0; constructor(public id: number) {} }
 /** @impl */ export const eqKeyToo: Eq<Key> = ${eqBy("id")};
 export const same = <A>(a: A, b: A, E: Eq<A> = implicit()): boolean => E.equals(a, b);
 `,
+  "version.ts": `import type { Ord } from "typesugar";
+export class Version { #v = 0; constructor(public major: number) {} }
+/** @impl */ export const ordVersion: Ord<Version> = ${ordBy("major")};
+`,
 };
 
 const AMBIENT_JS = `export const ordAmb = ${ordBy("major")};
@@ -155,6 +167,20 @@ const SUMMON_D = `summon<Eq<D>>().equals({ a: 1 }, { a: 1 })`;
 const LATER_OP = `const same = (x: D, y: D): boolean => x === y;\n`;
 const RUN_LATER = `export const result = [same({ a: 1 }, { a: 1 })];\n`;
 
+const PAIR = `class Pair<A> { #x = 0; constructor(public of: A) {} }\n`;
+const ORD_PAIR = `/** @impl */ function ordPair<A>(o: Ord<A>): Ord<Pair<A>> {
+  return {
+    compare: (a, b) => o.compare(a.of, b.of),
+    equals: (a, b) => o.equals(a.of, b.of),
+    notEquals: (a, b) => o.notEquals(a.of, b.of),
+    lessThan: (a, b) => o.lessThan(a.of, b.of),
+    lessThanOrEqual: (a, b) => o.lessThanOrEqual(a.of, b.of),
+    greaterThan: (a, b) => o.greaterThan(a.of, b.of),
+    greaterThanOrEqual: (a, b) => o.greaterThanOrEqual(a.of, b.of),
+  };
+}
+`;
+
 const PROGRAMS: Record<string, Program> = {
   // The name of the typeclass.
   "the file has the typeclass": program(HEAD + VERSION + ORD + USE, SAME, ": Eq<Version> = ordV"),
@@ -166,7 +192,7 @@ const PROGRAMS: Record<string, Program> = {
   "nor any import of a module with it": program(
     `${OPS}import { ordImported, type Imp } from "./lib.js";\nvoid ordImported;\n${two("Imp")}`,
     SAME,
-    `import type { Eq } from "@typesugar/std" and declare: `
+    `import type { Eq } from "typesugar" and declare: `
   ),
   "a typeclass of the project": program(
     `import { Crate, boxedCrate } from "./boxed.js";
@@ -405,6 +431,67 @@ ${ORD}export const result = same();
     [false],
     "`ordVersion` is an `Ord<Version>`"
   ),
+  "an instance in the statement of the use, before it": noLine(
+    `${HEAD}${VERSION}/** @impl */ export const ordVersion: Ord<Version> = ${ordBy("major")},
+  result = [v === w];
+`,
+    [false],
+    "`ordVersion` is an `Ord<Version>`"
+  ),
+  "an instance in a list below a function that uses it": program(
+    `${HEAD}${VERSION}const same = (): boolean[] => [v === w, v !== w];
+/** @impl */ const ordVersion: Ord<Version> = ${ordBy("major")}, other = 1;
+void other;
+export const result = same();
+`,
+    SAME,
+    "declare below ordVersion: "
+  ),
+  // A function is there from the start of the file.
+  "a function below a use that runs first": program(
+    `${HEAD}${PAIR}export const result = [new Pair(1) === new Pair(1)];
+${ORD_PAIR}`,
+    [true],
+    " and declare: /** @impl */ const eqPairNumber: Eq<Pair<number>> = ordPair(ordNumber);"
+  ),
+  "a function below a summon that runs first": program(
+    `${HEAD}${PAIR}export const result = summon<Eq<Pair<number>>>().equals(new Pair(1), new Pair(1));
+${ORD_PAIR}`,
+    true,
+    `import { ordNumber } from "@typesugar/std" and declare: `
+  ),
+  "a function below a function that uses it": program(
+    `${HEAD}${PAIR}const same = (): boolean[] => [new Pair(1) === new Pair(1)];
+${ORD_PAIR}export const result = same();
+`,
+    [true],
+    `import { ordNumber } from "@typesugar/std" and declare: `
+  ),
+  "a function below a use that runs first, and what it needs above": program(
+    `${HEAD}${PAIR}${VERSION}${ORD}export const result = [new Pair(v) === new Pair(w)];
+${ORD_PAIR}`,
+    [true],
+    "To use it here, declare: "
+  ),
+  "a function and what it needs below a use that runs first": noLine(
+    `${HEAD}${PAIR}${VERSION}export const result = [new Pair(v) === new Pair(w)];
+${ORD_PAIR}${ORD}`,
+    [false],
+    "`ordPair(ordVersion)` is an `Ord<Pair<Version>>`"
+  ),
+  "a function above a use that runs first, and what it needs below": noLine(
+    `${HEAD}${PAIR}${VERSION}${ORD_PAIR}export const result = [new Pair(v) === new Pair(w)];
+${ORD}`,
+    [false],
+    "`ordPair(ordVersion)` is an `Ord<Pair<Version>>`"
+  ),
+  "a function below what it needs, both below a function that uses it": program(
+    `${HEAD}${PAIR}${VERSION}const same = (): boolean[] => [new Pair(v) === new Pair(w)];
+${ORD}${ORD_PAIR}export const result = same();
+`,
+    [true],
+    "declare below ordVersion: "
+  ),
   "a derive below a function with an operator": program(
     HEAD + LATER_OP + DERIVED + RUN_LATER,
     [true],
@@ -457,7 +544,63 @@ void [eqKey, eqKeyToo];
 export const result = same(new Key(1), new Key(1));
 `,
     true,
-    `(first import type { Eq } from "@typesugar/std")`
+    `(first import type { Eq } from "typesugar")`
+  ),
+  "TS9052, for a renamed type": program(
+    `${HEAD}import { eqKey as one, eqKeyToo as two, Key as KK } from "./twice.js";
+void [one, two];
+export const result = summon<Eq<KK>>().equals(new KK(1), new KK(1));
+`,
+    true,
+    ": Eq<KK> = one;"
+  ),
+  "TS9052, for a type in a namespace": program(
+    `${HEAD}import * as twice from "./twice.js";
+import { eqKey, eqKeyToo } from "./twice.js";
+void [eqKey, eqKeyToo];
+export const result = summon<Eq<twice.Key>>().equals(new twice.Key(1), new twice.Key(1));
+`,
+    true,
+    ": Eq<twice.Key> = eqKey;"
+  ),
+  "TS9009, for a renamed type": program(
+    `${HEAD}import { eqBare as mine, type Bare as Plain } from "./ambient.js";
+void mine;
+const [i, j] = [{ major: 1 }, { major: 1 }] as Plain[];
+export const result = summon<Eq<Plain>>().equals(i, j);
+`,
+    true,
+    "Declare it here: /** @impl */ const eqPlain: Eq<Plain> = mine;"
+  ),
+  "TS9009, for a type in a namespace": program(
+    `${HEAD}import * as amb from "./ambient.js";
+void amb;
+const [i, j] = [{ major: 1 }, { major: 1 }] as amb.Bare[];
+export const result = summon<Eq<amb.Bare>>().equals(i, j);
+`,
+    true,
+    ": Eq<amb.Bare> = amb.eqBare;"
+  ),
+};
+
+/** Of a project that can import `typesugar`, and not the packages that it is made of. */
+const WITH_ONLY_TYPESUGAR: Record<string, Program> = {
+  TS9052: program(
+    `import { eqKey, eqKeyToo, Key, same } from "./twice.js";
+void [eqKey, eqKeyToo];
+export const result = same(new Key(1), new Key(1));
+`,
+    true,
+    `(first import type { Eq } from "typesugar")`
+  ),
+  TS9001: program(
+    `import { ordVersion, Version } from "./version.js";
+import { same } from "./twice.js";
+void ordVersion;
+export const result = same(new Version(1), new Version(1));
+`,
+    true,
+    `import type { Eq } from "typesugar" and declare: `
   ),
 };
 
@@ -505,52 +648,79 @@ function messagesIn(output: string): Map<string, { line: number; text: string }>
   return all;
 }
 
-describe.skipIf(!hasBuild)("a line that a message gives, put in as it says", () => {
-  const project = cliProjects();
-  const names = Object.keys(PROGRAMS);
-  const fileOf = (name: string): string => `p${names.indexOf(name)}.ts`;
-  const settings = { files: names.map(fileOf), pkg: UNGUARDED };
-  let said: Map<string, { line: number; text: string }>;
-  let left: Map<string, { line: number; text: string }>[];
-  let results: Record<string, unknown>;
+/** The packages of this repo that are `names`, as if no other were installed. */
+function onlyPackages(...names: string[]): string {
+  const root = tempFolder("only");
+  for (const name of names) {
+    const target = fs.realpathSync(path.join(repoRoot, "node_modules", name));
+    fs.mkdirSync(path.join(root, "node_modules"), { recursive: true });
+    fs.symlinkSync(target, path.join(root, "node_modules", name), "junction");
+  }
+  return root;
+}
 
-  beforeAll(async () => {
-    const asIs = Object.fromEntries(names.map((name) => [fileOf(name), PROGRAMS[name].text]));
-    const before = project("before", { ...MODULES, ...asIs }, settings);
-    said = messagesIn((await before.cli("check")).output);
-    const taken = Object.entries(asIs).map(([file, text]): [string, string] => {
-      const { line, text: message } = said.get(file) ?? { line: 1, text: "" };
-      return [file, followed(file, text, line, message) ?? text];
-    });
-    const after = project("after", { ...MODULES, ...Object.fromEntries(taken) }, settings);
-    const runs = [["check"], ["check", "--strict"], ["build"]].map((args) => after.cli(...args));
-    left = (await Promise.all(runs)).map(({ output }) => messagesIn(output));
-    // One process for all: a program that throws gives its error.
-    const run = `const results = {};
+const TABLES = [
+  ["", { programs: PROGRAMS, folder: () => projectFolder("lines"), options: {} }],
+  [
+    ", with only typesugar installed",
+    {
+      programs: WITH_ONLY_TYPESUGAR,
+      folder: () => onlyPackages("typesugar"),
+      options: { types: [] },
+    },
+  ],
+] as const;
+
+describe.skipIf(!hasBuild).each(TABLES)(
+  "a line that a message gives, put in as it says%s",
+  (_, table) => {
+    const { programs, folder, options } = table;
+    const project = cliProjects(folder());
+    const names = Object.keys(programs);
+    const fileOf = (name: string): string => `p${names.indexOf(name)}.ts`;
+    const settings = { files: names.map(fileOf), pkg: UNGUARDED, options };
+    let said: Map<string, { line: number; text: string }>;
+    let left: Map<string, { line: number; text: string }>[];
+    let results: Record<string, unknown>;
+
+    beforeAll(async () => {
+      const asIs = Object.fromEntries(names.map((name) => [fileOf(name), programs[name].text]));
+      const before = project("before", { ...MODULES, ...asIs }, settings);
+      said = messagesIn((await before.cli("check")).output);
+      const taken = Object.entries(asIs).map(([file, text]): [string, string] => {
+        const { line, text: message } = said.get(file) ?? { line: 1, text: "" };
+        return [file, followed(file, text, line, message) ?? text];
+      });
+      const after = project("after", { ...MODULES, ...Object.fromEntries(taken) }, settings);
+      const runs = [["check"], ["check", "--strict"], ["build"]].map((args) => after.cli(...args));
+      left = (await Promise.all(runs)).map(({ output }) => messagesIn(output));
+      // One process for all: a program that throws gives its error.
+      const run = `const results = {};
 for (const file of ${JSON.stringify(settings.files)}) {
   const module = "./" + file.replace(".ts", ".js");
   results[file] = await import(module).then((m) => m.result, (error) => String(error));
 }
 console.log(JSON.stringify(results));`;
-    fs.writeFileSync(path.join(after.dir, "out", "ambient.js"), AMBIENT_JS);
-    fs.writeFileSync(path.join(after.dir, "out", "run.js"), run);
-    results = after.run("run.js") as Record<string, unknown>;
-  }, 2 * CLI_TIMEOUT);
+      fs.writeFileSync(path.join(after.dir, "out", "ambient.js"), AMBIENT_JS);
+      fs.writeFileSync(path.join(after.dir, "out", "run.js"), run);
+      results = after.run("run.js") as Record<string, unknown>;
+    }, 2 * CLI_TIMEOUT);
 
-  it.each(names.filter((name) => !PROGRAMS[name].hasNoLine))("%s", (name) => {
-    const { says, result } = PROGRAMS[name];
-    const file = fileOf(name);
-    expect(said.get(file)?.text ?? "").toContain(says);
-    expect(left.map((of) => of.get(file)?.text)).toEqual([undefined, undefined, undefined]);
-    expect(results[file]).toEqual(result);
-  });
+    it.each(names.filter((name) => !programs[name].hasNoLine))("%s", (name) => {
+      const { says, result } = programs[name];
+      const file = fileOf(name);
+      expect(said.get(file)?.text ?? "").toContain(says);
+      expect(left.map((of) => of.get(file)?.text)).toEqual([undefined, undefined, undefined]);
+      expect(results[file]).toEqual(result);
+    });
 
-  it.each(names.filter((name) => PROGRAMS[name].hasNoLine))("no line: %s", (name) => {
-    const { says, result } = PROGRAMS[name];
-    const file = fileOf(name);
-    const text = said.get(file)?.text ?? "";
-    expect(text).toContain(says);
-    expect(text).not.toMatch(/declare\b.*:|@impl \*\/ const .*;/);
-    expect(results[file]).toEqual(result);
-  });
-});
+    it.each(names.filter((name) => programs[name].hasNoLine))("no line: %s", (name) => {
+      const { says, result } = programs[name];
+      const file = fileOf(name);
+      const text = said.get(file)?.text ?? "";
+      expect(text).toContain(says);
+      expect(text).not.toMatch(/declare\b.*:|@impl \*\/ const .*;/);
+      expect(results[file]).toEqual(result);
+    });
+  }
+);
