@@ -135,7 +135,7 @@ nodeList(links, linksGraph);
 2. For each it picks the instance, by PEP-073's rule: best match, then nearest, else an error. The first type finds the instances. The others choose between them: if some agree with what the call says (an argument, `const n: number = convert(date)`, a type parameter's default), only those count. **If none does, that is no reason to refuse one.** It goes in, and TypeScript says what is wrong.
 3. It writes the instance's name into the call, in the text that the final program is made from. If the file has no name for it, an import comes with it.
 4. TypeScript infers and checks. The types of `const nodes = …` are right here and in every file that imports `nodes`. A call that only gets its type now (`nodeList(load())`, `const a = nodeList(g); has(h, a[0])`) is looked at in another round. Which instance a call gets is asked while it has none, because one in the call says something of its types too. A call is asked once the types of its arguments are known: `has` after `nodeList`. If no other call can still say them, the outer one goes first, as in `each(xs, (x) => pick([x], 1))`. Once nothing changes any more, each call is compared with what it would ask for now. Those that differ are asked again, until nothing changes, so the order doesn't matter. In a loop, a call can be in its own argument: `xs.push(next(xs[0]))` with `const xs = []`. What it gives itself is left out for one round, so that the other values say the type of `xs[0]`.
-5. The transformer looks for the instance once more, with the types that TypeScript now has, and builds it. It fills in the other implicit parameters as before, now with the right types. **The output is what it is today.**
+5. The transformer looks for the instance once more, with the types that TypeScript now has, and builds it. It fills in the other implicit parameters as before, now with the right types. **The output is the same as before.**
 
 Positions in errors and source maps still point at your code. In that text only, `undefined` stands in for a parameter that isn't decided this way: `late(g, undefined, linksGraph)` has one for an `Eq<N>` that comes first and is found in step 5.
 
@@ -145,7 +145,7 @@ Positions in errors and source maps still point at your code. In that text only,
 | Generic: `hashMapLike<K, V>(eq: Eq<K>): MapLike<HashMap<K, V>, K, V>` | `hashMapLike(undefined!)`. Only its type matters here; step 5 finds the `Eq<string>` and builds the real one |
 | The enclosing function's own parameter `GL`                           | `GL`                                                                                                         |
 
-A library or a user can write the same argument by hand, and it means the same. An `undefined` that is written for an instance stays the error that it is today: the function would run without one.
+A library or a user can write the same argument by hand, and it means the same. An `undefined` that is written for an instance stays the error that it was: the function would run without one.
 
 ### Errors
 
@@ -228,7 +228,7 @@ PEP-077 to 079 apply them to sql, validate, graph and collections.
 
 ## Our own instances have tags
 
-Every exported value of a package of ours that is an instance has `/** @impl */`, or a comment that says why it isn't meant to be used by itself (`flatMapValidated` stops at the first error, where `validatedApplicative` collects them). `tests/untagged-instances.test.ts` checks constants today. It learns functions, classes with an instance type, and instances of typeclasses with several types.
+Every exported value of a package of ours that is an instance has `/** @impl */`, or a comment that says why it isn't meant to be used by itself (`flatMapValidated` stops at the first error, where `validatedApplicative` collects them). `tests/untagged-instances.test.ts` checks constants, functions, classes with an instance type, and instances of typeclasses with several types.
 
 A second test imports each published package as a user does, from its `.d.ts`, and asks for one instance of each of its typeclasses.
 
