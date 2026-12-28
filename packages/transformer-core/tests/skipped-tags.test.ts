@@ -83,6 +83,7 @@ describe("skippedTags", () => {
     "@refinement $ > 0",
     "@widens Positive",
     "@column made_at",
+    '@column( "made_at" )',
     "@op ===",
     "@contractRequires n > 0",
   ])("finds %s in a `.d.ts`", (tag) => {

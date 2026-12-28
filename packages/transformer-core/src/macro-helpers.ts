@@ -140,7 +140,7 @@ export const TYPESUGAR_TAGS: ReadonlyMap<string, TagUse> = new Map<string, TagUs
   ["do-methods", { declares: always }],
   ["do-instance-module", { declares: always }],
   ["destructure", { declares: always }],
-  ["column", { declares: (text) => /^\S+$/.test(text) }],
+  ["column", { declares: (text) => hasArguments(text) || /^\S+$/.test(text) }],
   ["refinement", { declares: always }],
   ["widens", { declares: always }],
   ["decidable", { declares: always }],
