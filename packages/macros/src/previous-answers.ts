@@ -706,6 +706,7 @@ export function reportOtherInDo(
     typeclass,
     brand,
     valueType,
+    byName = false,
     now,
   }: {
     /** `let:` */
@@ -713,6 +714,8 @@ export function reportOtherInDo(
     readonly typeclass: TypeclassRef;
     readonly brand: string;
     readonly valueType?: ts.Type;
+    /** 0.5 compared no types here: what it used has the brand's name. */
+    readonly byName?: boolean;
     /** The instance that is used now. */
     readonly now?: { readonly exportName: string; readonly resolved?: ResolvedInstance };
   }
@@ -721,7 +724,7 @@ export function reportOtherInDo(
   if (!answer) return false;
   // 0.5 took a `ResultF` by its name only: it didn't compare the type that it makes with `Ok`.
   const isNamed = brandMatchesForType(baseTypeName(answer.forTypeString), brand);
-  if (!isNamed && typeFunctionResult(answer.forType)) return false;
+  if (!isNamed && (byName || typeFunctionResult(answer.forType))) return false;
   const previous = placedAs(ctx, typeclass, answer);
   if (now?.resolved && placedAs(ctx, typeclass, now.resolved).identity === previous.identity) {
     return false;
