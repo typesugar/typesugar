@@ -57,7 +57,6 @@ import type { InstanceType, OtherTypes } from "./generic-instance.js";
 import { genericOtherFits, knownType } from "./later-types.js";
 import { keptBy } from "./supposed.js";
 import type { WantedArgument } from "./type-arguments.js";
-import { isTypeDeclaration } from "./type-declarations.js";
 import { aliasUsesOf, isSameType } from "./same-type.js";
 import {
   type Bindings,

@@ -103,7 +103,6 @@ import {
   inferTypeConstructor,
   collectReferencedIdentifiers,
   createArrowFn,
-  createMethodCall,
   createIIFE,
   createStyleAwareCall,
   createMetadataJoin,
