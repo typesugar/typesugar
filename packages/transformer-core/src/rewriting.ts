@@ -2653,7 +2653,7 @@ function reportLeftMethod(
   ctx
     .diagnostic(TS9228)
     .at(member)
-    .withArgs({ member: member.text, kind: "@opaque", type: typeName })
+    .withArgs({ member: member.text, type: typeName })
     .note(why)
     .help(...help)
     .emit();
