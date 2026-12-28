@@ -80,6 +80,7 @@ export const last = assigned;
 export const tagged = tag`${/*!TS9018*/labelOf}`;
 export function* yielded(): Generator<F> {
   yield /*!TS9018*/labelOf;
+  yield* [/*!TS9018*/labelOf];
 }
 export const generator: () => Generator<F> = function* () {
   yield /*!TS9018*/labelOf;

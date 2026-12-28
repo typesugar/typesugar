@@ -50,7 +50,7 @@ export function hiddenInstance(
   scopes: ResolutionScopeTracker
 ): LostInstance | undefined {
   if (!canHoldInstance(value) || isSyntheticNode(value)) return undefined;
-  if (!mayHavePlace(value)) return undefined;
+  if (!mayHavePlace(value) || isIterated(value)) return undefined;
   // A function comes from the file of the value, or from one that this sees.
   if (!mayDeclareImplicits(ctx.program, value.getSourceFile())) return undefined;
   const { typeChecker: checker } = ctx;
@@ -64,6 +64,10 @@ export function hiddenInstance(
   const isAllowed = lost && (lost.passesOther || checker.isTypeAssignableTo(own, place));
   return isAllowed && !isInOptedOutScope(value.getSourceFile(), value, scopes) ? lost : undefined;
 }
+
+/** `all` in `yield* all`: its place would be all of a `Generator`, and what it gives isn't asked. */
+const isIterated = ({ parent }: ts.Node): boolean =>
+  ts.isYieldExpression(parent) && !!parent.asteriskToken;
 
 /** Is it left out that `value` can be nothing: `value!`, `value ?? other`? */
 function isWithoutNone(value: ts.Node): boolean {
@@ -501,8 +505,6 @@ function mayHavePlace(value: ts.Node): boolean {
   const { parent } = value;
   const holder = holderOf(value);
   if (holder) return saysType(holder) || mayHavePlace(holder);
-  // The checker would compare all of `Generator` with what is iterated, and what that gives isn't known.
-  if (ts.isYieldExpression(parent) && parent.asteriskToken) return false;
   if (ts.isReturnStatement(parent) || ts.isYieldExpression(parent)) {
     const around = ts.findAncestor(parent, ts.isFunctionLike);
     if (!around) return false;
