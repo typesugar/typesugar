@@ -84,6 +84,9 @@ Row 10, 2026-11-14: return-type specialization no longer matches by name. Source
 by declaration through the checker, so a third-party `Result` such as neverthrow's is
 left alone. The global registries and `ResultAlgebra` itself remain until Wave 4.
 
+Row 10, 2026-12-28 (Dean): the registries, `ResultAlgebra` and the rewrite are removed ahead of
+Wave 4. No package registered a source, so it did nothing in a project.
+
 Also wrong, but not in the table:
 
 - **Companion fallback** (`typeclass.ts:1255-1367`): class B, but its `getBaseType` maps
