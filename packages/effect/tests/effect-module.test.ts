@@ -1,7 +1,7 @@
 /**
- * `compileGen`, `@compiled`, `fusePipeline`, `@fused` and `specializeSchema`
- * rewrite the calls of effect's `Effect` and `Schema`: whatever name the file
- * gives them, and no other module that has their name.
+ * `compileGen`, `@compiled` and `specializeSchema` rewrite the calls of
+ * effect's `Effect` and `Schema`: whatever name the file gives them, and no
+ * other module that has their name.
  */
 import * as path from "node:path";
 import * as ts from "typescript";
@@ -37,7 +37,7 @@ const pipeline = new TransformationPipeline(
 );
 
 function expand(imports: string, code: string) {
-  main = `import { compileGen, compiled, fusePipeline, fused, specializeSchema } from "@typesugar/effect";
+  main = `import { compileGen, compiled, specializeSchema } from "@typesugar/effect";
 ${imports}\n${code}`;
   pipeline.invalidate(MAIN);
   const r = pipeline.transform(MAIN);
@@ -49,11 +49,8 @@ ${imports}\n${code}`;
 
 describe("effect's Effect", () => {
   const gen = (X: string) => `${X}.gen(function* () { return yield* ${X}.succeed(1); })`;
-  const maps = (X: string) => `${X}.map(${X}.map(${X}.succeed(1), String), Number)`;
-  const uses = (X: string) => `/** @compiled */\nexport const a = () => ${gen(X)};
-/** @fused */\nexport const b = () => ${maps(X)};`;
-  const calls = (X: string) => `export const c = compileGen(${gen(X)});
-export const d = fusePipeline(${maps(X)});`;
+  const use = (X: string) => `/** @compiled */\nexport const a = () => ${gen(X)};`;
+  const call = (X: string) => `export const c = compileGen(${gen(X)});`;
 
   it.each([
     [`import { Effect } from "effect";`, "Effect"],
@@ -64,11 +61,9 @@ export const d = fusePipeline(${maps(X)});`;
     [`import { Effect as E } from "effect";\nconst Fx = E;`, "Fx"],
     [`import { Fx } from "./constants.js";`, "Fx"],
   ])("is rewritten: %s", (imports, X) => {
-    const { code, messages } = expand(imports, `${uses(X)}\n${calls(X)}`);
+    const { code, messages } = expand(imports, `${use(X)}\n${call(X)}`);
     expect(messages).toEqual([]);
     expect(code.match(new RegExp(`\\b${X}\\.suspend\\(`, "g"))).toHaveLength(2);
-    // One map for the two, in b and in d.
-    expect(code.match(new RegExp(`\\b${X}\\.map\\(${X}\\.succeed\\(1\\), `, "g"))).toHaveLength(2);
     expect(code).not.toContain(`${X}.gen(`);
   });
 
@@ -80,11 +75,10 @@ export const d = fusePipeline(${maps(X)});`;
     ["another module of effect's", `import * as Effect from "effect/Stream";`],
     ["all of effect", `import * as Effect from "effect";`],
   ])("isn't %s", (_, imports) => {
-    const { code, messages } = expand(imports, uses("Effect"));
+    const { code, messages } = expand(imports, use("Effect"));
     expect(messages).toEqual([]);
     expect(code).toContain(gen("Effect"));
-    expect(code).toContain(maps("Effect"));
-    const [message] = expand(imports, `export const c = compileGen(${gen("Effect")});`).messages;
+    const [message] = expand(imports, call("Effect")).messages;
     expect(message).toMatch(/argument must be an Effect\.gen/);
   });
 

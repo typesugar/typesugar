@@ -251,6 +251,7 @@ globalRegistry.register(
   defineExpressionMacro({
     name: "memoize",
     module: "my-macros",
+    mustExpand: true,
     expand(ctx, callExpr, args) {
       const fn = args[0];
       if (!fn) {

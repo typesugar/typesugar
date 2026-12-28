@@ -79,7 +79,6 @@ import {
   type MacroContext,
   defineLabeledBlockMacro,
   globalRegistry,
-  TS9225,
 } from "@typesugar/core";
 import {
   comprehensionBindSource,
@@ -87,10 +86,8 @@ import {
   STD_FLATMAP,
   STD_PAR_COMBINE,
   isAmbiguousDoNotationInstance,
-  getDoInstanceModule,
   DEFAULT_DO_METHODS,
   reportOtherInDo,
-  untaggedDoText,
   type DoNotationMeta,
 } from "@typesugar/macros";
 import {
@@ -98,14 +95,13 @@ import {
   type BindStep,
   type MapStep,
   type GuardStep,
-  type ParallelGroupStep,
   extractReturnExpr,
   inferTypeConstructor,
   createArrowFn,
-  createMethodCall,
   createIIFE,
   resolveStdDoFallback,
-  KNOWN_DO_INSTANCE_MODULES,
+  reportNoInstance,
+  buildApplicativeChain,
   createStyleAwareCall,
   createMetadataJoin,
   createSequentialBinds,
@@ -245,27 +241,7 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     if (found?.brand) typeConstructorName = found.brand;
     const scoped = found ?? resolveStdDoFallback(ctx, "FlatMap", typeConstructorName);
     if (!scoped) {
-      // Provider-declared activation module (program-wide @do-instance-module
-      // index) first; the static table is the fallback for providers whose
-      // declaration files are unreachable in this program.
-      const knownModule =
-        getDoInstanceModule(ctx.program, typeConstructorName) ??
-        KNOWN_DO_INSTANCE_MODULES[typeConstructorName];
-      const untagged = untaggedDoText(ctx, STD_FLATMAP, inferred, bindType);
-      const builder = ctx
-        .diagnostic(TS9225)
-        .at(firstBind.effect)
-        .withArgs({ typeclass: "FlatMap", brand: typeConstructorName });
-      for (const note of untagged.notes) builder.note(note);
-      builder
-        .fix(untagged.fix)
-        .help(
-          untagged.help ??
-            (knownModule
-              ? `Add \`import "${knownModule}";\` to bring the ${typeConstructorName} instance into scope.`
-              : `Import a module exporting an @impl FlatMap<${typeConstructorName}> instance, or declare one in this file.`)
-        )
-        .emit();
+      reportNoInstance(ctx, "FlatMap", typeConstructorName, firstBind.effect, bindType);
       return undefined;
     }
 
@@ -280,7 +256,7 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
 
     // Method names + emission style from the instance's @do-methods metadata.
     let doMeta: DoNotationMeta = scoped.doMeta ?? DEFAULT_DO_METHODS;
-    doMeta = importSelfReceiver(ctx, scoped, doMeta, typeConstructorName);
+    doMeta = importSelfReceiver(ctx, scoped, doMeta, typeConstructorName, firstBind.effect);
 
     // Guards need an empty value to filter with (deep review #7).
     if (!GUARD_CAPABLE_BRANDS.has(typeConstructorName)) {
@@ -378,6 +354,7 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
         tail,
         methods,
         typeConstructorName,
+        bindType,
         doMeta,
         true
       );
@@ -385,7 +362,15 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     }
 
     // Build the chain
-    const result = buildChain(ctx, steps, returnExpr, methods, typeConstructorName, doMeta);
+    const result = buildChain(
+      ctx,
+      steps,
+      returnExpr,
+      methods,
+      typeConstructorName,
+      bindType,
+      doMeta
+    );
 
     return checked(result, returnExpr);
   },
@@ -595,6 +580,7 @@ function buildChain(
   returnExpr: ts.Expression,
   methods: MethodNames,
   typeConstructor: string,
+  bindType: ts.Type | undefined,
   doMeta: DoNotationMeta,
   returnIsEffect = false
 ): ts.Expression {
@@ -666,7 +652,8 @@ function buildChain(
           STD_PAR_COMBINE,
           typeConstructor,
           undefined,
-          bindSteps[0]?.effect
+          bindSteps[0].effect,
+          bindType
         );
         // Ambiguous (reported): the generic chain below, not the std fallback.
         const parScoped = isAmbiguousDoNotationInstance(parFound)
@@ -677,6 +664,8 @@ function buildChain(
           text: "par:",
           typeclass: STD_PAR_COMBINE,
           brand: typeConstructor,
+          valueType: bindType,
+          byName: true,
           now: parScoped,
         });
         if (parScoped?.doMeta?.all && parScoped.doMeta.receiver) {
@@ -684,7 +673,13 @@ function buildChain(
           for (const mapStep of [...mapSteps].reverse()) {
             bodyWithMaps = createIIFE(factory, mapStep.name, bodyWithMaps, mapStep.expression);
           }
-          const parMeta = importSelfReceiver(ctx, parScoped, parScoped.doMeta, typeConstructor);
+          const parMeta = importSelfReceiver(
+            ctx,
+            parScoped,
+            parScoped.doMeta,
+            typeConstructor,
+            bindSteps[0].effect
+          );
           inner = createMetadataJoin(factory, parMeta, bindSteps, bodyWithMaps, {
             meta: doMeta,
             method: continueMethod,
@@ -723,23 +718,7 @@ function buildChain(
         if (builder) {
           joined = builder(ctx, step.steps, tuple);
         } else {
-          let tupleWithMaps: ts.Expression = tuple;
-          for (const mapStep of [...mapSteps].reverse()) {
-            tupleWithMaps = createIIFE(factory, mapStep.name, tupleWithMaps, mapStep.expression);
-          }
-          let curried: ts.Expression = tupleWithMaps;
-          for (let j = bindSteps.length - 1; j > 0; j--) {
-            curried = createArrowFn(factory, bindSteps[j].name, curried);
-          }
-          joined = createMethodCall(
-            factory,
-            bindSteps[0].effect,
-            "map",
-            createArrowFn(factory, bindSteps[0].name, curried)
-          );
-          for (let j = 1; j < bindSteps.length; j++) {
-            joined = createMethodCall(factory, joined, "ap", bindSteps[j].effect);
-          }
+          joined = buildApplicativeChain(factory, step.steps, tuple);
         }
         const tupleParam = factory.createParameterDeclaration(
           undefined,

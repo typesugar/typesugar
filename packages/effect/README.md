@@ -10,6 +10,13 @@ Zero-boilerplate services, automatic layer wiring, and compile-time optimization
 npm install @typesugar/effect effect
 ```
 
+It needs Effect 3.11 or a later Effect 3. The instances for `DateTime` need Effect 3.6, and turning a number
+into a `BigDecimal` needs 3.11. With an older Effect:
+
+- npm stops the install with `ERESOLVE`. pnpm only warns about the peer dependency.
+- Before 3.6, importing the package fails: `'effect' does not provide an export named 'DateTime'`.
+- From 3.6 to 3.10, `BigDecimal.unsafeFromNumber is not a function` when a number is turned into a `BigDecimal`.
+
 ## Quick Start
 
 ```typescript
@@ -55,6 +62,10 @@ accessors. `layer<…>(…)` makes a `Layer.succeed`, `Layer.effect` or `Layer.s
 composes the layers in dependency order (here
 `userRepoLive.pipe(Layer.provideMerge(databaseLive))`). A missing layer is a compile error:
 ``[EFFECT001] No layer provides `Database` ``.
+
+The package also has typeclass instances for Effect's data types: `+`, `<` and `===` on `BigDecimal`,
+`Duration` and `DateTime` through [std's operators](https://typesugar.org/guides/effect#typeclass-instances),
+and `seq:` over `Option`, `Either`, `Stream` and `STM`.
 
 ## Documentation
 

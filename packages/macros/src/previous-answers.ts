@@ -60,6 +60,8 @@ import {
   placeOf,
 } from "./instance-messages.js";
 import {
+  baseTypeName,
+  brandMatchesForType,
   declaringModule,
   doInstanceWithoutTags,
   findInstanceForArguments,
@@ -78,6 +80,7 @@ import { isAutomatic } from "./instance-scanner.js";
 import type { InstanceUse, MethodBefore } from "./instance-use.js";
 import type { MethodInstance } from "./method-instance.js";
 import { withoutTags } from "./supposed.js";
+import { typeFunctionResult } from "./type-declarations.js";
 import { sameTypeclassRef, type TypeclassRef } from "./typeclass-identity.js";
 
 // ============================================================================
@@ -701,6 +704,7 @@ export function reportOtherInDo(
     typeclass,
     brand,
     valueType,
+    byName = false,
     now,
   }: {
     /** `let:` */
@@ -708,12 +712,17 @@ export function reportOtherInDo(
     readonly typeclass: TypeclassRef;
     readonly brand: string;
     readonly valueType?: ts.Type;
+    /** 0.5 compared no types here: what it used has the brand's name. */
+    readonly byName?: boolean;
     /** The instance that is used now. */
     readonly now?: { readonly exportName: string; readonly resolved?: ResolvedInstance };
   }
 ): boolean {
-  const answer = doInstanceWithoutTags(ctx, typeclass, brand, valueType);
+  const answer = doInstanceWithoutTags(ctx, typeclass, brand, valueType)?.resolved;
   if (!answer) return false;
+  // 0.5 took a `ResultF` by its name only: it didn't compare the type that it makes with `Ok`.
+  const isNamed = brandMatchesForType(baseTypeName(answer.forTypeString), brand);
+  if (!isNamed && (byName || typeFunctionResult(answer.forType))) return false;
   const previous = placedAs(ctx, typeclass, answer);
   if (now?.resolved && placedAs(ctx, typeclass, now.resolved).identity === previous.identity) {
     return false;

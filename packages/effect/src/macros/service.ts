@@ -511,6 +511,7 @@ function generateAccessorNamespace(
 export const serviceAttribute: AttributeMacro = defineAttributeMacro({
   name: "service",
   module: "@typesugar/effect",
+  mustExpand: true,
   description: "Define an Effect service from an interface with Context.Tag",
   validTargets: ["interface"],
   form: "tag",

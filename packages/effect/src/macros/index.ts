@@ -32,8 +32,6 @@ export {
 
 export { compiledAttribute, compileGenExpression, compileGen, compiled } from "./compiled.js";
 
-export { fusedAttribute, fusePipelineExpression, fusePipeline, fused } from "./fused.js";
-
 export {
   specializeSchemaExpression,
   specializeSchemaUnsafeExpression,

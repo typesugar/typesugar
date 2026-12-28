@@ -58,6 +58,7 @@ import {
   isSyntheticNode,
 } from "@typesugar/core";
 import type { MacroContext } from "@typesugar/core";
+import { isGenericDeclaration, typeFunctionResult } from "./type-declarations.js";
 
 // Import HKT registries from typeclass.ts (single source of truth)
 // Re-export for backward compatibility.
@@ -154,46 +155,15 @@ function resolveTypeConstructorViaTypeCheckerUncached(
 ): TypeConstructorResolution | undefined {
   const checker = ctx.typeChecker;
   const { base, fixedArgs } = parseTypeConstructor(typeNameStr);
-  let symbol = checker.resolveName(base, ctx.sourceFile, ts.SymbolFlags.Type, false);
+  const symbol = typeNamed(ctx, base);
   if (!symbol) return undefined;
-
-  // An imported name (`import type { Option } from "./data/option.js"`)
-  // resolves to the import alias, whose only declaration is the
-  // ImportSpecifier — follow it to the real declaration.
-  if (symbol.flags & ts.SymbolFlags.Alias) {
-    try {
-      symbol = checker.getAliasedSymbol(symbol);
-    } catch (error) {
-      ctx.reportWarning(
-        ctx.sourceFile,
-        `typesugar could not resolve the import of '${base}' for @impl: the type checker ` +
-          `failed (${error}).`
-      );
-      return undefined;
-    }
-  }
 
   // Get the type and its declarations to find type parameters
   const declarations = symbol.getDeclarations();
   if (!declarations || declarations.length === 0) return undefined;
 
-  let typeParams: readonly ts.TypeParameterDeclaration[] | undefined;
-  for (const decl of declarations) {
-    if (
-      ts.isInterfaceDeclaration(decl) ||
-      ts.isTypeAliasDeclaration(decl) ||
-      ts.isClassDeclaration(decl)
-    ) {
-      if (decl.typeParameters && decl.typeParameters.length > 0) {
-        typeParams = decl.typeParameters;
-        break;
-      }
-    }
-  }
-
-  if (!typeParams || typeParams.length === 0) {
-    return undefined; // Not a generic type
-  }
+  const typeParams = declarations.find(isGenericDeclaration)?.typeParameters;
+  if (!typeParams) return undefined; // Not a generic type
 
   const arity = typeParams.length;
 
@@ -208,28 +178,52 @@ function resolveTypeConstructorViaTypeCheckerUncached(
   const holeIndex = arity - 1; // Convention: hole is always the last param
   const holeName = typeParams[holeIndex].name.text;
 
-  let isTypeFunction = false;
-  try {
-    isTypeFunction = checker.getDeclaredTypeOfSymbol(symbol).getProperty("__kind__") !== undefined;
-  } catch (error) {
-    // Treated as a data type constructor, as before — said so (CLAUDE.md: a
-    // caught checker failure that degrades leaves a visible trace). Once per
-    // (program, name): the resolution is memoized.
-    isTypeFunction = false;
-    ctx.reportWarning(
-      ctx.sourceFile,
-      `typesugar treated '${base}' as a data type (not a type-level function) for @impl: ` +
-        `the type checker failed reading it (${error}).`
-    );
-  }
-
   return {
     baseType: base,
     fixedArgs,
     arity,
     holeName,
-    isTypeFunction,
+    isTypeFunction: isTypeFunction(ctx, symbol),
   };
+}
+
+/** The declaration that the type `name` has in this file, through an import. */
+function typeNamed(ctx: MacroContext, name: string): ts.Symbol | undefined {
+  const symbol = ctx.typeChecker.resolveName(name, ctx.sourceFile, ts.SymbolFlags.Type, false);
+  if (!symbol || !(symbol.flags & ts.SymbolFlags.Alias)) return symbol;
+  try {
+    return ctx.typeChecker.getAliasedSymbol(symbol);
+  } catch (error) {
+    ctx.reportWarning(
+      ctx.sourceFile,
+      `typesugar could not resolve the import of '${name}' for @impl: the type checker ` +
+        `failed (${error}).`
+    );
+    return undefined;
+  }
+}
+
+function isTypeFunction(ctx: MacroContext, symbol: ts.Symbol): boolean {
+  try {
+    const type = ctx.typeChecker.getDeclaredTypeOfSymbol(symbol);
+    return typeFunctionResult(type) !== undefined;
+  } catch (error) {
+    ctx.reportWarning(
+      ctx.sourceFile,
+      `typesugar treated '${symbol.name}' as a data type (not a type-level function) for @impl: ` +
+        `the type checker failed reading it (${error}).`
+    );
+    return false;
+  }
+}
+
+/**
+ * Whether `name` means a type-level function in this file, with type parameters or without:
+ * `interface LookupF { __kind__: unknown; _: Option<this["__kind__"]> }`.
+ */
+export function namesTypeFunction(ctx: MacroContext, name: string): boolean {
+  const symbol = typeNamed(ctx, name);
+  return !!symbol && isTypeFunction(ctx, symbol);
 }
 
 // ============================================================================
@@ -837,6 +831,7 @@ function expandTier2Companion(
 export const hktAttribute = defineAttributeMacro({
   name: "hkt",
   module: "typesugar",
+  mustExpand: true,
   description:
     "Generate a TypeFunction interface from a type alias with _ placeholder, or enable F<_> syntax",
   validTargets: ["interface", "type"],

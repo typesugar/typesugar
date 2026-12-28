@@ -72,6 +72,7 @@ const EXAMPLE_ORDER: Record<string, Record<string, number>> = {
   effect: {
     "Service & Layer": 0,
     "Do-Comprehensions (Effect)": 10,
+    "Effect's Data Types": 20,
   },
 };
 

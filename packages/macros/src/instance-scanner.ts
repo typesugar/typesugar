@@ -51,6 +51,7 @@ import {
 import { supposed } from "./supposed.js";
 import { isNamedInTag } from "./tag-agreement.js";
 import { typeclassArguments, typeParameterUses } from "./type-arguments.js";
+import { isTypeDeclaration, needsArguments, type TypeDeclaration } from "./type-declarations.js";
 import { isTypeclassDeclared } from "./typeclass-index.js";
 
 /** A variable that a file declares outside any block, by numbers: for another program's tree of the file. */
@@ -225,6 +226,8 @@ export interface ScannedInstance {
   detectedVia: "impl-tag" | "type-annotation" | "derived" | "derived-call";
   /** Do-notation emission metadata from a `@do-methods` JSDoc tag, if present */
   doMeta?: DoNotationMeta;
+  /** The module that a `@do-instance-module` tag says to import the instance from. */
+  homeModule?: string;
   /**
    * The declaration this instance comes from, after following re-exports:
    * the variable declaration of a value, or the type's declaration for a
@@ -260,11 +263,6 @@ export function wholeInstance(inst: ScannedInstance): ScannedInstance {
 /** `now`, with what 0.5 read as its type, if that is another. */
 function withOldReading(now: ScannedInstance, forType: ts.Type | undefined): ScannedInstance {
   return now.forType === forType ? now : { ...now, before: { ...now, forType } };
-}
-
-/** Does the type that `decl` declares need arguments? With a default for each parameter, its name is a type. */
-export function needsArguments(decl: ts.Declaration): boolean {
-  return isTypeDeclaration(decl) && !!decl.typeParameters?.some((p) => !p.default);
 }
 
 /** Is `type` a generic type without its arguments, which a tag's `Functor<Option>` names? */
@@ -449,6 +447,15 @@ export function parseDoMethodsTag(node: ts.Node): DoNotationMeta | undefined {
     return meta;
   }
   return undefined;
+}
+
+/**
+ * The specifier in a `@do-instance-module @typesugar/fp` tag, read from the file's text:
+ * TypeScript takes the `@` of a scoped package for the start of another tag.
+ */
+export function parseDoInstanceModuleTag(node: ts.Node): string | undefined {
+  const tag = ts.getJSDocTags(node).find((t) => t.tagName.text === "do-instance-module");
+  return (tag && textBesideTag(tag).split(/\s/)[0]) || undefined;
 }
 
 /**
@@ -958,8 +965,10 @@ export class InstanceScanner {
     const read = (): readonly ScannedInstance[] => {
       if (found) return found;
       const inst = reading.read();
-      const doMeta = inst && parseDoMethodsTag(taggedNode(decl));
-      return (found = inst ? [doMeta ? { ...inst, doMeta } : inst] : []);
+      if (!inst) return (found = []);
+      const doMeta = parseDoMethodsTag(taggedNode(decl));
+      const homeModule = parseDoInstanceModuleTag(taggedNode(decl));
+      return (found = [doMeta || homeModule ? { ...inst, doMeta, homeModule } : inst]);
     };
     return { decl, exportName, resolvedPath, typeclass: reading.typeclass, read };
   }
@@ -1463,20 +1472,6 @@ function derivedTypeOf(decl: ts.VariableDeclaration): ts.TypeNode | undefined {
     type.typeArguments?.length === 1
     ? type
     : undefined;
-}
-
-export type TypeDeclaration =
-  | ts.InterfaceDeclaration
-  | ts.ClassDeclaration
-  | ts.TypeAliasDeclaration;
-
-/** Is it a declaration that `@derive` can stand on? */
-export function isTypeDeclaration(node: ts.Node): node is TypeDeclaration {
-  return (
-    ts.isInterfaceDeclaration(node) ||
-    ts.isClassDeclaration(node) ||
-    ts.isTypeAliasDeclaration(node)
-  );
 }
 
 /**

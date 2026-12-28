@@ -47,8 +47,6 @@ const PASSED_ONLY: Reasons = {
     "private to the file, whose functions give it for each class of graphology",
   "packages/graph/src/typeclass.ts#ownGraph":
     "private to the file, whose functions give it for every type that extends Graph",
-  "packages/effect/src/macros/layer-graph.ts#layerGraphLike":
-    "passed, to the functions of @typesugar/graph",
 };
 
 /**
@@ -71,12 +69,6 @@ const PASSED_ONLY_IN_BUILDS: Reasons = {
     "fp",
     "stateMonad readerMonad writerMonad validatedApplicative",
     "gives Monad's methods written out for one type (MonadOf), which isn't the typeclass"
-  ),
-  ...each(
-    "effect",
-    "effectFunctor effectApply effectApplicative effectMonad effectMonadError chunkTraverse " +
-      "effectEitherFunctor effectEitherMonad effectEitherMonadError",
-    "called, to fix the error and the services: `effectMonad<E, R>()`"
   ),
 };
 
@@ -163,6 +155,8 @@ interface Found {
   /** The typeclass and its arguments: `Normed`, and `number[], number`. */
   typeclass: string;
   argument: string;
+  /** Whether a file that has {@link imports} can write the argument. */
+  nameable: boolean;
   /** The typeclass's declaration, as `<file>#<name>`. */
   declared: string;
   tagged: boolean;
@@ -233,6 +227,12 @@ function longTags({ program, files }: Sources): { id: string; answer: TagAgreeme
   );
 }
 
+/** Whether an annotation's argument is a namespace's type: `Eq<BigDecimal.BigDecimal>`. */
+function isQualified(annotation: ts.TypeNode): boolean {
+  const argument = ts.isTypeReferenceNode(annotation) && annotation.typeArguments?.[0];
+  return !!argument && ts.isTypeReferenceNode(argument) && ts.isQualifiedName(argument.typeName);
+}
+
 function instanceConstants({ program, files }: Sources): Found[] {
   const checker = program.getTypeChecker();
   const scanner = new InstanceScanner();
@@ -269,6 +269,9 @@ function instanceConstants({ program, files }: Sources): Found[] {
           name: exportName,
           typeclass: typeclassName,
           argument: args.join(", "),
+          // Not the tag type of a do-notation instance, which isn't exported, nor a
+          // type of a library's namespace: `BigDecimal.BigDecimal`.
+          nameable: !forTypeString.startsWith("_") && !isQualified(annotated),
           declared: `${relative(typeclassFile.fileName)}#${typeclassName}`,
           tagged: ts
             .getJSDocTags(origin)
@@ -281,11 +284,12 @@ function instanceConstants({ program, files }: Sources): Found[] {
 
 /** What `summon` gives for each constant's type in a project that has `pkg` installed as it is built. */
 function summoned(pkg: string, constants: readonly Found[]) {
-  // The tag type of a do-notation instance isn't exported, so it is read off the constant.
-  const type = ({ name, typeclass, argument }: Found) =>
-    argument.startsWith("_")
-      ? `${typeclass}<typeof import("${pkg}").${name} extends ${typeclass}<infer F> ? F : never>`
-      : `${typeclass}<${argument}>`;
+  // What the file can't name is read off the constant. `summon` doesn't find fp's instances by a
+  // type written that way, so the others are named.
+  const type = ({ name, typeclass, argument, nameable }: Found) =>
+    nameable
+      ? `${typeclass}<${argument}>`
+      : `${typeclass}<typeof import("${pkg}").${name} extends ${typeclass}<infer F> ? F : never>`;
   const imports = [`import "${pkg}";`, ...new Set(constants.flatMap(({ imports }) => imports))];
   const { errors, found } = summon(imports, constants.map(type));
   const isName = (text?: string): boolean => /^\w+$/.test(text ?? "");
@@ -473,7 +477,7 @@ describe("the instances that typesugar's packages declare", () => {
   /** Each package that exports tagged constants, and how many there are at least. */
   const SUMMONED: [pkg: string, atLeast: number][] = [
     ["std", 71],
-    ["effect", 6],
+    ["effect", 21],
     ["fp", 5],
     ["math", 6],
     ["collections", 1],
