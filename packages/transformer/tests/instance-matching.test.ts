@@ -455,7 +455,8 @@ export namespace Shapes {
 export const size = summon<Size<Shapes.Point>>();
 `,
     });
-    expect(said).toContain("[TS9052] Two instances fit Size<Shapes.Point> equally well");
+    // TypeScript names a type without its namespace.
+    expect(said).toContain("[TS9052] Two instances fit Size<Point> equally well");
   });
 
   it("gives way to one that is for less", () => {

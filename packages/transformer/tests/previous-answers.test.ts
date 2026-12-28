@@ -80,9 +80,8 @@ import type { Shapes } from "./shapes.js";
 /** @impl Eq<Shapes.Point> */ const mine = ${EQ};
 export const eq = summon<Eq<Shapes.Point>>();`;
     const [warning, ...others] = saidIn({ "shapes.ts": shapes, "main.ts": main }, ["main.ts"]);
-    expect(warning).toContain(
-      "[TS9054] This Eq<Shapes.Point> is now mine. typesugar 0.5 used eqPoint"
-    );
+    // TypeScript names a type without its namespace.
+    expect(warning).toContain("[TS9054] This Eq<Point> is now mine. typesugar 0.5 used eqPoint");
     expect(others).toEqual([]);
   });
 
