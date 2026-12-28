@@ -104,7 +104,6 @@ import {
   rewrittenArgumentCount,
   eraseTo,
   skipErasures,
-  type KeptImport,
   TypeclassRefSet,
   type TypeclassRef,
   type TypeArguments,
@@ -2153,22 +2152,6 @@ function resolveReferencedSymbol(
   }
 }
 
-/**
- * Find the rewrite describing `type`, by the declaration its (alias) symbol
- * resolves to -- never by `typeToString` text. Two unrelated types that share
- * a name (the user's `class Option` and `@typesugar/fp`'s `Option`) resolve to
- * different entries, or none; an alias or renamed import of an opaque type
- * resolves to the opaque declaration.
- */
-function resolveTypeRewriteEntry(
-  ctx: MacroContextImpl,
-  type: ts.Type
-): { entry: TypeRewriteEntry; typeName: string } | undefined {
-  ensureTypeRewriteProviders();
-  const found = getTypeRewriteForType(ctx.program, type);
-  return found && { entry: found.entry, typeName: found.entry.typeName };
-}
-
 /** A constructor or constant of an opaque type, keyed by its declaration's symbol. */
 interface ConstructorMatch {
   readonly entry: TypeRewriteEntry;
@@ -3078,85 +3061,6 @@ function buildInlineTernary(
       );
     }
   }
-}
-
-/**
- * `Some` and `None` for the `@opaque` type `type`, for code generated outside
- * the source that uses them: how to write each in the checked text, around a
- * value that has the representation already. A constructor the type doesn't
- * have is undefined.
- */
-export function keptConstructorsOf(
-  ctx: MacroContextImpl,
-  type: ts.Type
-):
-  | {
-      /** `Some(value)`, for a value that is what `Some` erases to. */
-      identity?: (value: ts.Expression) => ts.Expression;
-      /** `None` for `null`, by what it erases to. */
-      constant: (value: ts.Expression) => ts.Expression;
-    }
-  | undefined {
-  const entry = resolveTypeRewriteEntry(ctx, type)?.entry;
-  if (!entry?.constructors || (entry.transparent && isInDefiningModule(ctx, entry))) {
-    return undefined;
-  }
-  const f = ctx.factory;
-  /** `value`, checked as `written` with the constructor `name`; as it is where that can't be imported. */
-  const eraseFrom = (
-    value: ts.Expression,
-    name: string,
-    written: (constructor: ts.Identifier, value: ts.Expression) => ts.Expression
-  ): ts.Expression => {
-    const module = companionModuleSpecifier(ctx, entry, name);
-    if (!module) return value;
-    const as = checkedAlias(ctx.sourceFile, name, module);
-    const kept = (v: ts.Expression): ts.Expression => written(f.createIdentifier(as), v);
-    return eraseTo(f, value, kept, { imports: [{ name, as, module }] });
-  };
-  const all = [...entry.constructors];
-  const identity = all.find(([, c]) => c.kind === "identity")?.[0];
-  return {
-    identity:
-      identity === undefined
-        ? undefined
-        : (value) =>
-            eraseFrom(value, identity, (some, v) => f.createCallExpression(some, undefined, [v])),
-    constant: (value) => {
-      const found = all.find(
-        ([, c]) =>
-          c.kind === "constant" && isSameConstant(buildConstantExpression(f, c.value), value)
-      );
-      return found ? eraseFrom(value, found[0], (none) => none) : value;
-    },
-  };
-}
-
-/** Per file: the name each export is imported under in the checked text only. */
-const checkedAliases = new WeakMap<ts.SourceFile, Map<string, string>>();
-
-/** `__Some_checked`, or the next one that is neither in the file nor another module's `Some`. */
-function checkedAlias(file: ts.SourceFile, name: string, module: string): string {
-  let aliases = checkedAliases.get(file);
-  if (!aliases) checkedAliases.set(file, (aliases = new Map()));
-  const key = JSON.stringify([module, name]);
-  let alias = aliases.get(key);
-  if (alias === undefined) {
-    const taken = new Set(aliases.values());
-    alias = `__${name}_checked`;
-    for (let i = 2; taken.has(alias) || file.text.includes(alias); i++) {
-      alias = `__${name}_checked${i}`;
-    }
-    aliases.set(key, alias);
-  }
-  return alias;
-}
-
-function isSameConstant(a: ts.Expression | undefined, b: ts.Expression): boolean {
-  if (!a) return false;
-  const text = (e: ts.Expression): string | undefined =>
-    ts.isIdentifier(e) || ts.isLiteralExpression(e) ? e.text : undefined;
-  return a.kind === b.kind && text(a) === text(b);
 }
 
 /**
