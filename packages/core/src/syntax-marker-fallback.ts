@@ -21,8 +21,7 @@
  * and the typeclass names it activates, at the same compile-time load point
  * where it registers its macros. This keeps the knowledge with the
  * declaring package — `@typesugar/core` never hardcodes `@typesugar/std`'s
- * or any third party's module layout, unlike the `KNOWN_DO_INSTANCE_MODULES`
- * static table Wave 5's review flagged for doing exactly that.
+ * or any third party's module layout.
  *
  * A provider-declared JSDoc tag (the `@do-instance-module` pattern from Wave
  * 4/5) is not an alternative here: that mechanism scans the PROGRAM for

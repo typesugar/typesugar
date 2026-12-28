@@ -315,6 +315,21 @@ export const it = summon<${type}>();
     expect(asked(`/** @impl */ const other: ${own} = null!;`, type).said).toContain("[TS9001]");
   });
 
+  // Both have the index signature of the first: `[key: number]` and `[key: string]`.
+  it.each([
+    ["an enum whose values TypeScript doesn't know", "number", "Level"],
+    ["any", "string", "any"],
+  ])("isn't a Record with another key: %s", (_, key, other) => {
+    const { code, said } = asked(
+      `enum Level { Low = "x".length }
+/** @impl */ const known: Num<Record<${key}, boolean>> = null!;
+/** @impl */ const others: Num<Record<${other}, boolean>> = null!;`,
+      `Num<Record<${key}, boolean>>`
+    );
+    expect(said).toBe("");
+    expect(code).toContain("it = known");
+  });
+
   it("isn't another type that a generic function gives the same name", () => {
     const { said } = asked(
       `function make<T>(v: T) { type Local = { v: T }; return null! as Local; }

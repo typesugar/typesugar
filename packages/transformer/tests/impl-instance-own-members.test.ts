@@ -93,6 +93,13 @@ export interface FlatMap<F> extends Functor<F> {
 }
 `;
 
+const RAISE = `
+/** @typeclass */
+export interface Raise<F, E> {
+  raise<A>(error: E): Kind<F, A>;
+}
+`;
+
 describe("@impl on an unannotated HKT instance", () => {
   it.skipIf(!fs.existsSync(cliPath))(
     "keeps members the typeclass doesn't declare: check --strict is clean, the .d.ts has them",
@@ -131,6 +138,27 @@ console.log(tag, flatMapOption.orElse(null, () => 3), flatMapOption.flatMap(2, (
   );
 
   it.skipIf(!fs.existsSync(cliPath))(
+    "takes a type-level function that isn't named after its data type",
+    () => {
+      const dir = project({
+        "src/tc.ts": TYPECLASSES,
+        "src/instances.ts": `import type { FlatMap, Option } from "./tc.js";
+export interface LookupF { readonly __kind__: unknown; readonly _: Option<this["__kind__"]> }
+/** @impl FlatMap<LookupF> */
+export const flatMapLookup = {
+  map: <A, B>(fa: Option<A>, f: (a: A) => B): Option<B> => (fa !== null ? f(fa) : null),
+  flatMap: <A, B>(fa: Option<A>, f: (a: A) => Option<B>): Option<B> =>
+    fa !== null ? f(fa) : null,
+};
+`,
+      });
+      const check = cli(dir, "check", "--strict");
+      expect(check.out).toBe("");
+      expect(check.status).toBe(0);
+    }
+  );
+
+  it.skipIf(!fs.existsSync(cliPath))(
     "expands to the type that the name means in the file, not to another file's",
     () => {
       const dir = project({
@@ -144,6 +172,50 @@ export const functorOption = {
   map: (fa, f) => (fa !== null ? f(fa) : null),
 };
 export const some: Option<number> = null;
+`,
+      });
+      const check = cli(dir, "check", "--strict");
+      expect(check.out).toBe("");
+      expect(check.status).toBe(0);
+    }
+  );
+
+  it.skipIf(!fs.existsSync(cliPath))(
+    "refuses a type that takes no parameter and is no type-level function",
+    () => {
+      const dir = project({
+        "src/tc.ts": TYPECLASSES + RAISE,
+        "src/instances.ts": `import type { Functor, Raise } from "./tc.js";
+export interface Plain { readonly value: number }
+/** @impl Functor<Plain> */
+export const functorPlain = { map: (fa: any, f: any): any => f(fa) };
+// \`result\` where a type-level function has \`_\`
+export interface HalfF { readonly __kind__: unknown; readonly result: number }
+/** @impl Functor<HalfF> */
+export const functorHalf = { map: (fa: any, f: any): any => f(fa) };
+export interface Fixed { readonly value: string }
+/** @impl Raise<Fixed, string> */
+export const raiseFixed = { raise: (value: string): any => ({ value }) };
+`,
+      });
+      const check = cli(dir, "check");
+      expect(check.out).toContain("Cannot resolve type constructor `Plain`");
+      expect(check.out).toContain("Cannot resolve type constructor `HalfF`");
+      expect(check.out).toContain("Cannot resolve type constructor `Fixed`");
+      expect(check.status).not.toBe(0);
+    }
+  );
+
+  it.skipIf(!fs.existsSync(cliPath))(
+    "takes only the first type of a typeclass of two for a type constructor",
+    () => {
+      const dir = project({
+        "src/tc.ts": TYPECLASSES + RAISE,
+        "src/instances.ts": `import type { Option, OptionF, Raise } from "./tc.js";
+/** @impl Raise<OptionF, undefined> */
+export const raiseOption = { raise: <A>(_e: undefined): Option<A> => null };
+/** @impl */
+export const raiseString: Raise<OptionF, string> = { raise: () => null };
 `,
       });
       const check = cli(dir, "check", "--strict");

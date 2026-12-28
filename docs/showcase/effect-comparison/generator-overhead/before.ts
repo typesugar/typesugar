@@ -157,30 +157,6 @@ const processPayment = (userId: string, amount: number) =>
 // - 12+ .next() calls
 // For a single payment operation!
 
-// ============================================================================
-// Pipeline-Heavy Code — More Allocations
-// ============================================================================
-
-// Each Effect.map/flatMap creates an intermediate Effect object
-const transformUserData = (userId: string) =>
-  pipe(
-    UserService.findById(userId),
-    Effect.map((user) => ({ ...user, displayName: user.name.toUpperCase() })),
-    Effect.map((user) => ({
-      ...user,
-      initials: user.name
-        .split(" ")
-        .map((n) => n[0])
-        .join(""),
-    })),
-    Effect.map((user) => ({ ...user, slug: user.name.toLowerCase().replace(/\s+/g, "-") })),
-    Effect.flatMap((user) =>
-      AccountService.findByUserId(user.id).pipe(Effect.map((account) => ({ user, account })))
-    )
-  );
-// 4 intermediate Effect objects allocated
-// Each map/flatMap is a function call wrapping the previous
-
 // Combining generators with pipes — maximum overhead
 const fullUserProfile = (userId: string) =>
   Effect.gen(function* () {
@@ -280,7 +256,6 @@ export {
   getConfiguredUser,
   getUserWithAccount,
   processPayment,
-  transformUserData,
   fullUserProfile,
   validateAndProcessRequest,
   benchmarkGeneratorOverhead,

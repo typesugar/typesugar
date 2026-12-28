@@ -227,6 +227,16 @@ describe("pow and fromInteger beyond 32 bits", () => {
     expect(pow(1.0000001, 2 ** 32, numericNumber) / 1.0000001 ** (2 ** 32)).toBeCloseTo(1, 5);
   });
 
+  it("pow squares only while there is exponent left", () => {
+    const products: bigint[] = [];
+    const counting = {
+      ...numericBigInt,
+      mul: (a: bigint, b: bigint) => (products.push(a * b), a * b),
+    };
+    expect(pow(3n, 8, counting)).toBe(6561n);
+    expect(products).toEqual([9n, 81n, 6561n, 6561n]);
+  });
+
   it("fromInteger keeps every digit that the type can hold", () => {
     for (const n of [0n, 7n, 2n ** 53n + 1n, 2n ** 64n + 1n, -(3n ** 90n)]) {
       expect(fromInteger(n, numericBigInt)).toBe(n);

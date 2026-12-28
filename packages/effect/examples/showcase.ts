@@ -71,7 +71,6 @@ import {
   // effectOptionMonad/effectEitherMonad with handleError - not separately demonstrated
   effectEitherFunctor,
   effectEitherMonad,
-  effectInstances,
 
   // FlatMap instance (do-notation)
   flatMapEffect,
@@ -192,9 +191,6 @@ const eitherFunctor = effectEitherFunctor<string>();
 assert(typeof eitherFunctor.map === "function");
 const eitherMonad = effectEitherMonad<string>();
 assert(typeof eitherMonad.flatMap === "function");
-
-// effectInstances bundles all instances for specialize()
-assert(typeof effectInstances === "object", "effectInstances should be an object");
 
 // ============================================================================
 // 6. EXTENSION METHODS — Fluent Chaining on Effect Types

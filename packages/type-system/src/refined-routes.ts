@@ -401,7 +401,9 @@ const isOnlyFrozen = (type: ts.Type): boolean => isFrozenType(type) && !refinedB
 
 /** Report every unchecked way into a refined type in `ctx.sourceFile`. */
 export function checkRefinedRoutes(ctx: MacroContext): void {
-  const { program, sourceFile, typeChecker: checker } = ctx;
+  const { program, typeChecker: checker } = ctx;
+  // As written: a transformer that ran before gives a copy, where new nodes have no parent.
+  const sourceFile = ts.getOriginalNode(ctx.sourceFile, ts.isSourceFile);
   if (!canHoldRefined(program, sourceFile) || declaresBrand(sourceFile)) return;
   const types = refinedTypes(program);
   const uses = new ImportedUses(checker, sourceFile, TYPE_SYSTEM, RECORDED);
@@ -1370,9 +1372,10 @@ function isUncheckedVecFrom(checker: ts.TypeChecker, call: ts.CallExpression): b
 }
 
 function record(ctx: MacroContext, route: string, node: ts.Node, type: string | undefined): void {
-  const start = node.getStart(ctx.sourceFile);
+  const file = node.getSourceFile();
+  const start = node.getStart(file);
   recordUncheckedRoute(ctx.program, {
-    file: ctx.sourceFile,
+    file,
     start,
     length: node.end - start,
     route,
