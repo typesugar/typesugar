@@ -73,6 +73,7 @@ export {
 // The `import "typesugar/required"` guard
 export {
   REQUIRED_GUARD_MODULE,
+  resolvableGuardModule,
   isCoveredByRequiredGuard,
   filesToGuard,
   isRequiredGuardModule,

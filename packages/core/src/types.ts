@@ -522,6 +522,13 @@ export interface AttributeMacro extends MacroDefinitionBase {
   form?: "tag" | "decorator" | "retired";
 
   /**
+   * Is a JSDoc tag of this name on `target` surely this macro, in a file that
+   * doesn't import its package? The tag still does nothing there, but it is
+   * then an error (TS9237) and not somebody else's documentation.
+   */
+  isUseWithoutImport?(target: ts.Node): boolean;
+
+  /**
    * This macro is the older name of the attribute macro given here, which the
    * same package exports. Using it is an error (TS9232), and its fix renames it
    * throughout the file.

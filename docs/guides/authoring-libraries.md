@@ -226,6 +226,11 @@ derived instances as plain objects. It works under plain `tsc` with no typesugar
 setup. The `.d.ts` carries `@opaque`/`@derive` annotations that an _optional_
 consumer-side transformer reads to enable dot-syntax.
 
+A source file with an `@opaque` tag and no typesugar import is an error (TS9237) where the
+transformer does run on it, as in tests that use the Vite plugin. Say that the tag is for
+your users with a comment on the declaration's line:
+`export interface Money /* @ts-no-typesugar macros */ {`. The `.d.ts` doesn't have it.
+
 ### Rules
 
 1. **Export each `@opaque` type's companions, under the method names, from the module
