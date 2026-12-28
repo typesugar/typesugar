@@ -28,7 +28,7 @@ let currentCode = "";
 /** Extra virtual files, by absolute path. A pipeline made for a case with some is not shared. */
 type Files = Readonly<Record<string, string>>;
 
-function pipelineFor(strict: boolean, files?: Files): TransformationPipeline {
+function pipelineFor(strict: boolean, file: string, files?: Files): TransformationPipeline {
   const extra = files ?? {};
   let p = files ? undefined : pipelines.get(strict);
   if (!p) {
@@ -44,10 +44,10 @@ function pipelineFor(strict: boolean, files?: Files): TransformationPipeline {
         skipDefaultLibCheck: true,
         types: ["node"],
       },
-      [VIRTUAL_FILE],
+      [file],
       {
-        readFile: (f) => (f === VIRTUAL_FILE ? currentCode : (extra[f] ?? ts.sys.readFile(f))),
-        fileExists: (f) => f === VIRTUAL_FILE || f in extra || ts.sys.fileExists(f),
+        readFile: (f) => (f === file ? currentCode : (extra[f] ?? ts.sys.readFile(f))),
+        fileExists: (f) => f === file || f in extra || ts.sys.fileExists(f),
       }
     );
     if (!files) pipelines.set(strict, p);
@@ -55,11 +55,16 @@ function pipelineFor(strict: boolean, files?: Files): TransformationPipeline {
   return p;
 }
 
-export function expand(code: string, opts: { strict?: boolean; files?: Files } = {}): Expanded {
+/** `file` is where `code` is, for a case with `files` that isn't to be in this package. */
+export function expand(
+  code: string,
+  opts: { strict?: boolean } & ({ files?: undefined } | { files: Files; file?: string }) = {}
+): Expanded {
   currentCode = code;
-  const pipeline = pipelineFor(opts.strict ?? false, opts.files);
-  pipeline.invalidate(VIRTUAL_FILE);
-  const result = pipeline.transform(VIRTUAL_FILE);
+  const file = (opts.files && opts.file) ?? VIRTUAL_FILE;
+  const pipeline = pipelineFor(opts.strict ?? false, file, opts.files);
+  pipeline.invalidate(file);
+  const result = pipeline.transform(file);
   const diags = result.diagnostics ?? [];
   return {
     code: result.code,

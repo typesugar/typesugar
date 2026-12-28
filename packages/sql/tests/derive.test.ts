@@ -318,8 +318,10 @@ describe("a field", () => {
   });
 
   it("with an instance that an import for something else brought is TS9053", () => {
+    // Outside sql's own package, as an app is: in it, `Get.string` is as near as `getName`.
+    const root = path.resolve(here, "../../..");
     const files = {
-      [path.join(here, "names.ts")]: `
+      [path.join(root, "names.ts")]: `
         ${IMPORTS}
         export const helper = 1;
         /** @impl */
@@ -334,7 +336,7 @@ describe("a field", () => {
          export const one = helper;
          /** @derive(Read) */
          export interface Post { id: number; name: string | null; tags: string[] }`,
-        { strict: true, files }
+        { strict: true, files, file: path.join(root, "post.ts") }
       );
     const { errors, warnings } = derive("helper");
     expect(errors).toEqual([]);
