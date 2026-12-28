@@ -1568,6 +1568,27 @@ export function f<A>(${params}): string { return S.show(a); }
     ["with one that calls don't fill in", "(a: number, S?: Show<number>) => string", 1],
     ["with one that they do", "(a: number, S?: Implicit<Show<number>>) => string", 0],
     ["with one that every call passes", "(a: number, S: Show<number>) => string", 0],
+    [
+      "that is a union of others",
+      `((a: number, S?: Show<number>) => string) | ((a: 1 | "x", S?: Show<number>) => string)`,
+      1,
+    ],
+    [
+      "that is a union, of which one doesn't have it",
+      `((a: any, S: Show<number>) => string) | ((a: number) => string)`,
+      1,
+    ],
+    ["that is a union of one without it and a string", `((a: number) => string) | string`, 1],
+    [
+      "that is a union, of which each requires it",
+      `((a: number, S: Show<number>) => string) | ((a: 1 | "x", S: Show<number>) => string)`,
+      0,
+    ],
+    [
+      "that is a union, of which one requires it in one of its overloads",
+      `((a: number, S?: Show<number>) => string) | { (a: 1 | "x"): string; (a: 1 | "x", S: Show<number>): string }`,
+      1,
+    ],
   ])("a function expression in the place of a type %s", (_, type, count) => {
     const { errors } = transform({
       "main.ts": `${HEAD.replace("{ implicit }", "{ implicit, type Implicit }")}
@@ -1578,6 +1599,41 @@ export const f: ${type} = (a, S: Show<number> = implicit()) => S.show(a);
     expect(errors).toHaveLength(count);
     if (count > 0) expect(errors[0]).toContain("Add it to that type: S?: Implicit<Show<number>>");
   });
+
+  it("one is an error in a union of objects, whose kind says which function it has", () => {
+    const { errors } = transform({
+      "main.ts": `${HEAD}
+type Handler =
+  | { kind: "text"; go: (a: string, S: Show<number>) => string }
+  | { kind: "plain"; go: (a: number) => string };
+export const use = (h: Handler, S: Show<number>) => (h.kind === "plain" ? h.go(1) : h.go("1", S));
+export const make = (kind: Handler["kind"]): Handler =>
+  ({ kind, go: (a: any, S: Show<number> = implicit()) => S.show(a) });
+`,
+    });
+    expect(errors).toEqual([
+      expect.stringContaining("Add it to that type: S?: Implicit<Show<number>>"),
+    ]);
+  });
+
+  it.each([
+    ["shows it", "S?: Implicit<Show<number>>", 0],
+    ["can leave it out", "S?: Show<number>", 1],
+  ])(
+    "one in the place of a type parameter is right if each type of its union %s",
+    (_, S, count) => {
+      const { errors } = transform({
+        "main.ts": `${HEAD.replace("{ implicit }", "{ implicit, type Implicit }")}
+type Fns = { a: (a: number, ${S}) => string; b: (a: 1 | "x", ${S}) => string };
+export const make = <F extends Fns["a"] | Fns["b"]>() =>
+  ((a: any, S: Show<number> = implicit()) => S.show(a)) as F;
+export const ofKey = <K extends keyof Fns>(key: K) =>
+  ((a: any, S: Show<number> = implicit()) => S.show(a)) as Fns[K];
+`,
+      });
+      expect(errors).toEqual(Array(count * 2).fill(expect.stringContaining("[TS9016]")));
+    }
+  );
 
   it("undefined passed for it is an error, and what may be undefined a warning", () => {
     const { errors, messages } = transform({
