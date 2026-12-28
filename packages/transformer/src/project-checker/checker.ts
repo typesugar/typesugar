@@ -276,7 +276,11 @@ export function createChecker(
       const { target } = type as ts.TypeReference;
       return target !== undefined && of("isArrayType", target);
     },
-    isTupleType: (type) => of("isTupleType", type),
+    isTupleType(type) {
+      // `[A, B]` is a reference to a tuple type, which is told by its flags.
+      const { target } = type as ts.TypeReference;
+      return target !== undefined && (target.objectFlags & ts.ObjectFlags.Tuple) !== 0;
+    },
     isArrayLikeType: (type) => of("isArrayLikeType", type),
     isTypeAssignableTo: (source, target) =>
       source === target || of("isTypeAssignableTo", source, sevenOf(target)),

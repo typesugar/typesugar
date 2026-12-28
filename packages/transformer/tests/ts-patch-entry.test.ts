@@ -109,7 +109,7 @@ export const m = max(1, 2, ordNumber);
 function show(a: number, S: Show<number> = implicit()): string { return S.show(a); }
 export const f: (a: number) => string = show;
 `,
-      ["[TS9018] `show` needs `S`"],
+      ["[TS9018] `show` loses its instance `S`"],
     ],
     [
       "a refined type made from an any",

@@ -7,7 +7,7 @@
  */
 
 import * as ts from "typescript";
-import { isSyntheticNode } from "./ast-utils.js";
+import { isAssignment, isSyntheticNode } from "./ast-utils.js";
 import { canUseCrossFileFacts, recordCrossFileRead } from "./cross-file-facts.js";
 
 /**
@@ -20,11 +20,7 @@ import { canUseCrossFileFacts, recordCrossFileRead } from "./cross-file-facts.js
  */
 export function assignmentTargets(node: ts.Node): ts.Expression[] {
   const out: ts.Expression[] = [];
-  if (
-    ts.isBinaryExpression(node) &&
-    node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
-    node.operatorToken.kind <= ts.SyntaxKind.LastAssignment
-  ) {
+  if (isAssignment(node)) {
     collect(node.left, out);
   } else if (
     (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&

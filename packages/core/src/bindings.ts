@@ -70,7 +70,7 @@ export function isDeclaredHere(name: ts.Node): boolean {
   return !!binding && !isImported(binding);
 }
 
-/** There a comment can declare a name. */
+/** Is `file` JavaScript? There a comment can declare a name, and types are in comments. */
 export const isJavaScript = (file: ts.SourceFile): boolean => /\.[cm]?jsx?$/.test(file.fileName);
 
 /**

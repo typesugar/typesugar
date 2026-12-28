@@ -1,9 +1,9 @@
 # PEP-080: Desugared Files
 
-**Status:** Accepted (D1 and D2 decided by Dean, 28 December 2026); nothing is built yet
+**Status:** Accepted (D1 and D2 decided by Dean, 28 December 2026); Wave 1 is built
 **Date:** 2026-12-27
 **Author:** Claude (with Dean Povey)
-**Related:** [PEP-050](PEP-050-shipping-typesugar-libraries.md) (shipping a library), [PEP-076](https://github.com/typesugar/typesugar/pull/348) (finds instances, and reports lost ones), [PEP-079](PEP-079-graph-and-collections.md) (the first user)
+**Related:** [PEP-050](PEP-050-shipping-typesugar-libraries.md) (shipping a library), [PEP-076](PEP-076-finding-instances.md) (finds instances, and reports lost ones), [PEP-079](PEP-079-graph-and-collections.md) (the first user)
 **Diagram:** [flow](PEP-080-desugared-files-flow.html) (open in a browser; click a step)
 **Evidence:** [what was tried](reviews/2026-12-desugared-files/README.md)
 
@@ -106,7 +106,7 @@ A throwaway version was built and run, without the errors. In these tables, `F` 
 | Code                                                                                                            | On PEP-076's Wave 3   | The error                                                                                                  |
 | --------------------------------------------------------------------------------------------------------------- | --------------------- | ---------------------------------------------------------------------------------------------------------- |
 | `pipe(labelOf, …)`, where nothing says the `A`                                                                  | throws                | Write `labelOf<number>`: TS9018 at first, and with Wave 3 TS9001, "No instance found for `Label<unknown>`" |
-| A variable that can change (also an imported one), a parameter, or an object's member: `const f: F = o.labelOf` | throws                | TS9018, with the fix `(a) => o.labelOf(a)`                                                                 |
+| A variable that can change (also an imported one), a parameter, or an object's member: `const f: F = o.labelOf` | throws                | TS9018, with the fix `(a) => o.labelOf(a)`. It is only offered: it reads `o.labelOf` at each call          |
 | A class: `const make: new (n: number) => Db = Db`                                                               | throws                | TS9018, with the help that PEP-076's Wave 4 gives                                                          |
 | The function already in a value: `const table = { label: labelOf }`, then `const api: { label: F } = table`     | throws                | TS9018 where the value is used                                                                             |
 | A place with overloads, a rest parameter, members or its own type parameters; a function that uses `this`       | throws                | TS9018                                                                                                     |
@@ -122,19 +122,21 @@ A throwaway version was built and run, without the errors. In these tables, `F` 
 For a function that is already in a value, the error is where the value is used, and the help names the place where the function went in:
 
 ```
-error TS9018: `table` loses the instance `L` of `labelOf` here. A call of it would throw
-  = note: `label` is used as `(a: number) => string`
-  = help: write a function where it is put in: `label: (a: number) => labelOf(a)`
+error TS9018: `table.label` loses its instance `L` here. A call of it would throw
+  = note: It is used as `(a: number) => string`, and nothing fills it in for a call of that
+  = help: Write a function where it is put in (main.ts:3): label: (a: number) => labelOf(a)
 ```
 
-**What it can't see:** a value that goes to `any`, `unknown`, `object` or `Function`. Its type says nothing any more.
+**What it can't see:** a value that goes to `any`, `unknown`, `object` or `Function`, or to a type parameter. Its type says nothing any more. Nor does it report an overloaded function of which only some overloads have an instance, as the place may call one of the others. The guide on typeclasses lists the rarer cases, such as what `yield*` gives on. In a file or function with `"use no typesugar"` it reports nothing, and TypeScript's own errors stay.
 
 **Which function you have.** It isn't `labelOf` itself: `Set<unknown>.has(labelOf)` is false for one that was added as an `F`. Two uses in one file share a function if they call the same function, with as many arguments, and pass the same constants, also constants that are made from others (`labelArray(labelNumber)`). Another name for it (`import { labelOf as show }`) or another type of the place (a `MouseEvent` in one, an `Event` in the other) makes no difference. They don't share one:
 
 - **In two files.** With `add` in one and `remove` in the other, the listener stays, without an error. Give it a name once, and import that: `export const onClick: Listener = handler`.
 - **For an instance of the enclosing function**: its own parameter, as in `<A>(xs: A[], L: Label<A> = implicit()) => xs.map(labelOf)`, or a constant in it. The function is written in that place, and is a new one for each use and each run, as `(a) => labelOf(a, L)` is.
 
-**How a loss is found** where nothing is written: TypeScript allows it only because the parameter can be left out. So Wave 1 first tries this: in the text that TypeScript checks, the parameter is required. TypeScript then finds the loss itself, also inside values, and typesugar words the error. On a small stand-in it found every loss but two: `(...args: any[])` and `as F`, which typesugar has to look at itself. It also refused two safe rows, which Wave 1 has to let through: `satisfies`, and a place with `L?: Implicit<…>`. Two more things are open: every call has to be filled in in that text, and a published `.d.ts` says that the parameter can be left out. If it doesn't work out, typesugar compares the two types itself.
+**How a loss is found** where nothing is written: typesugar compares the type of the value with that of its place, as far as they have functions. TypeScript still says whether one fits the other. The comparison goes into members, elements, results, parameters and type arguments. It stops where a type is inside itself for the third time (`interface T<A> { next: T<A[]> }`, not a `Box<Box<Box<F>>>`), and after 500 pairs of types for one value: two classes with 20 generic methods each have no end otherwise. We first thought of a text for TypeScript in which the parameter is required, so that it finds the loss itself. We didn't build that. It needs one more program and a second check of each file that uses such a function. Every call has to be filled in in it, and published `.d.ts` files have to be changed for it. It also misses `as F`, and refuses `satisfies` and a place with `L?: Implicit<…>`, which are right.
+
+**The speed.** On the generated projects of PEP-072 (16 and 60 files), a `check` with Wave 1 takes 0.99 to 1.01 times the instructions that it took before, with TypeScript 6's checker or 7.1's. Most values cost little: their place says no type, or they are only data. Which functions take an instance is asked only for files that can have one, so a library's `.d.ts` isn't read for `catch(console.error)`.
 
 ## `import "typesugar/0"`
 
@@ -284,7 +286,7 @@ Each wave has its tests, docs, examples, playground and changeset.
 
 **Risks**
 
-- **Comparing types ourselves,** if Wave 1 has to. PEP-076 tried to copy TypeScript's comparison for another question and dropped it, because it kept giving other answers. The question is smaller here, but members, overloads and unions have to be paired in the same way. Where two types can't be paired, it says nothing, and the guide lists the case.
+- **Comparing types ourselves,** as Wave 1 does. PEP-076 tried to copy TypeScript's comparison for another question and dropped it, because it kept giving other answers. The question is smaller here, but members, overloads and unions have to be paired in the same way. Where two types can't be paired, it says nothing, and the guide lists the case.
 - **Speed.** Waves 1 and 3 have to find the type of each name that is used as a value, and Wave 1 looks at each place too. In four of our packages, that search took 0.3 to 1.6 seconds for every file before a check, between half as long as the check and a little longer than it. Nearly all of it is work that a check does too, so a check after it is faster. Only files that can reach a function with an instance parameter are searched, as PEP-076 does for calls. With Wave 3, a file with such a use needs one more program.
 - **Types without an end**, such as `interface T<A> { next: T<A[]> }`. The check has to stop at a depth, and say so for an export. A class with `map<B>(…): Tree<B>` has an end, if its declaration is compared once. The trial of **D2** does that only for a class of another file, and refuses one of the entry itself. Wave 2 has to take the entry's own declaration before and after for the same one.
 - **The comparison of Wave 2** is the hardest part of it. It isn't the one that PEP-076 dropped: it asks whether two types are the same. Whether one fits another is only asked for overloads, and TypeScript answers that. In the trial, 61 exports were written and right. Some others got a [false error](reviews/2026-12-desugared-files/README.md). A type that TypeScript takes for the same one before and after, such as `ts.Program`, needs no comparison, only the search for `@opaque` types in it. The trial took 1.4 seconds for the whole entry of `@typesugar/fp`, with starting TypeScript. It needs one more program for each package with a desugared file, and it reads more of a type than typesugar asks TypeScript 7.1 for today (`checker: "project"`). Wave 2 starts by trying that.
@@ -296,7 +298,7 @@ Each wave has its tests, docs, examples, playground and changeset.
 
 ## Decisions
 
-Both are made, and no other question is open for Dean. How Wave 1 finds a loss is still to be tried ([above](#a-function-used-as-a-value)).
+Both are made, and no other question is open for Dean.
 
 ### D1: What happens to a function that is used as a value? (decided)
 

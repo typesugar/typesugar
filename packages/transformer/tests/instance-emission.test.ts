@@ -252,6 +252,68 @@ console.log(summon<Eq<ReturnType<typeof make>>>().equals(make(), make()));
     expect(printed(code, ["main.js"])).toEqual(["true"]);
   });
 
+  // As a Zod schema that has itself in it.
+  it("isn't there for a type that says itself, which the checker cuts short", () => {
+    const code = expand({
+      "main.ts": `import { implicit } from "typesugar";
+class Shape<S> { constructor(readonly shape: S) {} }
+class List<T> { constructor(readonly of: T) {} }
+/** @typeclass */ interface Shown<S> { shown(value: S): string }
+/** @impl */ function shownShape<S extends { name: string }>(): Shown<Shape<S>> { return { shown: ({ shape }) => shape.name }; }
+const cat = new Shape({ name: "cat", get kittens() { return new List(cat); } });
+function pass<S>(value: S, S: Shown<S> = implicit()): S { console.log(S.shown(value)); return value; }
+const name: string = pass(cat).shape.kittens.of.shape.name;
+// @ts-expect-error: a string
+const wrong: number = pass(cat).shape.kittens.of.shape.name;
+console.log(name === wrong as unknown);
+`,
+    });
+    expect(code["main.ts"]).not.toContain("elided");
+    expect(printed(code, ["main.js"])).toEqual(["cat\ncat\ntrue"]);
+  });
+
+  it("a derive writes such a type with `any` in it", () => {
+    const { code, diagnostics } = transformAll({
+      "main.ts": `import { derived, type Clone } from "typesugar";
+class List<T> { constructor(readonly of: T) {} }
+const cat = { name: "cat", get kittens() { return new List(cat); } };
+interface Box<A> { n: number; tag?: A }
+type CloneBox<A> = Clone<Box<A>>;
+const cloneCat = derived<CloneBox<typeof cat>>();
+console.log(cloneCat.clone({ n: 1 }).n);
+`,
+    });
+    expect(diagnostics["main.ts"]).toEqual([expect.stringContaining("copied by reference")]);
+    expect(typecheck(code)).toEqual([]);
+    expect(printed(code, ["main.js"])).toEqual(["1"]);
+  });
+
+  it("has its type in a comment in JavaScript", () => {
+    const { code, diagnostics } = transformAll(
+      {
+        "values.ts": `import { implicit, type Eq } from "typesugar";
+export function same<A>(a: A, b: A, E: Eq<A> = implicit()): boolean { return E.equals(a, b); }
+export const some = new Set([1, 2]);
+export const globs = new Set<"src/**/*.ts" | "b">(["b"]);
+`,
+        "main.js": `import { globs, same, some } from "./values.js";
+export const isSameGlobs = same(globs, globs);
+export const isSame = same(some, new Set([2, 1]));
+/** @type {string} */ export const wrong = same(some, some);
+`,
+      },
+      undefined,
+      { allowJs: true, checkJs: true }
+    );
+    expect(diagnostics["main.js"]).toEqual([]);
+    expect(code["main.js"]).toMatch(
+      /^\/\*\* @type \{.*Eq<Set<number>> \| undefined\} \*\/\nvar \w+;$/m
+    );
+    expect(typecheck(code, { allowJs: true, checkJs: true })).toEqual([
+      "main.js: Type 'boolean' is not assignable to type 'string'.",
+    ]);
+  });
+
   // `Clone` writes the fields of `P` in their order, and those of `b` in place.
   it("isn't left behind by a derive that fails", () => {
     const { code, diagnostics } = transformAll({

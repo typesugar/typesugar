@@ -19,6 +19,7 @@ import {
   cloneNodeDeep,
   defineExpressionMacro,
   globalRegistry,
+  isJavaScript,
   isSyntheticNode,
   skipErasures,
   typeToPortableTypeNode,
@@ -213,8 +214,8 @@ export const composeMacro = defineExpressionMacro({
     //
     // The call is only a `Function`, so the expansion is what is checked, with the type of what
     // it takes. A JavaScript file can't hold that, and has the call checked.
-    const isJavaScript = /\.[cm]?jsx?$/.test(ctx.sourceFile.fileName);
-    const types = isJavaScript
+    const isUntyped = isJavaScript(ctx.sourceFile);
+    const types = isUntyped
       ? undefined
       : args.map((fn, i) => composed(ctx, fn, i === args.length - 1));
     const input = types?.[types.length - 1];
@@ -245,7 +246,7 @@ export const composeMacro = defineExpressionMacro({
         body
       );
     });
-    return isJavaScript ? checkAsWritten(expansion) : expansion;
+    return isUntyped ? checkAsWritten(expansion) : expansion;
   },
 });
 

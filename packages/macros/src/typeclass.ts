@@ -66,6 +66,7 @@ import {
   globalRegistry,
   rewrittenArgumentCount,
   sourceTextOf,
+  typeToPortableTypeNode,
 } from "@typesugar/core";
 import {
   type DiagnosticFix,
@@ -2899,7 +2900,11 @@ function aliasedSubject(
 ): { typeName: string; concrete: ts.Type; symbol?: ts.Symbol } | undefined {
   const { type, isAliased } = appliedTo(ctx, applied, typeclass);
   if (!isAliased) return undefined;
-  const node = writtenType(ctx, type, ctx.sourceFile);
+  const { program, typeChecker, sourceFile } = ctx;
+  // The name goes into code, so a type that says itself has `any` in it there, not the `...` of a message.
+  const node =
+    writtenType(ctx, type, sourceFile) ??
+    typeToPortableTypeNode(program, typeChecker, sourceFile, type, sourceFile);
   const typeName = node
     ? printer.printNode(ts.EmitHint.Unspecified, node, dummySourceFile)
     : ctx.typeChecker.typeToString(type);

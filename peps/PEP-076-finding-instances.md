@@ -3,7 +3,7 @@
 **Status:** Implemented (Waves 1–4, December 2026)
 **Date:** 2026-12-27
 **Author:** Claude (with Dean Povey)
-**Related:** [PEP-073](PEP-073-generic-instances.md) (generic instances, which this builds on), [PEP-077](PEP-077-sql-connection.md) (sql), [PEP-078](PEP-078-schemas-of-other-libraries.md) (validate) and [PEP-079](PEP-079-graph-and-collections.md) (graph and collections), which build on it; [PEP-080](https://github.com/typesugar/typesugar/pull/376) (desugared files, and functions used as values); [PEP-070](PEP-070-one-form-per-feature.md) (one form per feature), [PEP-071](PEP-071-typescript-7.md) (`typesugar lsp`)
+**Related:** [PEP-073](PEP-073-generic-instances.md) (generic instances, which this builds on), [PEP-077](PEP-077-sql-connection.md) (sql), [PEP-078](PEP-078-schemas-of-other-libraries.md) (validate) and [PEP-079](PEP-079-graph-and-collections.md) (graph and collections), which build on it; [PEP-080](PEP-080-desugared-files.md) (desugared files, and functions used as values); [PEP-070](PEP-070-one-form-per-feature.md) (one form per feature), [PEP-071](PEP-071-typescript-7.md) (`typesugar lsp`)
 **Diagram:** [flow](PEP-076-finding-instances-flow.html) (open in a browser; click a step)
 **Evidence:** [programs, prototypes and results](reviews/2026-12-finding-instances/README.md)
 
@@ -282,7 +282,7 @@ PEP-073's text has all three.
 
 - **Fields of `@derive(Ord)` and `@derive(Hash)`**: PEP-073 Wave 2 has all derives look for their fields' instances, as `Eq` and `Clone` do.
 - **An instance that also counts for the typeclass that its own extends** (`WeightedGraphLike` for `GraphLike`): PEP-073 Wave 5.
-- **Function values** (`graphs.map(topoSort)`): the instance would have to be bound first. TypeScript accepts one where the parameter can be left out, as in `const make: (p: Pool) => Transactor = Transactor.fromPool`, and the call then throws. It is TS9018, and [PEP-080](https://github.com/typesugar/typesugar/pull/376) goes on from there.
+- **Function values** (`graphs.map(topoSort)`): the instance would have to be bound first. TypeScript accepts one where the parameter can be left out, as in `const make: (p: Pool) => Transactor = Transactor.fromPool`, and the call then throws. It is TS9018, and [PEP-080](PEP-080-desugared-files.md) goes on from there.
 - **Instances of requirements with several types** (`<K>(m: MapLike<…>) => …` as a requirement of a generic instance): refused with TS9012 until something needs it.
 
 ## Decisions

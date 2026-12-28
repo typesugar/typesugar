@@ -5,25 +5,18 @@
  *
  * A default that never is one is reported where it is written (TS9016): a call in another package
  * sees only the `.d.ts`, which says nothing of it. What a call does about one that is filled in is
- * reported at the call: it passes `undefined` (TS9017). A use of the function as a value, under a
- * type that doesn't show the parameter, hides it from every call of that value (TS9018).
+ * reported at the call: it passes `undefined` (TS9017). For the function as a value, see
+ * hidden-instances.ts.
  */
 
 import * as ts from "typescript";
-import {
-  hasRestParameter,
-  isSyntheticNode,
-  type MacroContext,
-  TS9016,
-  TS9017,
-  TS9018,
-} from "@typesugar/core";
-import { mayDeclareImplicits } from "./implicit-files.js";
+import { isSyntheticNode, type MacroContext, TS9016, TS9017 } from "@typesugar/core";
+import { placeTypeOf } from "./hidden-instances.js";
 import { isImplicitDefault, isImplicitParameter, unfilledDefault } from "./implicit-names.js";
 import {
+  canBeLeftOut,
   type FillableCall,
   isInComment,
-  takesInstance,
   valueParameters,
 } from "./implicit-params.js";
 
@@ -87,29 +80,12 @@ function hidesParameter(checker: ts.TypeChecker, seen: ts.Signature, i: number):
   return !same || canBeLeftOut(checker, same);
 }
 
-/** Can a call leave out the parameter that `d` declares, with nothing to fill it in? */
-function canBeLeftOut(checker: ts.TypeChecker, d: ts.Declaration): boolean {
-  if (ts.isJSDocParameterTag(d)) {
-    const type = d.typeExpression?.type;
-    return d.isBracketed || (!!type && ts.isJSDocOptionalType(type)) || isRest(d);
-  }
-  if (!ts.isParameter(d)) return false;
-  return (isRest(d) || checker.isOptionalParameter(d)) && !isImplicitParameter(d, checker);
-}
-
-/** Does `d` declare a rest parameter: `...r: T[]`, or `...T` in a comment? */
-function isRest(d: ts.Declaration): boolean {
-  if (!ts.isParameter(d) && !ts.isJSDocParameterTag(d)) return false;
-  const type = ts.isParameter(d) ? d.type : d.typeExpression?.type;
-  return (ts.isParameter(d) && !!d.dotDotDotToken) || (!!type && ts.isJSDocVariadicType(type));
-}
-
 /** The type that a function expression gets from where it is: `F` in `const f: F = (a) => …`. */
 function placeOf(checker: ts.TypeChecker, decl: ts.SignatureDeclaration) {
   if (!ts.isArrowFunction(decl) && !ts.isFunctionExpression(decl)) return undefined;
   const type = placeTypeOf(checker, decl);
   if (!type) return undefined;
-  const signatures = signaturesIn(checker, type, ts.SignatureKind.Call);
+  const signatures = signaturesIn(checker, type);
   return { type, signatures: signatures.filter((s) => s.getDeclaration()) };
 }
 
@@ -118,16 +94,12 @@ function placeOf(checker: ts.TypeChecker, decl: ts.SignatureDeclaration) {
  * TypeScript combines for a call of a union: a value that is narrowed to one member is called as
  * that one.
  */
-function signaturesIn(
-  checker: ts.TypeChecker,
-  type: ts.Type,
-  kind: ts.SignatureKind
-): readonly ts.Signature[] {
+function signaturesIn(checker: ts.TypeChecker, type: ts.Type): readonly ts.Signature[] {
   const own = checker.getNonNullableType(type);
   const constraint = checker.getBaseConstraintOfType(own) ?? own;
   return constraint.isUnion()
-    ? constraint.types.flatMap((member) => signaturesIn(checker, member, kind))
-    : checker.getSignaturesOfType(constraint, kind);
+    ? constraint.types.flatMap((member) => signaturesIn(checker, member))
+    : constraint.getCallSignatures();
 }
 
 /** Those in `{ S = implicit() }`. */
@@ -143,167 +115,6 @@ function reportInPattern(ctx: MacroContext, name: ts.BindingName, report: Report
     const why = "It is part of a destructured parameter";
     report(element, element.name, why, "Make it a parameter of its own");
   }
-}
-
-/**
- * TS9018, for a function or class that is used as a value of a type without the parameter that calls
- * of it fill in: `const make: (p: Pool) => Transactor = fromPool`, `make(HashSet<number>)`. What
- * calls that value leaves it out.
- */
-export function reportHiddenInstance(ctx: MacroContext, value: ts.Expression): void {
-  if (!isPassedOn(value) || isSyntheticNode(value)) return;
-  // The value comes from its file or from one that this sees. `ctx.sourceFile` can be the copy of a
-  // transformer that ran before.
-  if (!mayDeclareImplicits(ctx.program, value.getSourceFile())) return;
-  const { typeChecker: checker } = ctx;
-  const own = checker.getTypeAtLocation(value);
-  // One overload without an instance may be the one that the place calls: that isn't an error.
-  const [signature] =
-    [own.getCallSignatures(), own.getConstructSignatures()].find(
-      (all) => all.length > 0 && all.every((s) => takesInstance(ctx, s))
-    ) ?? [];
-  if (!signature) return;
-  const isClass = !own.getCallSignatures().includes(signature);
-  const place = placeTypeOf(checker, value);
-  if (!place) return;
-  const type = checker.getNonNullableType(place);
-  const { Call, Construct } = ts.SignatureKind;
-  const calls = signaturesIn(checker, type, isClass ? Construct : Call);
-  if (calls.length === 0) return;
-  const params = valueParameters(signature.getDeclaration());
-  const index = params.findIndex((p) => isImplicitParameter(p, checker));
-  const isGiven = (call: ts.Signature): boolean => {
-    if (hasRestParameter(call)) return true;
-    const same = call.parameters[index];
-    const d = same?.valueDeclaration;
-    return !!same && !(d && canBeLeftOut(checker, d));
-  };
-  if (calls.some(isGiven)) return;
-  const args = calls[0].parameters.slice(0, index).map(argumentName).join(", ");
-  const text = value.getText();
-  ctx
-    .diagnostic(TS9018)
-    .at(value)
-    .withArgs({ function: text, name: params[index].name.getText() })
-    .note(
-      `It is used as \`${checker.typeToString(type)}\`, and nothing fills it in for a call of that`
-    )
-    .help(
-      isClass
-        ? `Pass a class that extends it: class extends ${text} { constructor(${args}) { super(${args}); } }`
-        : `Write a function that calls it: (${args}) => ${text}(${args})`
-    )
-    .emit();
-}
-
-/**
- * The type by which others use `value`, where its place says one. A `satisfies` isn't such a place, as it
- * only checks: `{ g: make } satisfies Api` keeps the type of `make`. The one around it can be, as in
- * `const api: Api = { g: make } satisfies Api`.
- */
-function placeTypeOf(checker: ts.TypeChecker, value: ts.Expression): ts.Type | undefined {
-  const holders: ts.Node[] = [value];
-  for (let next = holderOf(value); next; next = holderOf(next)) holders.push(next);
-  if (!holders.some(ts.isSatisfiesExpression)) return checker.getContextualType(value);
-  let type = checker.getContextualType(holders.at(-1) as ts.Expression);
-  for (let i = holders.length - 1; type && i > 0; i--) {
-    type = partOf(checker, checker.getNonNullableType(type), holders[i], holders[i - 1]);
-  }
-  return type;
-}
-
-/** What `type`, that of `holder`, says of `part` in it ({@link holderOf}). Nothing where that isn't plain. */
-function partOf(
-  checker: ts.TypeChecker,
-  type: ts.Type,
-  holder: ts.Node,
-  part: ts.Node
-): ts.Type | undefined {
-  const member = (name: string, kind: ts.IndexKind): ts.Type | undefined => {
-    const symbol = checker.getPropertyOfType(type, name);
-    return symbol
-      ? checker.getTypeOfSymbolAtLocation(symbol, holder)
-      : checker.getIndexTypeOfType(type, kind);
-  };
-  if (ts.isObjectLiteralExpression(holder) && !ts.isSpreadAssignment(part)) {
-    const { name } = part as ts.ObjectLiteralElementLike;
-    const symbol = name && checker.getSymbolAtLocation(name);
-    return symbol && member(symbol.name, ts.IndexKind.String);
-  }
-  if (ts.isArrayLiteralExpression(holder)) {
-    const index = holder.elements.indexOf(part as ts.Expression);
-    const isAfterSpread = holder.elements.slice(0, index + 1).some(ts.isSpreadElement);
-    return isAfterSpread ? undefined : member(String(index), ts.IndexKind.Number);
-  }
-  if (!ts.isFunctionLike(holder) || ts.isAccessor(holder)) return type;
-  const [signature, ...others] = type.getCallSignatures();
-  // An async function or a generator gives something else than it returns.
-  const isPlain =
-    !(ts.getCombinedModifierFlags(holder) & ts.ModifierFlags.Async) &&
-    !(holder as ts.FunctionLikeDeclaration).asteriskToken;
-  return isPlain && others.length === 0 ? signature?.getReturnType() : undefined;
-}
-
-/** Can `operation` give the value `side` of its two? `||` and `??` can give both, `&&` and a comma the last. */
-function canGive({ operatorToken, right }: ts.BinaryExpression, side: ts.Node): boolean {
-  switch (operatorToken.kind) {
-    case ts.SyntaxKind.BarBarToken:
-    case ts.SyntaxKind.QuestionQuestionToken:
-      return true;
-    case ts.SyntaxKind.AmpersandAmpersandToken:
-    case ts.SyntaxKind.CommaToken:
-      return side === right;
-    default:
-      return false;
-  }
-}
-
-/** What has the type of `node` in its own, if that is all it is: `{ a: node }`, `c ? node : b`, `() => node`. */
-function holderOf(node: ts.Node): ts.Node | undefined {
-  const { parent } = node;
-  if (ts.isReturnStatement(parent)) {
-    const around = ts.findAncestor(parent, ts.isFunctionLike);
-    return around && !around.type && !ts.isFunctionDeclaration(around) ? around : undefined;
-  }
-  const isPart =
-    ts.isParenthesizedExpression(parent) ||
-    ts.isNonNullExpression(parent) ||
-    ts.isSatisfiesExpression(parent) ||
-    ts.isConditionalExpression(parent) ||
-    (ts.isBinaryExpression(parent) && canGive(parent, node)) ||
-    ts.isArrayLiteralExpression(parent) ||
-    ts.isSpreadElement(parent) ||
-    ts.isObjectLiteralExpression(parent) ||
-    ts.isSpreadAssignment(parent) ||
-    ts.isPropertyAssignment(parent) ||
-    ts.isShorthandPropertyAssignment(parent) ||
-    (ts.isAsExpression(parent) && ts.isConstTypeReference(parent.type)) ||
-    (ts.isArrowFunction(parent) && parent.body === node && !parent.type);
-  return isPart ? parent : undefined;
-}
-
-/** Can `value` be for a place that has a type? Not the function of a call, a name of something, or a type. */
-function isPassedOn(value: ts.Expression): boolean {
-  const { parent } = value;
-  // `extends Names<string>` makes a class, and doesn't pass that one on.
-  if (!parent || ts.isTypeNode(parent) || ts.isHeritageClause(parent)) return false;
-  if (ts.isShorthandPropertyAssignment(parent)) return parent.name === value;
-  const { name, propertyName, tagName, tag } = parent as Partial<
-    Record<"name" | "propertyName" | "tagName" | "tag", ts.Node>
-  >;
-  if ([name, propertyName, tagName, tag].includes(value)) return false;
-  const isUsedHere =
-    ts.isCallExpression(parent) ||
-    ts.isNewExpression(parent) ||
-    ts.isPropertyAccessExpression(parent) ||
-    ts.isElementAccessExpression(parent);
-  return !isUsedHere || parent.expression !== value;
-}
-
-/** What the help calls the parameter `p` of the place: it can be `{ a }` there, or have no name in a comment. */
-function argumentName(p: ts.Symbol, i: number): string {
-  const { valueDeclaration: d } = p;
-  return d && ts.isParameter(d) && !(d.name && ts.isIdentifier(d.name)) ? `arg${i + 1}` : p.name;
 }
 
 /** The overloads that `decl` has the code of. */
