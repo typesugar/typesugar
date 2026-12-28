@@ -168,12 +168,12 @@ describe("valueParameters", () => {
     ["/** @callback F\n * @this {Date}\n * @param {string} a */\n/** @type {F} */ const f = null;"],
     ["/** @overload\n * @param {number} o.x\n * @returns {void} */\nfunction f() {}"],
   ])("gives none for a signature in a comment, which may have no names: %s", (text) => {
-    const program = programOf({ "a.js": `${text}\nf(1);` });
+    const program = programOf({ "a.js": `${text}\n/* implicit */ f(1);` });
     const call = program.getSourceFile("/a.js")!.statements.at(-1) as ts.ExpressionStatement;
-    const checker = program.getTypeChecker();
-    const signature = checker.getResolvedSignature(call.expression as ts.CallExpression)!;
+    const typeChecker = program.getTypeChecker();
+    const signature = typeChecker.getResolvedSignature(call.expression as ts.CallExpression)!;
     expect(signature.declaration!.parameters.length).toBeGreaterThan(0);
     expect(valueParameters(signature.declaration as ts.SignatureDeclaration)).toEqual([]);
-    expect(takesInstance(checker, signature)).toBe(false);
+    expect(takesInstance({ program, typeChecker }, signature)).toBe(false);
   });
 });
