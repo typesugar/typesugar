@@ -89,6 +89,7 @@ function assertSameLength(a: readonly unknown[], b: readonly unknown[], op: stri
  * All arrays must have the same length for operations to be valid.
  *
  * @param N - Numeric instance for the field type
+ * @impl
  */
 export function vectorSpaceArray<F>(N: Numeric<F>): VectorSpace<F[], F> {
   return {
@@ -121,6 +122,7 @@ export function vectorSpaceArray<F>(N: Numeric<F>): VectorSpace<F[], F> {
  * InnerProduct instance for numeric arrays (Euclidean dot product).
  *
  * @param N - Numeric instance for the field type
+ * @impl
  */
 export function innerProductArray<F>(N: Numeric<F>): InnerProduct<F[], F> {
   const vs = vectorSpaceArray(N);
@@ -143,6 +145,8 @@ export function innerProductArray<F>(N: Numeric<F>): InnerProduct<F[], F> {
  *
  * Note: This requires a sqrt operation, so it only works with number.
  * For generic F, use innerProductArray and compute sqrt externally.
+ *
+ * @impl
  */
 export const normedNumberArray: Normed<number[], number> = {
   norm: (v) => {
