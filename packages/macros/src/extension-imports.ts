@@ -123,7 +123,10 @@ export interface ExtensionImportEnv {
    */
   standsFor?: TypeArguments;
   // remove-in 0.7.0: this, with TS9054
-  /** Match what 0.5 did (`receiverMatchesFirstParam`). */
+  /**
+   * Match what 0.5 did (`receiverMatchesFirstParam`). It didn't look at entries, and took a member of
+   * type `any` or `Function` for no method.
+   */
   isBefore?: boolean;
   // remove-in 0.7.0: this, with TS9054
   /**
@@ -423,6 +426,7 @@ export function findImportedExtensionMatches(
         isInstance = instances !== undefined && instances.length > 0;
         if (!optedIn) offers = offersOf(env, methodName, instances ?? []);
       }
+      if (own.hasEntry && !isInstance) continue;
       target = extensionTarget(env, ident, ext, isInstance);
     } catch (error) {
       env.warn(
@@ -486,6 +490,9 @@ export function calledExtension(
     const typeclass = instanceTypeclassRef(instance);
     return { typeclass, exportName: ident.text, declaration: origin };
   };
+  // A parameter or a local of the import's name can hide it at the call.
+  const isInScope = (qualifier: string | undefined): boolean =>
+    isImportExtensionInScopeAt(env.checker, location, { methodName, forType: "", qualifier });
   const matches = findImportedExtensionMatches(env, ...asked).map((match) => ({
     ...match,
     instance: match.ext.qualifier === undefined ? undefined : instanceOf(match.ident),
@@ -495,10 +502,11 @@ export function calledExtension(
     const others = matches.filter((m) => !m.instance && !m.ext.offers);
     const { match, ambiguous } = chooseExtensionMatch(others);
     if (instance ? match : ambiguous) return "ambiguous";
+    if (!isInScope(instance?.exportName ?? match?.ext.qualifier)) return undefined;
     if (instance) return { name: `${instance.exportName}.${methodName}`, instance };
     return match && { name: nameOf(match.ext) };
   }
-  const { match } = chooseExtensionMatch(matches);
+  const { match } = chooseExtensionMatch(matches.filter((m) => isInScope(m.ext.qualifier)));
   // One that only offers the method is for the lookup.
   if (!match || match.ext.offers) return undefined;
   return { name: nameOf(match.ext), instance: match.instance };
@@ -554,14 +562,16 @@ function importedInstanceBefore(
 
 /**
  * The receiver's own `methodName` member, as the extension decisions see it:
- * whether it has one (a `declare global` stub doesn't count) and whether that
- * member is callable. Shared by the import and same-file decisions.
+ * whether it has one (a `declare global` stub doesn't count), whether that
+ * member is callable, and without one whether an entry is a method
+ * ({@link hasMethodEntry}), which comes before an extension but not before an
+ * instance. Shared by the import and same-file decisions.
  */
 function receiverOwnMember(
   env: ExtensionImportEnv,
   methodName: string,
   receiverType: ts.Type
-): { hasNativeMember: boolean; hasNativeMethod: boolean } {
+): { hasNativeMember: boolean; hasNativeMethod: boolean; hasEntry: boolean } {
   // A receiver's OWN method (e.g. Array.prototype.map) must never be
   // redirected to an import: an imported typeclass instance like
   // `parCombinePromise` has a `map(fa, f)` whose first parameter accepts an
@@ -591,47 +601,29 @@ function receiverOwnMember(
   }
   const hasNativeMember = own !== undefined && !isGlobalAugmentationStub(own);
   let hasNativeMethod = false;
-  if (own && hasNativeMember && own.flags & (ts.SymbolFlags.Method | ts.SymbolFlags.Function)) {
-    hasNativeMethod = true;
-  } else if (own && hasNativeMember) {
-    try {
-      hasNativeMethod = isCallable(checker, own);
-    } catch (error) {
-      // Can't tell: treat the member as a method, so the receiver keeps it.
-      hasNativeMethod = true;
-      env.warn(
-        sourceFile,
-        `typesugar could not check whether '.${methodName}' is callable on its receiver ` +
-          `(${error}); no imported '${methodName}' replaces it.`
-      );
+  let hasEntry = false;
+  try {
+    if (!own) {
+      hasEntry = !env.isBefore && hasMethodEntry(checker, receiverType, methodName);
+    } else if (hasNativeMember) {
+      hasNativeMethod =
+        (own.flags & (ts.SymbolFlags.Method | ts.SymbolFlags.Function)) !== 0 ||
+        isMethod(checker, receiverType, own, env.isBefore);
     }
+  } catch (error) {
+    // Can't tell: treat the member as a method, so the receiver keeps it.
+    hasNativeMethod = true;
+    env.warn(
+      sourceFile,
+      `typesugar could not check whether '.${methodName}' is callable on its receiver ` +
+        `(${error}); no imported '${methodName}' replaces it.`
+    );
   }
-  return { hasNativeMember, hasNativeMethod };
+  return { hasNativeMember, hasNativeMethod, hasEntry };
 }
 
 function ownMember(checker: ts.TypeChecker, type: ts.Type, name: string): ts.Symbol | undefined {
   return checker.getPropertyOfType(checker.getApparentType(checker.getNonNullableType(type)), name);
-}
-
-function isCallable(checker: ts.TypeChecker, member: ts.Symbol): boolean {
-  // Callable once `undefined` is removed (an optional method is
-  // `F | undefined` under strictNullChecks), or, for a union of
-  // unrelated function types, when every member is callable: neither
-  // shape has call signatures of its own.
-  const type = checker.getNonNullableType(checker.getTypeOfSymbol(member));
-  return (
-    type.getCallSignatures().length > 0 ||
-    (type.isUnion() && type.types.every((t) => t.getCallSignatures().length > 0))
-  );
-}
-
-/**
- * Has a value of `type` a method `name` of its own, which no extension replaces? By the test that
- * the extension decisions use ({@link receiverOwnMember}): a field that can't be called is none.
- */
-export function hasOwnMethod(checker: ts.TypeChecker, type: ts.Type, name: string): boolean {
-  const own = ownMember(checker, type, name);
-  return own !== undefined && !isGlobalAugmentationStub(own) && isCallable(checker, own);
 }
 
 /**
@@ -647,27 +639,105 @@ export function entriesNamed(checker: ts.TypeChecker, type: ts.Type, name: strin
 }
 
 /**
+ * Does an index signature of `type` give a method `name`, as that of `Record<string, () => void>`
+ * does? Not one of type `any`: it doesn't say that there is a method, and `row.mapValues(f)` on a
+ * `Record<string, any>` of data means the extension.
+ */
+function hasMethodEntry(checker: ts.TypeChecker, type: ts.Type, name: string): boolean {
+  return entriesNamed(checker, type, name).some(
+    (entry) => (entry.flags & ts.TypeFlags.Any) === 0 && isCallable(checker, entry)
+  );
+}
+
+/** Can the member `own` of a `receiver` be called? */
+function isMethod(
+  checker: ts.TypeChecker,
+  receiver: ts.Type,
+  own: ts.Symbol,
+  // remove-in 0.7.0: this, with TS9054
+  isBefore = false
+): boolean {
+  const type = checker.getTypeOfSymbol(own);
+  const target = checker.getNonNullableType(receiver);
+  // TypeScript makes one member of type `any` of a number in one part of a union, and an entry of
+  // type `any` in another. Neither is a method.
+  if (type.flags & ts.TypeFlags.Any && target.isUnion()) {
+    return !isBefore && target.types.some((part) => hasOwnMethod(checker, part, own.name));
+  }
+  return isCallable(checker, type, isBefore);
+}
+
+function isCallable(
+  checker: ts.TypeChecker,
+  member: ts.Type,
+  // remove-in 0.7.0: this, with TS9054
+  /** 0.5 took a member of type `any` or `Function` for no method. */
+  isBefore = false
+): boolean {
+  const type = checker.getNonNullableType(member);
+  if (type.getCallSignatures().length > 0) return true;
+  // For a union of unrelated function types, when every member is callable: it
+  // has no call signatures of its own.
+  return (type.isUnion() ? type.types : [type]).every(
+    (t) => t.getCallSignatures().length > 0 || (!isBefore && isUntypedFunction(checker, t))
+  );
+}
+
+/**
+ * Does TypeScript let `type`, which has no call signature, be called with anything? By its own rule:
+ * `any`, and what is assignable to the global `Function` and is no class.
+ */
+function isUntypedFunction(checker: ts.TypeChecker, type: ts.Type): boolean {
+  if (type.flags & ts.TypeFlags.Any) return true;
+  // `null` too: without `strictNullChecks` it is assignable to everything.
+  const { Never, Null, Undefined } = ts.TypeFlags;
+  if (type.flags & (Never | Null | Undefined) || type.getConstructSignatures().length > 0) {
+    return false;
+  }
+  const symbol = checker.resolveName("Function", undefined, ts.SymbolFlags.Interface, false);
+  return !!symbol && checker.isTypeAssignableTo(type, checker.getDeclaredTypeOfSymbol(symbol));
+}
+
+/**
+ * Has a value of `type` a method `name` of its own, which no extension replaces? By the test that
+ * the extension decisions use ({@link receiverOwnMember}): a field that can't be called is none.
+ */
+export function hasOwnMethod(checker: ts.TypeChecker, type: ts.Type, name: string): boolean {
+  if (!ownMember(checker, type, name)) return hasMethodEntry(checker, type, name);
+  return declaresMethod(checker, type, name);
+}
+
+/** Does `type` declare a method `name`? An entry isn't one: an instance that fits comes before it. */
+export function declaresMethod(checker: ts.TypeChecker, type: ts.Type, name: string): boolean {
+  const own = ownMember(checker, type, name);
+  return !!own && !isGlobalAugmentationStub(own) && isMethod(checker, type, own);
+}
+
+// remove-in 0.7.0: this, with TS9054
+/**
+ * Has a value of `type` a method `name` of its own that 0.5 took for none: an entry, or a member of
+ * type `any` or `Function`? 0.5 called an extension of that name instead.
+ */
+export function isMethodOnlyNow(checker: ts.TypeChecker, type: ts.Type, name: string): boolean {
+  if (!hasOwnMethod(checker, type, name)) return false;
+  const own = ownMember(checker, type, name);
+  return !own || !isMethod(checker, type, own, true);
+}
+
+/**
  * May a value of `type` have a method `name` itself: one that the type declares, or an entry? Then
  * the call is of that where no instance and no extension fits, which is no error.
  */
 export function mayHaveMethod(checker: ts.TypeChecker, type: ts.Type, name: string): boolean {
-  return hasOwnMethod(checker, type, name) || mayHoldMethod(checker, type, name);
+  return declaresMethod(checker, type, name) || mayHaveMethodEntry(checker, type, name);
 }
 
-/** May `name` be an entry of a `type` that can be called: `lib.equals(1)` for a `Record<string, any>`? */
-export function mayHoldMethod(checker: ts.TypeChecker, type: ts.Type, name: string): boolean {
-  const entries = entriesNamed(checker, type, name);
-  if (entries.length === 0) return false;
-  // As TypeScript decides it: an `any`, a function, a union of functions or a `Function`.
-  const symbol = checker.resolveName("Function", undefined, ts.SymbolFlags.Interface, false);
-  const callable = symbol && checker.getDeclaredTypeOfSymbol(symbol);
-  return entries
-    .map((entry) => checker.getNonNullableType(entry))
-    .some(
-      (entry) =>
-        (entry.flags & ts.TypeFlags.Never) === 0 &&
-        (!callable || checker.isTypeAssignableTo(entry, callable))
-    );
+/**
+ * May `name` be an entry of a `type` that can be called: `lib.equals(1)` for a `Record<string, any>`?
+ * Unlike for {@link hasMethodEntry}, one of type `any` counts.
+ */
+export function mayHaveMethodEntry(checker: ts.TypeChecker, type: ts.Type, name: string): boolean {
+  return entriesNamed(checker, type, name).some((entry) => isCallable(checker, entry));
 }
 
 /** Has an array, a string or another of the common built-in values a method `name`? */
@@ -1352,8 +1422,9 @@ export function findLocalExtensionMatches(
     localCandidateFor(d, methodName)
   );
   if (candidates.length === 0) return [];
-  const { hasNativeMember, hasNativeMethod } = receiverOwnMember(env, methodName, receiverType);
-  if (hasNativeMethod) return [];
+  const own = receiverOwnMember(env, methodName, receiverType);
+  if (own.hasNativeMethod || own.hasEntry) return [];
+  const { hasNativeMember } = own;
   const { checker } = env;
   const matches: LocalExtensionMatch[] = [];
   for (const d of candidates) {

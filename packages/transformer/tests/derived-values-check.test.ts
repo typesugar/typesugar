@@ -140,12 +140,12 @@ export const same = Vec.Eq;
     const has = `import { type Eq, implicit } from "typesugar";
 import { Pt, Vec } from "./lib.js";
 /** @typeclass */
-interface GraphLike<G, N> { nodes(graph: G): N[] }
+export interface GraphLike<G, N> { nodes(graph: G): N[] }
 /** @impl */
 const linksGraph: GraphLike<Map<number, number>, number> = { nodes: (graph) => [...graph.keys()] };
 /** @impl */
-function listGraph<A>(): GraphLike<A[], A> { return { nodes: (graph) => graph }; }
-function has<G, N>(graph: G, node: N, GL: GraphLike<G, N> = implicit()): boolean {
+export function listGraph<A>(): GraphLike<A[], A> { return { nodes: (graph) => graph }; }
+export function has<G, N>(graph: G, node: N, GL: GraphLike<G, N> = implicit()): boolean {
   return GL.nodes(graph).includes(node);
 }
 const links = new Map([[1, 2]]);
@@ -181,10 +181,14 @@ export const expected = has(
   Pt(1)
 );
 `;
+    const script = `import { has } from "./use.js";
+import { Pt } from "./lib.js";
+export const wrong = has([1], Pt(1));
+`;
     const wrong = project(
       "argument-derived",
-      { "lib.ts": LIB, "own.ts": own + derived, "use.ts": derived },
-      { options: { noUnusedParameters: true } }
+      { "lib.ts": LIB, "own.ts": own + derived, "use.ts": derived, "script.js": script },
+      { options: { noUnusedParameters: true, allowJs: true, checkJs: true } }
     );
     const { output } = await wrong.cli("check");
     expect(errorsIn(output), output).toEqual([
@@ -193,6 +197,7 @@ export const expected = has(
       "own.ts(27,17) TS2345",
       "own.ts(28,25) TS2345",
       "own.ts(31,76) TS2345",
+      "script.js(3,22) TS2345",
       "use.ts(15,33) TS9014",
       "use.ts(25,19) TS2345",
       "use.ts(26,17) TS2345",

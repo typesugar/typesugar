@@ -15,7 +15,7 @@
 
 import * as ts from "typescript";
 import { isJSDocTagAtLineStart, isSyntheticNode } from "./ast-utils.js";
-import { decoratorMacro } from "./decorator-macro.js";
+import { decoratorCallee, decoratorMacro, macroCalleeName } from "./decorator-macro.js";
 import type { DiagnosticDescriptor, RichDiagnostic } from "./diagnostics.js";
 
 /** Replace `[start, end)` of `file` with `newText`; an insertion has `start === end`. */
@@ -488,16 +488,15 @@ export function addDeriveEdit(
 ): FixEdit | undefined {
   const file = sourceFile.fileName;
   const modifiers: readonly ts.Node[] = node.modifiers ?? [];
-  const call = modifiers
-    .filter(ts.isDecorator)
-    .map((d) => d.expression)
-    .filter(ts.isCallExpression)
-    .find(({ expression: callee }) => {
-      if (!ts.isIdentifier(callee)) return false;
-      return checker ? decoratorMacro(checker, callee)?.isDerive : callee.text === "derive";
-    });
-  if (call) {
-    const args = call.arguments;
+  const derive = modifiers.filter(ts.isDecorator).find((decorator) => {
+    const callee = decoratorCallee(decorator);
+    if (!callee) return false;
+    return checker
+      ? decoratorMacro(checker, callee)?.isDerive
+      : macroCalleeName(callee) === "derive";
+  })?.expression;
+  if (derive && ts.isCallExpression(derive)) {
+    const args = derive.arguments;
     if (args.length === 0) return undefined;
     const at = args[args.length - 1].end;
     return { file, start: at, end: at, newText: `, ${name}` };
