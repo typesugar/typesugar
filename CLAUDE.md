@@ -27,7 +27,8 @@ PEP for migration):
   AST-based — a scoped visitor + one printer call — per the Wave 4 review;
   only the final text hand-off remains string-shaped.)
 - `auto-derive.ts` — cached derivation output (the in-memory cache stores strings;
-  changing it to store AST is the bigger refactor).
+  changing it to store AST is the bigger refactor). Only for the strategies that return text. A new one
+  returns a syntax tree, as sql's `Read` does, which is neither parsed nor cached.
 - `specialize.ts` — `parseAsStandaloneExpression`/`loadPrimitiveIntrinsicsFromReflection`
   (PEP-052 Wave 7): the 16 primitive-typeclass intrinsics (`eqNumber.equals` →
   `===`, etc.) are populated by reflecting `primitives.ts`'s REAL, live exports

@@ -26,10 +26,12 @@ import {
   choose,
   bestFor,
   eitherOf,
+  findPart,
   fittingInstances,
   insteadOf,
   isFailure,
   isFound,
+  isTakenApart,
   nameOf,
   newSearch,
   nothingFits,
@@ -40,12 +42,14 @@ import {
   type Failure,
   type Fitting,
   type Found,
+  type Part,
   type PlacedInstance,
   type Search,
   type Step,
   type TakenApart,
   type Without,
 } from "./instance-lookup.js";
+import { buildFound, typeForCode, type TypeForCode } from "./instance-emission.js";
 import { isSameReference } from "./one-type.js";
 import { previousAnswer } from "./previous-answers.js";
 import {
@@ -61,6 +65,7 @@ import {
 } from "./type-matching.js";
 import { isSameType, membersOf } from "./same-type.js";
 import { sameTypeclassRef, type TypeclassRef } from "./typeclass-identity.js";
+import type { TypeclassKey } from "./auto-derive.js";
 
 // ============================================================================
 // Which instances fit
@@ -667,6 +672,62 @@ export function notePrevious(
 /** For a field that the derive can't handle in place, and that has no instance either. */
 export function fieldFailure(failure: Failure): FieldFailure {
   return new FieldFailure(progress.field, failure);
+}
+
+// ============================================================================
+// Lookups by a derive that writes a syntax tree
+// ============================================================================
+
+/** Which instances a derive uses for its fields, and what it does where none fits: {@link instanceForField}. */
+export interface FieldInstances {
+  readonly typeclass: TypeclassKey;
+  /** One whose instances serve too, asked for a type that `typeclass` has none for. */
+  readonly orElse?: TypeclassKey;
+  /** How the derive makes one for a type that neither has: with the one for another type. */
+  readonly otherwise?: (sought: TypeForCode) => MadeFrom | undefined;
+}
+
+/** An instance made from the one for `type`, or that one itself. */
+export interface MadeFrom {
+  readonly type: ts.Type;
+  readonly make?: (instance: ts.Expression) => ts.Expression;
+}
+
+/**
+ * The code for the instance that `summon` would find for the field `name`. For a derivation that is
+ * in progress: without an instance it ends there, with an error that says what the field lacks.
+ */
+export function instanceForField(
+  ctx: MacroContext,
+  { typeclass, orElse, otherwise }: FieldInstances,
+  name: string,
+  type: ts.Type
+): ts.Expression {
+  const { within, levels } = progress;
+  const write = (part: Part): ts.Expression =>
+    isTakenApart(part) ? part.apart(false) : buildFound(ctx, part, { within });
+  const search: Search = newSearch({
+    at: within,
+    levels,
+    takeApart: (sought, steps) => {
+      if (!sameTypeclassRef(sought.typeclass, typeclass)) return undefined;
+      if (orElse) {
+        const alsoSought = { typeclass: orElse, type: sought.type };
+        const other = findPart(ctx, alsoSought, newSearch({ at: within, levels }), steps);
+        if (!isFailure(other)) return () => write(other);
+        if (other.why !== "missing" || other.sought !== alsoSought) return other;
+      }
+      const from = otherwise?.(typeForCode(ctx, sought.type, within));
+      if (!from) return undefined;
+      const needs = { typeclass: sought.typeclass, type: from.type };
+      const inner = findPart(ctx, needs, search, [...steps, { sought, needs }]);
+      if (isFailure(inner)) return inner;
+      return () => from.make?.(write(inner)) ?? write(inner);
+    },
+  });
+  const found = findPart(ctx, { typeclass, type }, search);
+  if (isFailure(found)) throw new FieldFailure(name, found);
+  return write(found);
 }
 
 // ============================================================================
