@@ -253,7 +253,7 @@ function declarationsIn(ctx: MacroContext, part: Part): Set<ts.Declaration> {
 
 /**
  * `type` as `at` can write it, by the names of its aliases where it can use them. Undefined if it
- * can't: an alias that holds itself has no other form, and JavaScript has no types.
+ * can't: an alias that holds itself has no other form.
  */
 export function writtenType(
   ctx: AskingContext,
@@ -261,7 +261,6 @@ export function writtenType(
   at: ts.Node
 ): ts.TypeNode | undefined {
   const { program, typeChecker: checker, sourceFile } = ctx;
-  if (isJavaScript(sourceFile)) return undefined;
   // The checker only uses an alias by itself where it is exported.
   const { UseAliasDefinedOutsideCurrentScope } = ts.NodeBuilderFlags;
   const write = (flags?: ts.NodeBuilderFlags) => {
@@ -279,7 +278,7 @@ function isCutShort(node: ts.Node): boolean {
   return !!isElided || !!ts.forEachChild(node, (child) => isCutShort(child) || undefined);
 }
 
-/** `Eq<Set<Money>>` as `container` can write it, or undefined if it can't. */
+/** `Eq<Set<Money>>` as `container` can write it, or undefined if it can't, as in JavaScript. */
 function instanceTypeNode(
   ctx: MacroContext,
   { typeclass, type }: InstanceType,
@@ -287,6 +286,7 @@ function instanceTypeNode(
   others: readonly (ts.Type | undefined)[] = []
 ): ts.TypeNode | undefined {
   const { typeChecker: checker, program, sourceFile, factory: f } = ctx;
+  if (isJavaScript(sourceFile)) return undefined;
   try {
     const all = [type, ...others].map((t) => t && writtenType(ctx, t, container));
     if (all.includes(undefined)) return undefined;
