@@ -320,6 +320,13 @@ The operand can be another operator's result, and the result another's operand: 
 Where a unary operator's result is used as a number, `const n: number = -v`, only
 `typesugar check --strict` reports it.
 
+::: warning `NaN` without a message
+The operand has to be a value of the type, an operator's result, or a `const` bound to one.
+Any other expression whose value comes from a unary operator stays JavaScript's, and gives
+`NaN`: `-q` after `let q = -a`, `-f()` for `const f = () => -a`, `-(cond ? -a : a)` and `-(-a)!`.
+Give the result its type first: `const q: Vec2 = -a;`, then `-q`.
+:::
+
 ## Comparison with @derive
 
 `@op` and `@derive(Eq, Ord)` serve different purposes:

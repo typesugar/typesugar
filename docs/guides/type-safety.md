@@ -115,10 +115,14 @@ src/palette.ts(15,17): error TS9001: [typesugar] [TS9001] No instance found for 
 [Error Messages](./error-messages.md#what-they-look-like) shows the code behind this error
 and its full resolution trace.
 
+<!-- remove-in 1.0.0: the sentence on TS9805 in this warning, with TS9805 -->
+
 ::: warning `===` without an instance is reference equality
 An operator is rewritten only when an instance for the operand's type is in scope. If
 `Palette` has no `Eq` instance and no `@derive(Eq)`, `p1 === p2` compares references, with
-no diagnostic, even in a file that imports `@typesugar/std/syntax/eq/ops`. Call
+no diagnostic, even in a file that imports `@typesugar/std/syntax/eq/ops`. Only a type that
+has an instance whose typeclass extends `Eq`, such as an `Ord<Palette>`, gets the warning
+[TS9805](../errors/TS9805.md). Call
 `summon<Eq<Palette>>()` where a missing instance must be an error.
 :::
 
