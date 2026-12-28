@@ -49,23 +49,19 @@ const PASSED_ONLY: Reasons = {
     "private to the file, whose functions give it for every type that extends Graph",
   "packages/effect/src/macros/layer-graph.ts#layerGraphLike":
     "passed, to the functions of @typesugar/graph",
-  // Not exported: what the companions `Get.string`, `Put.string` and `Meta.string` hold.
-  ...["get", "put", "meta"]
-    .map((kind) =>
-      each(
-        "packages/sql/src/typeclasses.ts",
-        "String Number Int Bigint Boolean Date DateOnly Uuid Json Buffer"
-          .split(" ")
-          .map((type) => `_${kind}${type}`)
-          .join(" "),
-        "private to the file, which passes them to its companion objects"
-      )
-    )
-    .reduce((all, some) => ({ ...all, ...some })),
 };
 
-/** Functions that give an instance and have no tag on purpose, as the built package exports them. */
-const PASSED_ONLY_FUNCTIONS: Reasons = {
+/**
+ * The same, for what only the built packages show: functions that give an instance, and the
+ * members of a namespace.
+ */
+const PASSED_ONLY_IN_BUILDS: Reasons = {
+  ...each(
+    "sql",
+    "Get.int Get.dateOnly Get.uuid Get.json Put.int Put.dateOnly Put.uuid Put.json " +
+      "Meta.int Meta.dateOnly Meta.uuid Meta.json",
+    "a second instance for its type, or one for `unknown`"
+  ),
   ...each(
     "fp",
     "getOptionFirstMonoid getOptionLastMonoid",
@@ -108,7 +104,7 @@ const inBuild = (id: string): string => id.replace(/^packages\/([^/]+)\/.*#/, "$
 
 const HOW =
   "An instance needs a tag to be used. Write /** @impl */ above it. In " +
-  "tests/untagged-instances.test.ts, give the reason in PASSED_ONLY (or PASSED_ONLY_FUNCTIONS) if " +
+  "tests/untagged-instances.test.ts, give the reason in PASSED_ONLY (or PASSED_ONLY_IN_BUILDS) if " +
   "it is only ever passed by hand, or in NOT_TYPECLASSES if its type isn't a typeclass.";
 
 /** A file that is only in this test: what has to be found, and what doesn't. */
@@ -168,8 +164,6 @@ interface Found {
   tagged: boolean;
   /** The typeclass, and the arguments that a package exports, as `import type { … }` lines. */
   imports: string[];
-  /** The typeclass's name in those: sql exports its older `Meta` as `LegacyMeta`. */
-  importedAs: string;
 }
 
 interface Sources {
@@ -244,13 +238,10 @@ function isQualified(annotation: ts.TypeNode): boolean {
 function instanceConstants({ program, files }: Sources): Found[] {
   const checker = program.getTypeChecker();
   const scanner = new InstanceScanner();
-  /** The name that the package `dir` exports `is` under. */
-  const exportedName = (dir: string, is: (symbol: ts.Symbol) => boolean): string | undefined => {
+  const doesExport = (dir: string, name: string): boolean => {
     const index = program.getSourceFile(path.join(root, "packages", dir, "src/index.ts"));
     const module = index && checker.getSymbolAtLocation(index);
-    return (module ? checker.getExportsOfModule(module) : []).find((e) =>
-      is(e.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(e) : e)
-    )?.name;
+    return !!module && checker.getExportsOfModule(module).some((e) => e.name === name);
   };
 
   return files.flatMap((file) =>
@@ -267,15 +258,12 @@ function instanceConstants({ program, files }: Sources): Found[] {
           return [];
         }
         const [from, home] = [file, typeclassFile.fileName].map((f) => relative(f).split("/")[1]);
-        const importedAs = exportedName(home, (symbol) => symbol === typeclass) ?? typeclassName;
         const written = ts.isTypeReferenceNode(annotated) ? (annotated.typeArguments ?? []) : [];
         const args = [forTypeString, ...written.slice(1).map((node) => node.getText())];
         const imported = args.flatMap((arg) => {
           const [name] = arg.split("<");
           // fp has instances for type-system's `ArrayF`.
-          const owner = [from, "type-system"].find((dir) =>
-            exportedName(dir, (symbol) => symbol.name === name)
-          );
+          const owner = [from, "type-system"].find((dir) => doesExport(dir, name));
           return owner ? [`import type { ${name} } from "@typesugar/${owner}";`] : [];
         });
         return {
@@ -290,8 +278,7 @@ function instanceConstants({ program, files }: Sources): Found[] {
           tagged: ts
             .getJSDocTags(origin)
             .some((tag) => tag.tagName.text === "impl" && isJSDocTagAtLineStart(tag)),
-          importedAs,
-          imports: [`import type { ${importedAs} } from "@typesugar/${home}";`, ...imported],
+          imports: [`import type { ${typeclassName} } from "@typesugar/${home}";`, ...imported],
         };
       })
   );
@@ -299,12 +286,12 @@ function instanceConstants({ program, files }: Sources): Found[] {
 
 /** What `summon` gives for each constant's type in a project that has `pkg` installed as it is built. */
 function summoned(pkg: string, constants: readonly Found[]) {
-  // What the file can't name is read off the constant. `summon` doesn't find the instances of
-  // sql, fp and validate by a type written that way, so the others are named.
-  const type = ({ name, importedAs, argument, nameable }: Found) =>
+  // What the file can't name is read off the constant. `summon` doesn't find fp's instances by a
+  // type written that way, so the others are named.
+  const type = ({ name, typeclass, argument, nameable }: Found) =>
     nameable
-      ? `${importedAs}<${argument}>`
-      : `${importedAs}<typeof import("${pkg}").${name} extends ${importedAs}<infer F> ? F : never>`;
+      ? `${typeclass}<${argument}>`
+      : `${typeclass}<typeof import("${pkg}").${name} extends ${typeclass}<infer F> ? F : never>`;
   const imports = [`import "${pkg}";`, ...new Set(constants.flatMap(({ imports }) => imports))];
   const { errors, found } = summon(imports, constants.map(type));
   const isName = (text?: string): boolean => /^\w+$/.test(text ?? "");
@@ -462,7 +449,7 @@ describe("the instances that typesugar's packages declare", () => {
     const built = instancesInBuilds(builtEntries());
     const passedOnly = new Set([
       ...Object.keys(PASSED_ONLY).map(inBuild),
-      ...Object.keys(PASSED_ONLY_FUNCTIONS),
+      ...Object.keys(PASSED_ONLY_IN_BUILDS),
     ]);
     const notTypeclasses = new Set([
       ...Object.keys(NOT_TYPECLASSES).map(inBuild),
@@ -476,7 +463,7 @@ describe("the instances that typesugar's packages declare", () => {
       HOW
     ).toEqual(new Set());
     const untagged = new Set(built.filter(({ tagged }) => !tagged).map(({ id }) => id));
-    expect(Object.keys(PASSED_ONLY_FUNCTIONS).filter((id) => !untagged.has(id))).toEqual([]);
+    expect(Object.keys(PASSED_ONLY_IN_BUILDS).filter((id) => !untagged.has(id))).toEqual([]);
     const types = new Set(built.map(({ typeclass }) => typeclass));
     expect(Object.keys(NOT_TYPECLASSES_IN_BUILDS).filter((type) => !types.has(type))).toEqual([]);
   });
@@ -489,23 +476,12 @@ describe("the instances that typesugar's packages declare", () => {
     expect(names(true)).toEqual(["tagged", "longTagged"]);
   });
 
-  /** Two for one type, which `summon` refuses to choose from. The file imports the one it means by name. */
-  const TWO_FOR_ONE_TYPE: Record<string, string[]> = {
-    sql: [
-      "string: stringMeta, uuidMeta",
-      "number: intMeta, numberMeta",
-      "Date: dateMeta, dateOnlyMeta",
-    ],
-  };
-
   /** Each package that exports tagged constants, and how many there are at least. */
   const SUMMONED: [pkg: string, atLeast: number][] = [
     ["std", 71],
-    ["sql", 10],
     ["effect", 21],
     ["fp", 5],
     ["math", 6],
-    ["validate", 1],
     ["collections", 1],
   ];
 
@@ -514,7 +490,9 @@ describe("the instances that typesugar's packages declare", () => {
     const packages = ours
       .filter(({ id, tagged }) => tagged && exported.has(inBuild(id)))
       .map(({ id }) => id.split("/")[1]);
-    expect([...new Set(packages)].sort()).toEqual(SUMMONED.map(([pkg]) => pkg).sort());
+    // sql's are members of `Get`, `Put` and `Meta`, or for a driver's own types: see its found-instances.test.ts.
+    const checked = [...SUMMONED.map(([pkg]) => pkg), "sql"];
+    expect([...new Set(packages)].sort()).toEqual(checked.sort());
   });
 
   it.each(SUMMONED)(
@@ -528,22 +506,8 @@ describe("the instances that typesugar's packages declare", () => {
       );
       expect(tagged.length).toBeGreaterThanOrEqual(atLeast);
       const { errors, found } = summoned(`@typesugar/${pkg}`, tagged);
-      const twice = TWO_FOR_ONE_TYPE[pkg] ?? [];
-      expect(errors).toEqual(
-        twice.map((two) => {
-          const [type, names] = two.split(": ");
-          const both = names.split(", ").map((name) => `${name} \\("@typesugar/${pkg}"\\)`);
-          return expect.stringMatching(
-            `\\[TS9052\\] .*\n.*${both.join(" and ")} are both for ${type}`
-          );
-        })
-      );
-      const ambiguous = twice.flatMap((two) => two.split(": ")[1].split(", "));
-      expect(found).toEqual(
-        Object.fromEntries(
-          tagged.map(({ name }) => [name, ambiguous.includes(name) ? undefined : name])
-        )
-      );
+      expect(errors).toEqual([]);
+      expect(found).toEqual(Object.fromEntries(tagged.map(({ name }) => [name, name])));
     }
   );
 
@@ -593,8 +557,12 @@ import type { Eq, Numeric, Ord } from "@typesugar/std";`,
     ],
     [
       "sql",
-      `import type { LegacyMeta } from "@typesugar/sql";`,
-      { "LegacyMeta<boolean[]>": "arrayMeta(booleanMeta)" },
+      `import { Get, Meta, Put } from "@typesugar/sql";`,
+      {
+        "Get<boolean[]>": "Get.array(Get.boolean)",
+        "Put<boolean[]>": "Put.array(Put.boolean)",
+        "Meta<boolean[]>": "Meta.array(Meta.boolean)",
+      },
     ],
   ];
 

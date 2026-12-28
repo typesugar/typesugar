@@ -598,18 +598,15 @@ describe("types of the array methods, under plain tsc", () => {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const file = path.join(here, "__array_method_types.ts");
   const check = (code: string): string[] => {
-    const program = plainProgram(
-      new Map([[file, `import "../src/extensions/global-augmentations";\n${code}`]]),
-      {
-        strict: true,
-        noEmit: true,
-        skipLibCheck: true,
-        target: ts.ScriptTarget.ES2022,
-        module: ts.ModuleKind.ESNext,
-        moduleResolution: ts.ModuleResolutionKind.Bundler,
-        types: [],
-      }
-    );
+    const program = plainProgram(new Map([[file, `import "../src/globals";\n${code}`]]), {
+      strict: true,
+      noEmit: true,
+      skipLibCheck: true,
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.ESNext,
+      moduleResolution: ts.ModuleResolutionKind.Bundler,
+      types: [],
+    });
     const sf = program.getSourceFile(file)!;
     return [...program.getSyntacticDiagnostics(sf), ...program.getSemanticDiagnostics(sf)].map(
       (d) => `TS${d.code} ${sf.text.slice(0, d.start).split("\n").length - 1}`

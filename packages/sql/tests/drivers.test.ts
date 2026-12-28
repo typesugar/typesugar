@@ -5,6 +5,7 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import pg from "pg";
+import type { Connection as MysqlConnection } from "mysql2/promise";
 import Database from "better-sqlite3";
 import { PGlite } from "@electric-sql/pglite";
 import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
@@ -20,8 +21,8 @@ import {
   type SqlDialect,
   type SqlRow,
 } from "../src/index.js";
-import { pgClient, pgPool, pgPoolClient } from "../src/drivers/pg.js";
-import { mysqlConnection, mysqlPool, mysqlPoolConnection } from "../src/drivers/mysql2.js";
+import { pgClient, pgPool } from "../src/drivers/pg.js";
+import { mysqlConnection, mysqlPool } from "../src/drivers/mysql2.js";
 import { betterSqlite3 } from "../src/drivers/better-sqlite3.js";
 import { nodeSqlite } from "../src/drivers/node-sqlite.js";
 import { pglite } from "../src/drivers/pglite.js";
@@ -78,7 +79,7 @@ const drivers: Record<string, Subject> = {
       let client: pg.PoolClient;
       pool.on("connect", (connected) => (client = connected));
       return {
-        xa: Transactor.fromPool(pool, pgPool),
+        xa: Transactor.fromPool(pool, pgPool()),
         client: (text) => client.query(text),
         lent: () => pool.totalCount - pool.idleCount,
         open: () => pool.totalCount,
@@ -93,7 +94,7 @@ const drivers: Record<string, Subject> = {
       const client = new pg.Client(config);
       await client.connect();
       return {
-        xa: Transactor.fromConnection(client, pgClient),
+        xa: Transactor.fromConnection(client, pgClient()),
         client: (text) => client.query(text),
         close: () => client.end(),
       };
@@ -106,7 +107,7 @@ const drivers: Record<string, Subject> = {
       const pool = new pg.Pool({ ...config, max: 1 });
       const client = await pool.connect();
       return {
-        xa: Transactor.fromConnection(client, pgPoolClient),
+        xa: Transactor.fromConnection(client, pgClient()),
         client: (text) => client.query(text),
         close: async () => (client.release(), await pool.end()),
       };
@@ -117,7 +118,7 @@ const drivers: Record<string, Subject> = {
     start: async () => {
       const db = await PGlite.create();
       return {
-        xa: Transactor.fromConnection(db, pglite),
+        xa: Transactor.fromConnection(db, pglite()),
         client: (text) => db.query(text),
         close: () => db.close(),
       };
@@ -128,7 +129,7 @@ const drivers: Record<string, Subject> = {
     start: async () => {
       const db = new Database(":memory:");
       return {
-        xa: Transactor.fromConnection(db, betterSqlite3),
+        xa: Transactor.fromConnection(db, betterSqlite3()),
         close: async () => void db.close(),
       };
     },
@@ -137,7 +138,7 @@ const drivers: Record<string, Subject> = {
     dialect: sqlite,
     start: async () => {
       const db = new DatabaseSync(":memory:");
-      return { xa: Transactor.fromConnection(db, nodeSqlite), close: async () => db.close() };
+      return { xa: Transactor.fromConnection(db, nodeSqlite()), close: async () => db.close() };
     },
   },
   "mysql2 Pool, on the stand-in": {
@@ -147,7 +148,7 @@ const drivers: Record<string, Subject> = {
       const server = await startStandIn();
       const pool = server.mysql.createPool({ ...server.config, connectionLimit: 1 });
       return {
-        xa: Transactor.fromPool(pool, mysqlPool),
+        xa: Transactor.fromPool(pool, mysqlPool()),
         open: () => server.connections(),
         close: async () => (await pool.end(), server.close()),
       };
@@ -159,7 +160,7 @@ const drivers: Record<string, Subject> = {
       const server = await startStandIn();
       const connection = await server.mysql.createConnection(server.config);
       return {
-        xa: Transactor.fromConnection(connection, mysqlConnection),
+        xa: Transactor.fromConnection(connection, mysqlConnection()),
         close: async () => (await connection.end(), server.close()),
       };
     },
@@ -171,7 +172,7 @@ const drivers: Record<string, Subject> = {
       const pool = server.mysql.createPool({ ...server.config, connectionLimit: 1 });
       const connection = await pool.getConnection();
       return {
-        xa: Transactor.fromConnection(connection, mysqlPoolConnection),
+        xa: Transactor.fromConnection(connection, mysqlConnection()),
         close: async () => (connection.release(), await pool.end(), server.close()),
       };
     },
@@ -321,7 +322,7 @@ describe("a pg pool", () => {
     const { config } = await pgServer();
     pool = new pg.Pool({ ...config, max: 1 });
     pool.on("connect", (connected) => (client = connected));
-    xa = Transactor.fromPool(pool, pgPool);
+    xa = Transactor.fromPool(pool, pgPool());
   });
   afterEach(() => pool.end());
 
@@ -345,8 +346,8 @@ describe("a pg pool", () => {
 });
 
 describe.each([
-  ["better-sqlite3", () => Transactor.fromConnection(new Database(":memory:"), betterSqlite3)],
-  ["node:sqlite", () => Transactor.fromConnection(new DatabaseSync(":memory:"), nodeSqlite)],
+  ["better-sqlite3", () => Transactor.fromConnection(new Database(":memory:"), betterSqlite3())],
+  ["node:sqlite", () => Transactor.fromConnection(new DatabaseSync(":memory:"), nodeSqlite())],
 ])("%s's own rules", (_, open) => {
   const run = (xa: Transactor, text: string) => xa.run(ConnectionIO.raw(text));
 
@@ -390,10 +391,10 @@ describe.each([
 });
 
 describe("mysql2's own shapes", () => {
-  it("refuses a pool in place of a connection", async () => {
+  it("refuses a pool whose type says that it is a connection", async () => {
     const server = await startStandIn();
-    const pool = server.mysql.createPool(server.config);
-    const xa = Transactor.fromConnection(pool, mysqlConnection);
+    const pool: MysqlConnection = server.mysql.createPool(server.config);
+    const xa = Transactor.fromConnection(pool, mysqlConnection());
     await expect(xa.run(ConnectionIO.raw("SELECT 1"))).rejects.toThrow(/fromPool/);
     await pool.end();
     await server.close();
@@ -407,6 +408,6 @@ describe("mysql2's own shapes", () => {
     ["no rows", [], [{}], [], 0],
   ])("reads the last of several results: %s", async (_, result, fields, rows, rowCount) => {
     const client = { query: async () => [result, fields] };
-    expect(await mysqlConnection.run(client as never, "x", [])).toEqual({ rows, rowCount });
+    expect(await mysqlConnection().run(client as never, "x", [])).toEqual({ rows, rowCount });
   });
 });

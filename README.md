@@ -86,12 +86,12 @@ evaluates ~6M simple expressions/sec. See [docs/PERFORMANCE.md](docs/PERFORMANCE
 
 ### Type Safety & Contracts
 
-| Package                                                    | Description                                      |
-| ---------------------------------------------------------- | ------------------------------------------------ |
-| [@typesugar/type-system](packages/type-system)             | Refined types, newtype, HKT, phantom types       |
-| [@typesugar/contracts](packages/contracts)                 | `requires:`, `ensures:`, `assert:`, `@invariant` |
-| [@typesugar/contracts-refined](packages/contracts-refined) | Deprecated: use `@typesugar/contracts/refined`   |
-| [@typesugar/validate](packages/validate)                   | Schema validation macros                         |
+| Package                                                    | Description                                              |
+| ---------------------------------------------------------- | -------------------------------------------------------- |
+| [@typesugar/type-system](packages/type-system)             | Refined types, newtype, HKT, phantom types               |
+| [@typesugar/contracts](packages/contracts)                 | `requires:`, `ensures:`, `assert:`, `@invariant`         |
+| [@typesugar/contracts-refined](packages/contracts-refined) | Deprecated: use `@typesugar/contracts/refined`           |
+| [@typesugar/validate](packages/validate)                   | Validation macros, and `parse` for any library's schemas |
 
 ### Data Structures & Algorithms
 
@@ -410,7 +410,7 @@ function debugMe() {
 }
 
 // Just this line
-const raw = (42).clamp(0, 100); // @ts-no-typesugar
+const raw = comptime(() => 1 + 1); // @ts-no-typesugar
 
 // Just extensions, keep macros working
 ("use no typesugar extensions");

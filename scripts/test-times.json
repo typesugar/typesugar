@@ -360,7 +360,6 @@
   "packages/unplugin-typesugar/src/__tests__/tsup-config.test.ts": 1,
   "packages/unplugin-typesugar/src/__tests__/tsup-dts.test.ts": 8,
   "packages/validate/src/__tests__/macros-e2e.test.ts": 4,
-  "packages/validate/src/__tests__/schema-specialize.test.ts": 2,
   "packages/validate/src/__tests__/schema.test.ts": 7,
   "packages/validate/src/__tests__/standard.test.ts": 2,
   "packages/vscode/test/grammar.test.ts": 1,

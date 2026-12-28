@@ -367,14 +367,21 @@ The first type finds the instance, and TypeScript checks the others at the call.
 
 `summon` has no call for TypeScript to check, so write the instance's own types there: `summon<Convert<Set<number>, number[]>>()`, not `readonly number[]`. A type parameter inside an object type without a name can't be compared: for an instance that makes a `{ run(): A }`, `summon` finds nothing. A type that is worked out from the first, such as `keyof R`, is taken as you write it.
 
-**For every type under a bound.** `Schema<S, …>` for each `S` that extends `ZodType`, whichever of Zod's classes it is:
+**For every type under a bound.** `Parser<S, …>` for each `S` that extends `ZodType`, whichever of Zod's classes it is:
 
 ```typescript
+/** @typeclass */
+interface Parser<S, A> {
+  parse(schema: S, value: unknown): A;
+}
+
 /** @impl */
-export function zodSchema<S extends ZodType>(): Schema<S, output<S>> {
+export function zodParser<S extends ZodType>(): Parser<S, output<S>> {
   return { parse: (schema, value) => schema.parse(value) };
 }
 ```
+
+`@typesugar/validate` has [one like it](./validate.md#schemas) for the schemas of every library.
 
 The bound has to say something. `S` alone and `S extends {}` would fit nearly every type, so they are TS9012. So is a bound with `null` or `undefined` in it, such as `S extends string | null`. A value of type `any` or `never` meets no bound.
 
