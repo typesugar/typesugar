@@ -26,7 +26,7 @@ import type * as ts from "typescript";
 import { sharedAcrossBuilds } from "./shared-state.js";
 import { resolveModuleFileName } from "./typeclass-ref.js";
 
-/** What the expansion of one file read in others, by the names of those files. */
+/** What the expansion of one file read in others: the names of those files, unless a member says otherwise. */
 export interface CrossFileReads {
   /** They say something the output, or an error, rests on. */
   readonly used: ReadonlySet<string>;
@@ -41,7 +41,10 @@ export interface CrossFileReads {
    * program has them or not: an import in any file can bring one in.
    */
   readonly packages: ReadonlySet<string>;
-  /** The names looked up so that lead nowhere from the file: such a package may be installed, or linked, later. */
+  /**
+   * The names, as in an import, that {@link packageModule} was asked for and that led nowhere:
+   * such a package may be installed, or linked, later.
+   */
   readonly missing: ReadonlySet<string>;
   /**
    * A macro changed the file, or reported something in it. That can rest on any type

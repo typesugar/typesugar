@@ -15,7 +15,7 @@ import { stableStringify } from "../src/result-record.js";
 import { CLI_TIMEOUT, cliProjects, hasBuild, projectFolder, tempFolder } from "./cli-project.js";
 
 const root = projectFolder("record");
-/** Where no package manager's list is above a project, nor any package: for tests that expand nothing. */
+/** Where no package manager's list is above a project, nor any package: its files can't import `typesugar`. */
 const unlisted = tempFolder("unlisted");
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -616,6 +616,52 @@ describe("installed packages", () => {
       expect(forKey()).toEqual(new Set(["@acme/b"]));
     });
 
+    it("a file that a pattern declares, and that the project gets later", () => {
+      const other = `import url from "./a.gen";\nexport const other = url;\n`;
+      const p = project({
+        "src/main.ts": eqOf("Glob"),
+        "src/other.ts": other,
+        "src/env.d.ts": `interface Glob { a: number }\ndeclare module "*.gen" {\n  const url: string;\n  export default url;\n}\n`,
+      });
+      const { compilerOptions } = JSON.parse(
+        fs.readFileSync(path.join(p.dir, "tsconfig.json"), "utf-8")
+      );
+      p.write("tsconfig.json", {
+        compilerOptions: { ...compilerOptions, module: "ESNext", moduleResolution: "Bundler" },
+        files: ["src/main.ts", "src/other.ts", "src/env.d.ts"],
+      });
+      const pipeline = createPipeline(path.join(p.dir, "tsconfig.json"));
+      const expand = () => pipeline.transform(path.join(p.dir, "src/main.ts")).code;
+      const without = expand();
+      const key = pipeline.getCacheKey();
+      p.write(
+        "src/a.gen.ts",
+        `declare global { interface Glob { b: number } }\nexport default "";\n`
+      );
+      // After an edit elsewhere, the declared names are those of the last Program.
+      p.write("src/other.ts", `${other}// edited\n`);
+      pipeline.invalidate(path.join(p.dir, "src/other.ts"));
+      expect(pipeline.getCacheKey()).not.toBe(key);
+      expect(expand()).not.toBe(without);
+      expect(expand()).toBe(p.expand(false).code);
+    });
+
+    it("a file doesn't rest on what another one imports from a package without types", () => {
+      const p = project(
+        { "src/main.ts": "export {};\n", "src/other.ts": `import "untyped";\n` },
+        {},
+        unlisted
+      );
+      p.write("node_modules/untyped/index.js", "");
+      const pipeline = createPipeline(path.join(p.dir, "tsconfig.json"));
+      const restsOnIt = (file: string): boolean => {
+        pipeline.transform(path.join(p.dir, file));
+        const missing = [...pipeline.missingFilesOf(path.join(p.dir, file))];
+        return missing.some((name) => name.includes("untyped"));
+      };
+      expect(["src/main.ts", "src/other.ts"].map(restsOnIt)).toEqual([false, true]);
+    });
+
     it.each([
       ["just now", 0],
       ["long ago, so that where an import leads is kept", 3_600_000],
@@ -679,7 +725,10 @@ describe("installed packages", () => {
   });
 
   describe("without a list: a link to a package that only another package had one to", () => {
-    /** `till` has `money`, as pnpm lays them out. `arrive` gives the project a link to it. */
+    /**
+     * `till` has `money`, as pnpm lays them out. The result expects `main.ts` to have `before`,
+     * and `after` once the project has a link to `money` too: in an open pipeline, and with the cache.
+     */
     const withTill = (texts: Record<string, string>, money: string, till: string, above = root) => {
       const p = project(texts, {}, above);
       const folderOf = (name: string): string => `node_modules/.store/${name}/node_modules`;
@@ -693,11 +742,19 @@ describe("installed packages", () => {
       put(p, "till", "1.0.0", till, folderOf("till"));
       link("money", folderOf("till"));
       link("till", "node_modules");
-      return { p, arrive: () => link("money", "node_modules") };
+      return (before: string, after: string): void => {
+        const pipeline = createPipeline(path.join(p.dir, "tsconfig.json"));
+        const expand = () => pipeline.transform(path.join(p.dir, "src/main.ts")).code;
+        expect(expand()).toContain(before);
+        expect(p.expand().code).toBe(expand());
+        link("money", "node_modules");
+        expect(expand()).toContain(after);
+        expect(p.expand().code).toBe(expand());
+      };
     };
 
     it("another file imports it, for an `@opaque` type of it", () => {
-      const { p, arrive } = withTill(
+      const expectNoticedLink = withTill(
         {
           "src/main.ts": `import { cash } from "till";\nexport const all = cash.doubled();\n`,
           "src/other.ts": `import "money";\n`,
@@ -706,30 +763,18 @@ describe("installed packages", () => {
         `import type { Money } from "money";\nexport declare const cash: Money;\n`,
         unlisted
       );
-      const pipeline = createPipeline(path.join(p.dir, "tsconfig.json"));
-      const expand = () => pipeline.transform(path.join(p.dir, "src/main.ts")).code;
-      expect(expand()).toContain("all = cash.doubled()");
-      expect(p.expand().code).toBe(expand());
-      arrive();
-      expect(expand()).toContain("all = doubled(cash)");
-      expect(p.expand().code).toBe(expand());
+      expectNoticedLink("all = cash.doubled()", "all = doubled(cash)");
     });
 
     it("no file imports it, for the instances of its typeclass", () => {
-      const { p, arrive } = withTill(
+      const expectNoticedLink = withTill(
         {
           "src/main.ts": `import "typesugar/required";\nimport { summon } from "typesugar";\nimport type { Label } from "till";\nexport const label = summon<Label<string>>();\n`,
         },
         `/** @typeclass */\nexport interface Label<A> { of(a: A): string }\n/** @impl Label<string> */\nexport declare const plain: Label<string>;\n`,
         `export type { Label } from "money";\n`
       );
-      const pipeline = createPipeline(path.join(p.dir, "tsconfig.json"));
-      const expand = () => pipeline.transform(path.join(p.dir, "src/main.ts")).code;
-      const without = expand();
-      expect(p.expand().code).toBe(without);
-      arrive();
-      expect(expand()).toContain("label = plain");
-      expect(p.expand().code).toBe(expand());
+      expectNoticedLink("label = summon<Label<string>>()", "label = plain");
     });
   });
 

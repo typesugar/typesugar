@@ -39,11 +39,13 @@
  * the program ({@link CrossFileEmitter.diagnostics}), as TypeScript's own errors do.
  */
 
+import * as path from "path";
 import * as ts from "typescript";
 import {
   TS9705,
   crossFileReadsOf,
   getProgramTypeRewrites,
+  importModeOf,
   resolveModuleFileName,
   usedDirectivesIn,
   type CrossFileReads,
@@ -51,6 +53,7 @@ import {
   isProjectSource,
 } from "@typesugar/core";
 import { declaresForOthers, filesForAll, moduleGraphOf } from "./module-graph.js";
+import { importKey } from "./virtual-host.js";
 
 type EmitFile = (target?: ts.SourceFile) => ts.EmitResult;
 
@@ -215,10 +218,11 @@ export class CrossFileEmitter {
     const now = emittedOf(program);
     const { files } = now;
     const isStale = this.staleness(program, now, how);
+    const hasArrived = this.arrivals(program);
     for (const file of files.values()) {
       if (!isProjectSource(program, file)) continue;
       if (!this.emitted.has(file.fileName)) {
-        if (!how.isUnknown && !isStale(file)) continue;
+        if (!how.isUnknown && !isStale(file) && !hasArrived(file)) continue;
         again(file);
         this.finish();
       }
@@ -227,6 +231,24 @@ export class CrossFileEmitter {
     }
     for (const name of this.expansions.keys()) if (!files.has(name)) this.expansions.delete(name);
     this.last = now;
+  }
+
+  /** Is a package there now that a macro looked for in vain when the file was last expanded? */
+  private arrivals(program: ts.Program): (file: ts.SourceFile) => boolean {
+    const options = program.getCompilerOptions();
+    const isThere = new Map<string, boolean>();
+    return (file) =>
+      [...(this.expansions.get(file.fileName)?.reads?.missing ?? [])].some((name) => {
+        // The files of a folder mostly look for the same packages.
+        const key = importKey(name, importModeOf(file, options));
+        const place = `${path.dirname(file.fileName)}\0${key}`;
+        let is = isThere.get(place);
+        if (is === undefined) {
+          is = resolveModuleFileName(program, name, file) !== undefined;
+          isThere.set(place, is);
+        }
+        return is;
+      });
   }
 
   /**
@@ -243,11 +265,7 @@ export class CrossFileEmitter {
     const { files } = now;
     const changes = changesBetween(this.last, now);
     const { text, declared, stated } = changes;
-    const hasArrived = (file: ts.SourceFile): boolean =>
-      [...(this.expansions.get(file.fileName)?.reads?.missing ?? [])].some(
-        (name) => resolveModuleFileName(program, name, file) !== undefined
-      );
-    if (text.size === 0 && !changes.isReshaped) return hasArrived;
+    if (text.size === 0 && !changes.isReshaped) return () => false;
     const typed = this.otherTypes(changes, files, program.getTypeChecker());
     const isAnywhere =
       changes.isReshaped ||
@@ -285,7 +303,7 @@ export class CrossFileEmitter {
       if (some(reads.used, text) || some(reads.seen, stated)) return true;
       // A package's module that has come into the program. One that has left it is `isReshaped`.
       const isNew = (name: string): boolean => !before.has(name) && files.has(name);
-      if ([...reads.packages].some(isNew) || hasArrived(file)) return true;
+      if ([...reads.packages].some(isNew)) return true;
       const usesFacts = reads.used.size > 0;
       if (usesFacts && some(declared, filesBehind(fileName))) return true;
       return (

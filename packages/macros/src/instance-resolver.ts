@@ -1734,7 +1734,7 @@ export function homeModules(ctx: AskingContext, tc: TypeclassRef): readonly Impo
 /** The entry of the package that declares the typeclass, if the file can import it. */
 export function declaringModule(ctx: AskingContext, tc: TypeclassRef): readonly ImportedModule[] {
   const name = declaringPackage(tc);
-  return name && tc.symbol ? moduleAt(ctx, name) : [];
+  return name ? moduleAt(ctx, name) : [];
 }
 
 /** `specifier` as if the file imported it, so an emitted import of it resolves the same way. */

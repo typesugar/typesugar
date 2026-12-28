@@ -366,52 +366,52 @@ export const isSame = summon<Eq<Point>>().equals(origin, origin);
     120_000
   );
 
-  it("where a package that only another package had a link to gets one", async () => {
-    begin({});
-    for (const name of Object.keys(FILES)) fs.rmSync(at(name));
-    const folderOf = (name: string): string => at(`node_modules/.store/${name}/node_modules`);
-    const put = (name: string, text: string): void => {
-      const folder = path.join(folderOf(name), name);
-      fs.mkdirSync(folder, { recursive: true });
-      fs.writeFileSync(
-        path.join(folder, "package.json"),
-        JSON.stringify({ name, types: "i.d.ts" })
-      );
-      fs.writeFileSync(path.join(folder, "i.d.ts"), text);
-    };
-    const link = (name: string, folder: string): void =>
-      fs.symlinkSync(path.join(folderOf(name), name), path.join(folder, name), "junction");
-    put(
-      "money",
-      `/** @typeclass */
+  it.each([
+    ["at once, where a file imports it", `import "money";\n`, ["other.ts TS2882"]],
+    ["at the next edit, where none does", "export {};\n", []],
+  ])(
+    "where the project gets a link that only a package had: %s",
+    async (_, other, errors) => {
+      begin({}, { files: {} });
+      const folderOf = (name: string): string => at(`node_modules/.store/${name}/node_modules`);
+      const put = (name: string, text: string): void => {
+        const folder = path.join(folderOf(name), name);
+        fs.mkdirSync(folder, { recursive: true });
+        const manifest = JSON.stringify({ name, types: "i.d.ts" });
+        fs.writeFileSync(path.join(folder, "package.json"), manifest);
+        fs.writeFileSync(path.join(folder, "i.d.ts"), text);
+      };
+      const link = (name: string, folder: string): void =>
+        fs.symlinkSync(path.join(folderOf(name), name), path.join(folder, name), "junction");
+      put(
+        "money",
+        `/** @typeclass */
 export interface Label<A> { of(a: A): string }
 /** @impl Label<string> */
 export declare const plain: Label<string>;
 `
-    );
-    put("till", `export type { Label } from "money";\n`);
-    link("money", folderOf("till"));
-    link("till", at("node_modules"));
-    write(
-      "main.ts",
-      `${GUARD}import { summon } from "typesugar";
+      );
+      put("till", `export type { Label } from "money";\n`);
+      link("money", folderOf("till"));
+      link("till", at("node_modules"));
+      write(
+        "main.ts",
+        `${GUARD}import { summon } from "typesugar";
 import type { Label } from "till";
 export const label = summon<Label<string>>();
 `
-    );
-    write("other.ts", `import "money";\n`);
-    watch = new Watch();
-    const step = async (expected: string[]): Promise<void> => {
-      const [report, fresh] = await Promise.all([watch!.settled(), check()]);
-      expect(codes(report)).toEqual(expected);
-      expect(report).toEqual(fresh);
-      checked.clear();
-    };
-    await step(["main.ts TS9001", "other.ts TS2882"]);
-    link("money", at("node_modules"));
-    await step([]);
-    expect(outputs()["main.js"]).toContain("label = plain");
-  }, 60_000);
+      );
+      write("other.ts", other);
+      watch = new Watch();
+      await watch.expect(["main.ts TS9001", ...errors]);
+      link("money", at("node_modules"));
+      checked.clear(); // It doesn't look at `node_modules`.
+      if (errors.length === 0) write("other.ts", `${other}// edited\n`);
+      await watch.expect([]);
+      expect(outputs()["main.js"]).toContain("label = plain");
+    },
+    60_000
+  );
 
   it("where only another file imports the package that has the instance (PEP-073)", async () => {
     begin({});

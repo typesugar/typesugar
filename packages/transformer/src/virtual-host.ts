@@ -592,6 +592,25 @@ export class VirtualCompilerHost implements ts.CompilerHost {
     return this.lookUp(file, specifier, mode).module;
   }
 
+  /** As {@link resolveNow}, without looking in `node_modules`, which is most of the work for a name that isn't there. */
+  resolveOutsidePackages(
+    file: string,
+    specifier: string,
+    mode: ts.ResolutionMode
+  ): ts.ResolvedModule | undefined {
+    const host = this.resolutionHost();
+    const directoryExists = (folder: string): boolean =>
+      path.basename(folder) !== "node_modules" && (host.directoryExists?.(folder) ?? true);
+    return resolveModule(
+      specifier,
+      file,
+      this.options.compilerOptions,
+      { ...host, directoryExists },
+      undefined,
+      mode
+    ).resolvedModule;
+  }
+
   /** What would take the place of what an import leads to, or its place if it leads nowhere. */
   placesBefore(file: string, specifier: string, mode: ts.ResolutionMode): readonly string[] {
     return this.lookUp(file, specifier, mode).missing;
