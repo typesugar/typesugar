@@ -17,6 +17,17 @@ export function isTypeReference(type: ts.Type): type is ts.TypeReference {
   );
 }
 
+/**
+ * `Money`, for `this` in the class `Money`: TypeScript has a type parameter for it, which no
+ * instance is for. Any other type as it is.
+ */
+export function withoutThis(checker: ts.TypeChecker, type: ts.Type): ts.Type {
+  const { Class } = ts.SymbolFlags;
+  const isThis =
+    !!(type.flags & ts.TypeFlags.TypeParameter) && !!((type.getSymbol()?.flags ?? 0) & Class);
+  return (isThis && checker.getBaseConstraintOfType(type)) || type;
+}
+
 export function membersOf(t: ts.Type): readonly ts.Type[] {
   return t.isUnion() ? t.types : [t];
 }

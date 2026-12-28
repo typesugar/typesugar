@@ -50,6 +50,7 @@ import { declaredReceiverTypes } from "./operator-chain-types.js";
 import { activatedCandidates, activatedMethodTypeclasses } from "./syntax-activation.js";
 import { derivationForFix } from "./auto-derive.js";
 import type { WantedArgument } from "./type-arguments.js";
+import { withoutThis } from "./same-type.js";
 import { typeclassCacheKey, type TypeclassRef } from "./typeclass-identity.js";
 import { getTypeclassesDeclaringMethod } from "./typeclass-index.js";
 
@@ -191,17 +192,6 @@ function receiverTypes(ctx: AskingContext, { type, expression }: Receiver): read
   if (!expression) return [asked];
   const warn = (node: ts.Node, message: string): void => ctx.reportWarning(node, message);
   return [asked, ...declaredReceiverTypes(ctx, expression, type, { warn })];
-}
-
-/**
- * `Money`, for `this` in the class `Money`: TypeScript has a type parameter for it, which no
- * instance is for. Any other type as it is.
- */
-export function withoutThis(checker: ts.TypeChecker, type: ts.Type): ts.Type {
-  const { Class } = ts.SymbolFlags;
-  const isThis =
-    !!(type.flags & ts.TypeFlags.TypeParameter) && !!((type.getSymbol()?.flags ?? 0) & Class);
-  return (isThis && checker.getBaseConstraintOfType(type)) || type;
 }
 
 /** A type to look the method's instance up for. */

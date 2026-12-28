@@ -48,13 +48,12 @@ import {
   firstForMethod,
   instancesForMethod,
   isBuiltinMethodReceiver,
-  withoutThis,
   type MethodInstance,
   type MethodUse,
 } from "./method-instance.js";
 import { changeText, foundOf, placedConstant, previousAnswer, report } from "./previous-answers.js";
 import { activatedMethodTypeclasses } from "./syntax-activation.js";
-import { membersOf } from "./same-type.js";
+import { membersOf, withoutThis } from "./same-type.js";
 import { isSameTypeByIdentity } from "./type-matching.js";
 import { instanceTypeclassRef, sameTypeclassRef, type TypeclassRef } from "./typeclass-identity.js";
 import { getTypeclassesDeclaringMethod } from "./typeclass-index.js";

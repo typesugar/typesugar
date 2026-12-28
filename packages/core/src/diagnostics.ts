@@ -812,7 +812,8 @@ the type itself declares always comes first in \`x.m()\`: to call an instance's,
 now: to call it, write \`m(x)\`.
 
 It doesn't warn where 0.5 found no instance and derived one in place, which was
-TS9009. If one in scope fits now, that one is used.`,
+TS9009. If one in scope fits now, that one is used. It does warn for \`this\` in a class,
+where 0.5 didn't look for the instance of the class.`,
   seeAlso: "https://typesugar.org/errors/TS9054",
 };
 

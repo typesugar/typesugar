@@ -30,6 +30,7 @@ import {
   type Use,
   type Way,
 } from "./advice.js";
+import { tryDeriveViaGeneric } from "./auto-derive.js";
 import { type InstanceType, soughtText } from "./generic-instance.js";
 import {
   fitsBetter,
@@ -69,6 +70,7 @@ import {
 } from "./instance-resolver.js";
 import { isAutomatic } from "./instance-scanner.js";
 import type { InstanceUse } from "./instance-use.js";
+import { withoutThis } from "./same-type.js";
 import { withoutTags } from "./supposed.js";
 import type { TypeclassRef } from "./typeclass-identity.js";
 
@@ -253,8 +255,16 @@ export function reportOtherInstance(
   /** The instances that TS9053 has named as the ones not used. */
   known: readonly PlacedInstance["identity"][] = []
 ): void {
-  const { typeclass, wanted, before: { target } = {} } = asked;
+  const { typeclass, wanted, before: { target, isWidened } = {} } = asked;
   const { previous, now } = previousFor(ctx, at, asked, result);
+  const [{ type }] = wanted;
+  if (now && type && withoutThis(ctx.typeChecker, type) !== type) {
+    // `summon<Show<this>>()` was an error.
+    if (!isWidened || !isDerivable(ctx, typeclass, type)) return;
+    const [subject, before] = [`This ${soughtText(ctx, now.sought)} is`, "derived one here"];
+    report(ctx, at, { notes: [], helps: [] }, { subject, answer: foundText(now), before });
+    return;
+  }
   if (!previous || !now || known.includes(previous.identity)) return;
   const all = wanted.map((w) => (w.type ? ctx.typeChecker.typeToString(w.type) : "unknown"));
   const typeText = result.kind === "found" && wanted.length === 1 ? undefined : all.join(", ");
@@ -273,6 +283,12 @@ export function reportOtherInstance(
     answer: foundText(now),
     before: `used ${nameOf(previous)}`,
   });
+}
+
+/** Could 0.5 derive a `typeclass` for `this`? It found no instance for that type, and derived one. */
+function isDerivable(ctx: MacroContext, typeclass: TypeclassRef, { symbol }: ts.Type): boolean {
+  const { name } = symbol;
+  return !!tryDeriveViaGeneric(ctx, typeclass, name, undefined, undefined, symbol).expression;
 }
 
 /** What the lookup of `asked` found, and what 0.5 did, if that is another. */

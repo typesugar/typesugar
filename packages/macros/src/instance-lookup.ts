@@ -58,7 +58,7 @@ import type { InstanceType, OtherTypes } from "./generic-instance.js";
 import { genericOtherFits, knownType } from "./later-types.js";
 import { keptBy } from "./supposed.js";
 import type { WantedArgument } from "./type-arguments.js";
-import { aliasUsesOf, isSameType } from "./same-type.js";
+import { aliasUsesOf, isSameType, withoutThis } from "./same-type.js";
 import {
   type Bindings,
   bindingsFor,
@@ -819,13 +819,17 @@ export function findDeciding(
   return byFirst.kind === "none" ? byAll : byFirst;
 }
 
-/** {@link findInstance}, for what a derive needs too. `steps` is the way that led to `sought`. */
+/**
+ * {@link findInstance}, for what a derive needs too. `steps` is the way that led to `asked`. For
+ * `this` it is the instance of the class.
+ */
 export function lookUp(
   ctx: AskingContext,
-  sought: InstanceType,
+  asked: InstanceType,
   search: Search,
   steps: readonly Step[] = []
 ): Found | Failure {
+  const sought = { ...asked, type: withoutThis(ctx.typeChecker, asked.type) };
   const { known } = search;
   const all = known.get(sought.type) ?? [];
   const before = all.find((f) => sameTypeclassRef(f.sought.typeclass, sought.typeclass));
