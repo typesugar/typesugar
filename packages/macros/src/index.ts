@@ -190,6 +190,7 @@ export {
 } from "./implicit-names.js";
 export {
   calledFunctionName,
+  decidingArguments,
   type FillableCall,
   hasImplicitParams,
   implicitLeft,

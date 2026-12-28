@@ -137,26 +137,77 @@ export const same = Vec.Eq;
   });
 
   it("an argument that doesn't go with the instance of a call is said once", async () => {
-    const use = `import { type Eq, implicit } from "typesugar";
-import { Vec } from "./lib.js";
+    const has = `import { type Eq, implicit } from "typesugar";
+import { Pt, Vec } from "./lib.js";
 /** @typeclass */
 interface GraphLike<G, N> { nodes(graph: G): N[] }
 /** @impl */
 const linksGraph: GraphLike<Map<number, number>, number> = { nodes: (graph) => [...graph.keys()] };
+/** @impl */
+function listGraph<A>(): GraphLike<A[], A> { return { nodes: (graph) => graph }; }
 function has<G, N>(graph: G, node: N, GL: GraphLike<G, N> = implicit()): boolean {
   return GL.nodes(graph).includes(node);
 }
 const links = new Map([[1, 2]]);
-/** @derive(Eq) */
-interface Own { n: number }
-export const eqs = [Vec.Eq, Own.Eq];
-export const right = has(links, 1);
+`;
+    const own = `/** @derive(Eq) */ interface Own { n: number }\n`;
+    const typed = `${has}export const eqs = [Vec.Eq];
+export const right = [has(links, 1), has([Pt(1)], Pt(1)), has(links, Pt(1).x)];
 export const wrong = has(links, "one");
 `;
-    const said = await expectBoth(project("argument", { "lib.ts": LIB, "use.ts": use }), [
-      "use.ts(15,33) TS9014",
+    const said = await expectBoth(project("argument", { "lib.ts": LIB, "own.ts": own + typed }), [
+      "own.ts(16,33) TS9014",
     ]);
     expect(said).toContain("`string` where `linksGraph` has `number`");
+    // Here only the program with the derived code has the type of the argument.
+    const derived = `${typed}export const wrongs = [
+  has(links, Pt(1)),
+  has([1], Pt(1)),
+];
+`;
+    const wrong = project(
+      "argument-derived",
+      { "lib.ts": LIB, "own.ts": own + derived, "use.ts": derived },
+      { options: { noUnusedParameters: true } }
+    );
+    const { output } = await wrong.cli("check");
+    expect(errorsIn(output), output).toEqual([
+      "own.ts(16,33) TS9014",
+      "own.ts(18,19) TS2345",
+      "own.ts(19,17) TS2345",
+      "use.ts(15,33) TS9014",
+      "use.ts(17,19) TS2345",
+      "use.ts(18,17) TS2345",
+    ]);
+    expect(output).toContain("Give the value a type annotation");
+  });
+
+  it("an import that typesugar added for a call offers the user nothing", async () => {
+    const used = project(
+      "added-import",
+      {
+        "lib.ts": LIB,
+        "graph.ts": `import { implicit } from "typesugar";
+/** @typeclass */
+export interface GraphLike<G, N> { nodes(graph: G): N[] }
+export const nodeList = <G, N>(graph: G, GL: GraphLike<G, N> = implicit()): N[] => GL.nodes(graph);
+`,
+        "bag.ts": `import type { GraphLike } from "./graph.js";
+export class Bag { is = [5]; }
+/** @impl */
+export const bagGraph: GraphLike<Bag, number> = { nodes: (bag) => bag.is };
+`,
+        "main.ts": `import { nodeList } from "./graph.js";
+import { Bag } from "./bag.js";
+import { Vec } from "./lib.js";
+export const right = [nodeList(new Bag())[0].toFixed(1), Vec.Eq];
+export const wrong = new Bag().nodes();
+`,
+      },
+      { options: { noUnusedLocals: true } }
+    );
+    const said = await expectBoth(used, ["main.ts(5,32) TS2339"]);
+    expect(said).not.toContain("didn't call the extension");
   });
 
   it("JavaScript that is checked", async () => {

@@ -319,6 +319,7 @@ export {
 export { createCodePrinter, typeScriptParentheses, withParentheses } from "./code-printer.js";
 export {
   isWrittenChain,
+  moveSourceOfText,
   recordSourceOfText,
   sourceRangeOf,
   writtenImportsOf,

@@ -15,7 +15,12 @@
  */
 
 import * as ts from "typescript";
-import { getOperatorString, hasTypeclassTag, operatorTypeclassesIn } from "@typesugar/macros";
+import {
+  decidingArguments,
+  getOperatorString,
+  hasTypeclassTag,
+  operatorTypeclassesIn,
+} from "@typesugar/macros";
 import {
   type CheckWithDerivedCodeResult,
   withInstanceAdvice,
@@ -159,6 +164,11 @@ export function adviseOnWrongInstance(
     const { node, program } = derived(operation);
     return operatorTypeclassesIn(program, node.getSourceFile())?.(node)?.isCall === false;
   };
+  /** Did the source check report an error in `at`? */
+  const isReportedAt = ({ pos, end }: ts.TextRange): boolean =>
+    diagnostics.some(
+      (r) => r.file?.fileName === file.fileName && pos <= r.start! && r.start! < end
+    );
   const { called, argumentType } = d;
   /** Is it the argument? Not one of a type that got lost. */
   const isArgumentOfError = (n: ts.Expression): boolean => {
@@ -182,6 +192,8 @@ export function adviseOnWrongInstance(
     const isReceiver = ts.isPropertyAccessExpression(parent) && parent.expression === n;
     const call = isReceiver && isCallee(parent) ? parent.parent : parent;
     if (!ts.isCallOrNewExpression(call) || !ts.isExpression(n)) continue;
+    // TypeScript can say it of the instance that typesugar wrote into the call.
+    if (decidingArguments(call).some(isReportedAt)) return undefined;
     const isArgument = parent === call && call.expression !== n;
     if (
       argumentType === undefined ||
