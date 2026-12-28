@@ -8,12 +8,5 @@ export default defineConfig({
   sourcemap: true,
   clean: true,
   plugins: [exportLet()],
-  external: [
-    "typescript",
-    "@typesugar/core",
-    "@typesugar/std",
-    "@typesugar/testing",
-    "@typesugar/type-system",
-    "effect",
-  ],
+  external: ["typescript", "@typesugar/core", "@typesugar/std", "@typesugar/type-system", "effect"],
 });

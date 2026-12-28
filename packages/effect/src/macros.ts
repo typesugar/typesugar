@@ -8,19 +8,13 @@
  *
  * Provides the macro definitions and compile-time utilities for `@service`,
  * `layer<S>()`, `resolveLayer<R>()`, `layerMake<R>()`, `@compiled`/`compileGen()`,
- * `@fused`/`fusePipeline()`, `specializeSchema()` and the `@derive` macros for
- * Effect Schema/Equal/Hash, plus the FlatMap instance registration that powers
- * @typesugar/std's `seq:/yield:` do-notation for Effect.
+ * `specializeSchema()` and the `@derive` macros for
+ * Effect Schema/Equal/Hash.
  *
  * @module
  */
 
 import { globalRegistry } from "@typesugar/core";
-
-// Importing the runtime entry registers the Effect `FlatMap` instance as a side
-// effect (so @typesugar/std's seq:/yield: do-notation can expand for Effect when
-// the transformer loads this `./macros` entry at build time).
-import "./index.js";
 
 // Macro definitions (these import `typescript`).
 import { serviceAttribute } from "./macros/service.js";
@@ -28,7 +22,6 @@ import { layerAttribute, layerExpression } from "./macros/layer.js";
 import { resolveLayerMacro } from "./macros/resolve-layer.js";
 import { layerMakeMacro } from "./macros/layer-make.js";
 import { compiledAttribute, compileGenExpression } from "./macros/compiled.js";
-import { fusedAttribute, fusePipelineExpression } from "./macros/fused.js";
 import {
   specializeSchemaExpression,
   specializeSchemaUnsafeExpression,
@@ -54,9 +47,6 @@ export * from "./diagnostics.js";
  * side effect on import so the transformer's macro-loader picks them up.
  */
 export function register(): void {
-  // The Effect FlatMap instance (enables seq:/yield: from @typesugar/std) is
-  // registered as a side effect of importing the runtime `./index.js` entry above.
-
   // Register @service, layer<Service>() and the error for a @layer decorator
   globalRegistry.register(serviceAttribute);
   globalRegistry.register(layerAttribute);
@@ -71,10 +61,6 @@ export function register(): void {
   // Register @compiled attribute and compileGen() expression macros
   globalRegistry.register(compiledAttribute);
   globalRegistry.register(compileGenExpression);
-
-  // Register @fused attribute and fusePipeline() expression macros
-  globalRegistry.register(fusedAttribute);
-  globalRegistry.register(fusePipelineExpression);
 
   // Register schema specialization expression macros
   globalRegistry.register(specializeSchemaExpression);

@@ -243,8 +243,9 @@ HKT encodings available:
 
 - `EffectF<E, R>` — Effect.Effect parameterized by success type
 - `ChunkF` — Effect's Chunk collection
-- `EffectOptionF<E, R>` — Effect wrapping Option
-- `EffectEitherF<L, E, R>` — Effect wrapping Either
+- `EffectOptionF` — Effect's Option
+- `EffectEitherF<E>` — Effect's Either, with its `Left` type fixed
+- `StreamF<E, R>` and `STMF<E, R>` — Stream and STM, by the type they give
 
 ---
 

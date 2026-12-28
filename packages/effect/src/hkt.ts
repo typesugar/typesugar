@@ -23,7 +23,7 @@
  * @module
  */
 
-import type { Effect, Chunk, Option, Either, Stream } from "effect";
+import type { Effect, Chunk, Option, Either, STM, Stream } from "effect";
 import type { TypeFunction } from "@typesugar/type-system";
 
 // Re-export core HKT infrastructure
@@ -88,7 +88,7 @@ export interface EffectOptionF extends TypeFunction {
  * type StringResult<A> = Kind<EffectEitherF<string>, A>; // → Either<string, A>
  * ```
  */
-export interface EffectEitherF<E> extends TypeFunction {
+export interface EffectEitherF<E = never> extends TypeFunction {
   readonly __kind__: unknown;
   readonly _: Either.Either<this["__kind__"], E>;
 }
@@ -97,7 +97,6 @@ export interface EffectEitherF<E> extends TypeFunction {
  * Type-level function for `Stream<A, E, R>` with E and R fixed.
  *
  * Stream is Effect's pull-based streaming type.
- * Note: Stream is Functor but not Monad (flatMap has different semantics).
  *
  * @example
  * ```typescript
@@ -107,6 +106,12 @@ export interface EffectEitherF<E> extends TypeFunction {
 export interface StreamF<E = never, R = never> extends TypeFunction {
   readonly __kind__: unknown;
   readonly _: Stream.Stream<this["__kind__"], E, R>;
+}
+
+/** Type-level function for `STM<A, E, R>` with E and R fixed. */
+export interface STMF<E = never, R = never> extends TypeFunction {
+  readonly __kind__: unknown;
+  readonly _: STM.STM<this["__kind__"], E, R>;
 }
 
 // ============================================================================
