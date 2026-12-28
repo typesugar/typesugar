@@ -8,7 +8,12 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as ts from "typescript";
-import { createPipeline, transformCode } from "../src/pipeline.js";
+import {
+  createPipeline,
+  transformCode,
+  type TransformationPipeline,
+  type TransformResult,
+} from "../src/pipeline.js";
 import { CLI_TIMEOUT, cliProjects, found, hasBuild } from "./cli-project.js";
 
 const project = cliProjects();
@@ -258,27 +263,41 @@ export declare const tip: Tip;
         },
       },
     },
+    {
+      name: "a relative path, of files that the tsconfig doesn't list",
+      folder: "by-path-outside",
+      leads: `export type { Weight } from "./weight.js";\n`,
+      options: { paths: { scale: ["./scale.d.ts"] } },
+      files: { "weight.d.ts": amount("Weight").types, "scale.d.ts": LOAD, "d.ts": "export {};\n" },
+      listed: ["d.ts"],
+    },
   ])(
     "is expanded again when another file's import begins or stops to lead to it: $name",
-    ({ folder, leads, files = {}, scale, options = {} }) => {
+    ({ folder, leads, files = {}, scale, options = {}, listed = ["a.ts", "b.ts", "c.ts"] }) => {
       const { dir, write } = project(
         folder,
         { "a.ts": RESTING, "c.ts": `import type { One } from "./b.js";\nexport type C = One;\n` },
-        { files: ["a.ts", "b.ts", "c.ts"], options }
+        { files: listed, options }
       );
       for (const [file, text] of Object.entries(files)) write(file, text);
       if (scale) install(dir, "scale", scale);
       const [a, b, c] = ["a.ts", "b.ts", "c.ts"].map((file) => path.join(dir, file));
       const open = (diskCache: string | false) =>
         createPipeline(path.join(dir, "tsconfig.json"), { diskCache });
+      /** A bundler hands over each file, also one that the tsconfig doesn't list. */
+      const expand = (pipeline: TransformationPipeline) => {
+        pipeline.transform(b);
+        return pipeline.transform(a);
+      };
+      let last: TransformResult | undefined;
       /** How the result for `a.ts` is, and whether the edit before it said that it rests on it. */
       const after = (pipeline: TransformationPipeline, text: string, isAskedEarly = false) => {
         write("b.ts", text);
         if (isAskedEarly) pipeline.transform(c);
         pipeline.invalidate(b);
         const isNamed = pipeline.getDependents(b).has(a);
-        if (isNamed) expect(pipeline.currentFiles()).not.toContain(a);
-        const { code, diagnostics } = pipeline.transform(a);
+        if (last) expect(pipeline.currentResults().has(last)).toBe(!isNamed);
+        const { code, diagnostics } = (last = expand(pipeline));
         return [isNamed, code.includes("doubled(load)"), ...diagnostics.map((d) => d.code)];
       };
       // `F<A>` has typesugar write an import of its own there.
@@ -294,10 +313,10 @@ export declare const tip: Tip;
       write("b.ts", leads + rest);
       const cache = path.join(dir, ".cache");
       const first = open(cache);
-      first.transform(a);
+      expand(first);
       first.cleanup();
       const second = open(cache);
-      expect(second.transform(a).code).toContain("doubled(load)");
+      expect((last = expand(second)).code).toContain("doubled(load)");
       expect(after(second, rest)).toEqual([true, false, 9228]);
     }
   );

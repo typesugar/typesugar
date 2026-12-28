@@ -9,17 +9,20 @@
 import * as ts from "typescript";
 import * as fs from "fs";
 import * as path from "path";
+import { randomUUID } from "crypto";
 import { createUnplugin, type UnpluginBuildContext, type UnpluginFactory } from "unplugin";
 import { createFilter } from "@rollup/pluginutils";
 import {
   createPipeline,
   isRequiredGuardModule,
   type TransformationPipeline,
+  type TransformResult,
 } from "@typesugar/transformer";
 import { computeCacheConfigKey } from "@typesugar/transformer/cache";
 import {
   assertSupportedTypeScript,
   config as typesugarConfig,
+  getOrCreateWeak,
   typeScriptParentheses,
 } from "@typesugar/core";
 import remapping, { type SourceMapInput } from "@ampproject/remapping";
@@ -360,20 +363,28 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
   let reloading = false;
   /** Rollup: the text of each TypeScript file that had nothing to expand. */
   const unexpanded = new Map<string, string>();
+  /** A name for each result, which no other plugin object or process gives. */
+  const names = new WeakMap<TransformResult, string>();
+  const ownName = randomUUID();
+  let count = 0;
+  const nameOf = (result: TransformResult): string =>
+    getOrCreateWeak(names, result, () => `${ownName} ${++count}`);
+  /** The names of the results that still held when this build first asked. */
+  let current: ReadonlySet<unknown> | undefined;
   /**
    * Rollup's watch, and `vite build --watch`, keep a module whose text and watched files are the
-   * same. Its result can rest on more: what other files import, or a package that wasn't there.
+   * same. Its result can rest on more: what other files import, or a package that wasn't there. The
+   * module can also have an older result than the pipeline: after a build that failed, it is the one
+   * of the last build that didn't. So a module has the name of its result in its `meta`.
    */
-  const shouldTransformCachedModule = ({ id }: { id: string }): true | null => {
-    if (!includes(id)) return null; // Null asks the next plugin.
-    const file = path.normalize(fileOf(id));
-    current ??= new Map(views.map((view) => [view, new Set(view.pipeline.currentFiles())]));
-    const having = [...current].filter(([view]) => view.code.has(file));
-    const isKept = having.length > 0 && having.every(([, files]) => files.has(file));
-    return isKept ? null : true;
+  const shouldTransformCachedModule = (module: {
+    id: string;
+    meta: Record<string, unknown>;
+  }): true | null => {
+    if (!includes(module.id)) return null; // Null asks the next plugin.
+    current ??= new Set(views.flatMap((v) => [...v.pipeline.currentResults()].map(nameOf)));
+    return current.has(module.meta.typesugar) ? null : true;
   };
-  /** The files of each view whose result still held when this build first asked. */
-  let current: ReadonlyMap<View, ReadonlySet<string>> | undefined;
   const verbose = options?.verbose ?? false;
   const framework: string = meta?.framework ?? "unknown";
   const emitJs = needsEmitJs(framework);
@@ -408,6 +419,8 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
       const pipeline = createPipeline(configPath, {
         verbose,
         diskCache: options?.diskCache,
+        // The bundler has all of its modules too, and transforms one that isn't kept here again.
+        maxCacheSize: Infinity,
         strict: options?.strict,
         emitJs,
         transformerConfig: { cfgConfig: options?.cfgConfig, warnMissingGuard: true },
@@ -512,7 +525,9 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
   ): M[] | undefined {
     const dependents = fileChanged(path.normalize(file));
     if (dependents.size === 0) return undefined;
-    const ofDependents = [...dependents].flatMap((dep) => [...(graph.getModulesByFile(dep) ?? [])]);
+    const ofDependents = [...dependents].flatMap((dep) => [
+      ...(graph.getModulesByFile(dep.split(path.sep).join("/")) ?? []),
+    ]);
     return [...new Set([...modules, ...ofDependents])];
   }
 
@@ -743,10 +758,15 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
         throw new Error(message);
       }
 
+      const itsName =
+        framework === "rollup" || framework === "vite"
+          ? { meta: { typesugar: nameOf(result) } }
+          : undefined;
       // Only return if the code actually changed
       if (!result.changed) {
         if (framework === "rollup" && /\.[cm]?tsx?$/.test(file)) unexpanded.set(file, code);
-        return null;
+        // unplugin's type asks for `code`. Rollup and Vite take a `meta` alone.
+        return (itsName ?? null) as null;
       }
       unexpanded.delete(file);
 
@@ -759,11 +779,13 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
       if (emitJs && (isCts || compilerOptions.rewriteRelativeImportExtensions)) {
         const js = toJavaScript(result.code, file, compilerOptions);
         const maps = result.sourceMap ? [js.map, result.sourceMap] : [js.map];
-        return { code: js.code, map: remapping(maps as SourceMapInput[], () => null).toString() };
+        const map = remapping(maps as SourceMapInput[], () => null).toString();
+        return { code: js.code, map, ...itsName };
       }
       return {
         code: result.js ?? result.code,
         map: result.jsSourceMap ?? result.sourceMap,
+        ...itsName,
       };
     },
 

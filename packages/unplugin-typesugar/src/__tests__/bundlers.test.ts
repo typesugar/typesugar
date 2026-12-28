@@ -375,6 +375,51 @@ describe("Rollup", () => {
     expect((await build()).names).toContain("id");
   });
 
+  it("a watch expands again what only a build that failed had expanded", async () => {
+    const { dir, write, file } = project({
+      "src/index.ts": `export { names } from "./names.ts";\nexport { other } from "./other.ts";\n`,
+      "src/names.ts": NAMES,
+      "src/user.ts": `import type { Id } from "ids";\nexport interface User extends Id { name: string }\nexport const version = 1;\n`,
+      "src/other.ts": "export const other = 1;\n",
+    });
+    const build = watching(dir);
+    expect(await build()).toMatchObject({ names: ["name"] });
+    write("node_modules/ids/package.json", `{ "name": "ids", "types": "index.d.ts" }`);
+    write("node_modules/ids/index.d.ts", `export interface Id { id: number }\n`);
+    write("src/other.ts", "export const other = ;\n");
+    await expect(build(file("src/other.ts"))).rejects.toThrow();
+    write("src/other.ts", "export const other = 2;\n");
+    expect((await build(file("src/other.ts"))).names).toContain("id");
+    expect((await build()).transformed).toEqual([]);
+  });
+
+  it("a watch keeps what it had of a JavaScript file, of one outside the tsconfig, and of many", async () => {
+    const many = Array.from({ length: 1000 }, (_, i) => i);
+    const { dir, write, file } = project({
+      "src/index.ts": `import "./plain.js";\nexport { names } from "../outside/names.ts";\n${many.map((i) => `import "./many/${i}.js";\n`).join("")}`,
+      "src/plain.js": "globalThis.isPlain = true;\n",
+      "outside/names.ts": NAMES,
+      "outside/user.ts": user("id: number"),
+      ...Object.fromEntries(many.map((i) => [`src/many/${i}.js`, `globalThis.last = ${i};\n`])),
+    });
+    write(
+      "tsconfig.json",
+      JSON.stringify({ ...TSCONFIG, include: ["src/none.ts"], files: ["src/none.ts"] })
+    );
+    write("src/none.ts", "export {};\n");
+    const build = watching(dir);
+    expect(await build()).toMatchObject({ names: ["id"] });
+    write("src/plain.js", "globalThis.isPlain = 1;\n");
+    // The files that import it are watched with it.
+    expect((await build(file("src/plain.js"))).transformed).toEqual(["index.ts", "plain.js"]);
+    write("outside/user.ts", user("id: number; name: string"));
+    const { names, transformed } = await build(file("outside/user.ts"));
+    expect(names).toEqual(["id", "name"]);
+    expect(transformed).not.toContain("plain.js");
+    expect(transformed).not.toContain("0.js");
+    expect(transformed).not.toContain("999.js");
+  });
+
   it("gives later plugins a file's types, and Rollup the import paths as written", async () => {
     const compilerOptions = {
       ...TSCONFIG.compilerOptions,
