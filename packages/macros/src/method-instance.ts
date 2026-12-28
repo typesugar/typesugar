@@ -432,8 +432,8 @@ export function reportMethodChange(
     const [instance] = left ? instancesForMethod(ctx, left) : [];
     if (instance) return instance;
     // `extend(x)` of an `x` that may be `undefined` is an error (`reportNothingExtends`).
-    const isMaybe = ctx.typeChecker.getNonNullableType(receiver.type) !== receiver.type;
-    if (use.isExtend && isMaybe) return "error";
+    const { type } = use.receiver;
+    if (use.isExtend && ctx.typeChecker.getNonNullableType(type) !== type) return "error";
     return mayHaveMethod(ctx.typeChecker, receiver.type, method) ? "own" : "error";
   };
   reportOtherMethod(ctx, use.at, methodBefore(ctx, use), now ?? instead());
