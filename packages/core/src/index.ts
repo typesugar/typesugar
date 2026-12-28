@@ -249,6 +249,8 @@ export {
 export {
   collectedFrom,
   fileImported,
+  fileRead,
+  hostOf,
   fileNameImported,
   isAlsoGlobal,
   modulesDeclaredIn,
@@ -260,11 +262,13 @@ export { tagParts, type TagParts } from "./member-tag.js";
 export {
   recordFileDependency,
   recordAnswer,
+  recordImport,
   recordProjectRead,
   recordNotCacheable,
   answerNow,
   collectFileDependencies,
   type ExpansionReads,
+  type ResolvedImport,
   type Question,
   type RecordedAnswer,
 } from "./file-dependencies.js";
