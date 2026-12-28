@@ -1225,15 +1225,32 @@ export class InstanceScanner {
     return sourceFile.statements.flatMap((stmt) => {
       if (ts.isFunctionDeclaration(stmt)) return candidate(stmt);
       if (ts.isModuleDeclaration(stmt) && ts.isIdentifier(stmt.name)) {
-        // What the types in it derive is in {@link scanDeriveCompanions}.
+        // What a type derives is in {@link scanDeriveCompanions}.
         return this.scanNamespaceMembers(typeChecker, stmt, stmt.name.text, fileName).filter(
-          ({ decl }) => !isTypeDeclaration(decl)
+          ({ decl }) => !isTypeDeclaration(decl) && !this.isWrittenDerive(typeChecker, decl)
         );
       }
       return ts.isVariableStatement(stmt)
         ? stmt.declarationList.declarations.flatMap(candidate)
         : [];
     });
+  }
+
+  /**
+   * Is `decl` what a derive makes, written in the namespace of its type? The text that the check of a
+   * file with derived values reads has `namespace Point { export const Eq = … }` below the
+   * `@derive(Eq)` of `Point`, and they are one instance.
+   */
+  private isWrittenDerive(checker: ts.TypeChecker, decl: ts.Node): boolean {
+    if (!ts.isVariableDeclaration(decl) || !ts.isIdentifier(decl.name)) return false;
+    const { text } = decl.name;
+    const holder = ts.findAncestor(decl, ts.isModuleDeclaration);
+    if (!holder) return false;
+    const beside = checker.getSymbolAtLocation(holder.name)?.declarations ?? [];
+    return beside
+      .filter(isTypeDeclaration)
+      .flatMap((type) => this.deriveCompanionsOf(checker, type, holder.name.text))
+      .some(({ exportName }) => exportName === `${holder.name.text}.${text}`);
   }
 
   /**

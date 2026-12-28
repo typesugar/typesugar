@@ -86,6 +86,15 @@ const a: Sum = { n: 1 }, b: Sum = { n: 2 };
 Sum.Eq.equals(a, b);
 export const n: number = /*!TS2322*/a + b;
 `,
+  "result-in-namespace.ts": `import type { Eq, Semigroup } from "@typesugar/std";
+${OPERATORS}export namespace Shop {
+  /** @derive(Eq, Semigroup) */
+  export interface Sum { n: number }
+}
+const a: Shop.Sum = { n: 1 }, b: Shop.Sum = { n: 2 };
+Shop.Sum.Eq.equals(a, b);
+export const n: number = /*!TS2322*/a + b;
+`,
   "one-line.ts":
     deriving(`/** @derive(Eq) */ export interface P { x: number } export const /*!TS2322*/s: string = 1;
 P.Eq.equals(/*!TS2345*/1, { x: 1 });
